@@ -12,11 +12,13 @@ int-value      委托属性 `var x by remember { mutableIntStateOf(...) }` 下 `
                receiver of type 'Int'"）。
 float-value    同上，对应 `.floatValue`。
 enum-ref       `Outer.Inner.X` 里 `X` 其实是顶层类型时报 "Unresolved reference"：
-               把它改成裸 `X.` 并补上 import。需要 --file / --member 指定。
+               把它改成裸 `X.` 并补上 import。需要 --files / --member 指定。
 layout-imports 按源码里实际出现过的调用，补 `androidx.compose.foundation.layout.*`
                的缺失 import。
 fix-import     修正 import 的包路径（例如 focusRestorer 在 ui.focus 而不是 foundation）。
 add-import     在已排序的 import 段里插入一条 import（幂等）。
+               **必须显式给 --files**：默认全工程会把同一条 import 塞进所有 .kt
+               （实测误伤 53 个无关文件），因此未指定目标时直接拒绝执行。
 
 用法
 ----
@@ -232,6 +234,11 @@ def cmd_fix_import(args) -> int:
 
 
 def cmd_add_import(args) -> int:
+    # 守卫：这个子命令只会往单个/少数文件里补一条 import。默认全工程会把同一条
+    # import 塞进所有 .kt（实测一次误改 53 个无关文件），因此未指定目标时直接拒绝。
+    if not args.files:
+        print("== 补 import ==\n  拒绝执行：add-import 必须显式指定 --files（默认全工程会误伤所有文件）")
+        return 2
     changed = 0
     for path in _targets(args.files):
         text = ktlib.read_text(path)

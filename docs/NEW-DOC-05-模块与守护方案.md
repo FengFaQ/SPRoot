@@ -136,7 +136,7 @@
 
 > **与 phase1「KPM 等能力保留」原则的偏离**：phase1 的结论建立在「旧管理器 + APatch 生态延续」前提上；新项目从零重写且无 kernelpatch.ko，保留这些子命令只会产生「看似可用、实际必失败」的路径。此为**有意偏离，需 lead 确认**（§10-Q3）。
 
-#### 3.1.1 模块列表 JSON schema（**v1.0 定稿**，与 app-client 对齐 2026-11-08）
+#### 3.1.1 模块列表 JSON schema（v1.0 定稿 2026-11-08；**v1.1 增补 2026-12-09**）
 
 `apd module list --json` —— 管理器模块页唯一数据源（经 `root-exec` 调用）。**字段冻结**，变更须走 v1.1 修订：
 
@@ -150,21 +150,35 @@
     "author": "someone",
     "description": "一句话描述",
     "enabled": true,
-    "update_pending": false
+    "update_pending": false,
+    "metamodule": false,
+    "remove": false,
+    "action": false
   }
 ]
 ```
 
-| 字段 | 类型 | 语义 | 缺省 |
-|---|---|---|---|
-| `id` | string | `module.prop` 的 id（无则用目录名） | — |
-| `name` | string | `module.prop` name；缺失回退为 id | id |
-| `version` | string | `module.prop` version | `""` |
-| `versionCode` | number | `module.prop` versionCode 十进制解析 | `0` |
-| `author` | string | `module.prop` author | `""` |
-| `description` | string | `module.prop` description | `""` |
-| `enabled` | bool | 无 `disable` 标志文件 | `true` |
-| `update_pending` | bool | 有 `update` 标志 **或** `modules_update/<id>/` 存在（重启后生效） | `false` |
+| 字段 | 类型 | 语义 | 缺省 | 引入版本 |
+|---|---|---|---|---|
+| `id` | string | `module.prop` 的 id（无则用目录名） | — | v1.0 |
+| `name` | string | `module.prop` name；缺失回退为 id | id | v1.0 |
+| `version` | string | `module.prop` version | `""` | v1.0 |
+| `versionCode` | number | `module.prop` versionCode 十进制解析 | `0` | v1.0 |
+| `author` | string | `module.prop` author | `""` | v1.0 |
+| `description` | string | `module.prop` description | `""` | v1.0 |
+| `enabled` | bool | 无 `disable` 标志文件 | `true` | v1.0 |
+| `update_pending` | bool | 有 `update` 标志 **或** `modules_update/<id>/` 存在（重启后生效） | `false` | v1.0 |
+| `metamodule` | bool | `module.prop` 有 `metamodule=1` 或 `metamodule=true` | `false` | v1.1 |
+| `remove` | bool | 有 `remove` 标志文件 → 已排期在下次重启时删除（此时正确动作是 **撤销卸载**，不是再次卸载） | `false` | v1.1 |
+| `action` | bool | 模块目录有 `action.sh` 或 `<id>.lua` → `module action <id>` 有东西可跑 | `false` | v1.1 |
+
+**v1.1 增补只做加法**：v1.0 的 8 个键名字/顺序/语义全部不变，老客户端解析不受影响。三个新键都由**同一趟目录扫描**顺带算出（不增加 I/O），存在的原因都是「管理器无法从冻结字段推导」：
+
+- `metamodule`：列表要打 `META` 徽章，`module.prop` 里的 `metamodule` 键原本不下发；
+- `remove`：没有它，UI 无法区分「仍在运行」与「已排期删除」，只能再给一个卸载按钮，而正确动作是 `module undo-uninstall <id>`；
+- `action`：没有它，UI 无法判断是否渲染「运行 action」按钮（`module action <id>` 对无脚本模块必然失败）。
+
+字段集合由 `quality/static/check_module_json_schema.py` 锁定（CI 门禁 `ci-static.yml`，把「apd emit 键集」「本节字段表」「客户端 `ModuleInfo.fromMap` 读取键集」三方对齐；任一侧单方面改动即变红）。
 
 **契约保证**：① stdout **纯 JSON 数组**，日志只走 stderr/logcat（契约 v1.1 §8.4）；② 无模块输出 `[]` 且 exit 0；③ 不含密钥/路径前缀等敏感字段；④ 数组按 `id` 字典序稳定排序。
 

@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
@@ -81,10 +82,10 @@ import com.sproot.manager.ui.components.ConfirmDialog
 import com.sproot.manager.ui.components.StatusTag
 import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
-import com.sproot.manager.ui.util.copyToClipboard
 import com.sproot.manager.ui.theme.LocalEnableBlur
 import com.sproot.manager.ui.theme.LocalModuleDescriptionMaxLines
 import com.sproot.manager.ui.theme.isInDarkTheme
+import com.sproot.manager.ui.util.copyToClipboard
 import com.sproot.manager.ui.util.horizontalOnly
 import com.sproot.manager.ui.util.overScrollTopAppBar
 import com.sproot.manager.ui.util.rememberBlurBackdrop
@@ -118,6 +119,7 @@ import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.OuterScreenApps
+import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
@@ -190,6 +192,10 @@ fun ModulePager(
     var sort by remember { mutableStateOf(ModuleSort.ENABLED_FIRST) }
     var detailModule by remember { mutableStateOf<ModuleInfo?>(null) }
     var confirmUninstall by remember { mutableStateOf<ModuleInfo?>(null) }
+    // action 脚本是「跑完才知道结果」的动作：不弹进度框，把 exit code + 输出落到列表顶部一行。
+    var actionMsg by remember { mutableStateOf<String?>(null) }
+    var actionFailed by remember { mutableStateOf(false) }
+    var runningAction by remember { mutableStateOf<String?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -302,6 +308,8 @@ fun ModulePager(
                 }.start()
             },
             onUninstall = { confirmUninstall = detail },
+            onUndoUninstall = { undoUninstallModule(detail) },
+            onRunAction = { runModuleAction(detail) },
         )
         ConfirmDialog(
             show = confirmUninstall != null,
@@ -346,6 +354,44 @@ fun ModulePager(
         Thread {
             val r = ModuleRepository.setEnabled(context, k, module.id, enable)
             if (r.ok) refresh() else AppLog.error("Modules", r.message)
+        }.start()
+    }
+
+    /**
+     * 撤销卸载 —— 卸载只写标志文件，真正的删除发生在下次开机，所以重启前撤销是有意义的
+     * 且**不可替代**的动作（再点卸载只是重复写同一个标志）。成功后刷新列表，让行恢复常态。
+     */
+    fun undoUninstallModule(module: ModuleInfo) {
+        val k = key ?: return
+        Thread {
+            val r = ModuleRepository.undoUninstall(context, k, module.id)
+            actionFailed = !r.ok
+            actionMsg = if (r.ok) "已撤销卸载「${module.name}」" else "撤销卸载失败：${r.message}"
+            if (r.ok) refresh() else AppLog.error("Modules", r.message)
+        }.start()
+    }
+
+    /**
+     * 运行模块 action 脚本。脚本输出是任意文本（不保证 JSON），故只展示 exit code 与截断原文；
+     * `runningAction` 记录正在跑的模块 id，用来禁用按钮避免并发重复触发。
+     */
+    fun runModuleAction(module: ModuleInfo) {
+        val k = key ?: return
+        if (runningAction != null) return
+        runningAction = module.id
+        actionMsg = "正在运行「${module.name}」的 action…"
+        Thread {
+            val r = ModuleRepository.runAction(context, k, module.id)
+            actionFailed = !r.ok
+            actionMsg = buildString {
+                append("action「").append(module.name).append("」exit=").append(r.exitCode)
+                val out = r.rawStdout.trim()
+                if (out.isNotEmpty()) append("\n").append(out.take(500))
+                val err = r.rawStderr.trim()
+                if (err.isNotEmpty()) append("\n[stderr] ").append(err.take(300))
+            }
+            if (!r.ok) AppLog.error("Modules", r.message)
+            runningAction = null
         }.start()
     }
 
@@ -525,6 +571,27 @@ fun ModulePager(
                                 )
                             }
                         }
+                        // action / 撤销卸载的结果行：脚本输出只有此时能看到，故常驻直到下次操作。
+                        actionMsg?.let { message ->
+                            item {
+                                InstallResultCard(
+                                    installing = runningAction != null,
+                                    zipName = null,
+                                    error = if (actionFailed) message else null,
+                                    raw = if (actionFailed) null else message,
+                                    onCopyRaw = { context.copyToClipboard("action 输出", message) },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    title = if (runningAction != null) {
+                                        "正在运行 action…（最多 180s）"
+                                    } else if (actionFailed) {
+                                        "action 失败"
+                                    } else {
+                                        "action 输出"
+                                    },
+                                    icon = MiuixIcons.Symbol.Play.toImageVector(),
+                                )
+                            }
+                        }
 
                         if (modules.isEmpty()) {
                             item {
@@ -550,6 +617,8 @@ fun ModulePager(
                                         }
                                     },
                                     onUninstall = { detailModule = currentModuleState.value },
+                                    onUndoUninstall = { undoUninstallModule(currentModuleState.value) },
+                                    onRunAction = { runModuleAction(currentModuleState.value) },
                                 )
                             }
                         }
@@ -590,6 +659,8 @@ fun ModulePager(
                                 }
                             },
                             onUninstall = { detailModule = currentModuleState.value },
+                            onUndoUninstall = { undoUninstallModule(currentModuleState.value) },
+                            onRunAction = { runModuleAction(currentModuleState.value) },
                         )
                     }
                 }
@@ -602,10 +673,16 @@ fun ModulePager(
 
 /**
  * 单个模块卡 —— 结构照抄 KSU `ModuleItem`：
- * 标题行（名称 + 可选徽章）、版本/作者行、可展开描述、分隔线、底部动作行（右侧卸载/撤销）。
+ * 标题行（名称 + 徽章）、版本/作者行、可展开描述、分隔线、底部动作行。
  *
- * SPRoot 后端没有 `action.sh` / WebUI / 更新源，故动作行只剩卸载一侧；
- * `update_pending` 为真时用 `SystemUpdate` 徽章提示「重启后生效」。
+ * 底部动作行按后端真实字段分派（不再是「只有卸载」）：
+ *  - `hasAction` → 运行 action 脚本（`Symbol.Play`）；
+ *  - `removePending` → **撤销卸载**（`Symbol.Undo`，卸载已排期时唯一有意义的动作，
+ *    再点「卸载」只是重复写同一个标志）；
+ *  - 否则 → 卸载（`Symbol.Delete`）。
+ *
+ * 三个徽章分别由 `metamodule` / `updatePending` / `removePending` 驱动，全部来自
+ * `apd module list --json` 的 v1.1 字段（见 `docs/NEW-DOC-05` §3.1.1）。
  */
 @Composable
 private fun ModuleItem(
@@ -613,20 +690,25 @@ private fun ModuleItem(
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
     onUninstall: () -> Unit,
+    onUndoUninstall: () -> Unit,
+    onRunAction: () -> Unit,
 ) {
     val secondaryContainer = colorScheme.secondaryContainer.copy(alpha = 0.8f)
+    val metaBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
+    val metaTint = colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+    val removeBg = colorScheme.errorContainer.copy(alpha = 0.7f)
+    val removeTint = colorScheme.onErrorContainer.copy(alpha = 0.9f)
     val actionIconTint = colorScheme.onSurface.copy(alpha = if (isInDarkTheme()) 0.7f else 0.9f)
-    val updateBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
-    val updateTint = colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
-    val hasUpdate = module.updatePending
-    val textDecoration = if (module.installStatus.contains("remove", ignoreCase = true)) {
-        TextDecoration.LineThrough
-    } else {
-        null
-    }
+    // 卸载已排期 → 整行划掉；这是唯一正确判据（v1.0 的 install_status 恒为空串）。
+    val textDecoration = if (module.removePending) TextDecoration.LineThrough else null
     val hasDescription = module.description.isNotBlank()
     val maxLinesLimit = LocalModuleDescriptionMaxLines.current
     var expanded by rememberSaveable(module.id) { mutableStateOf(false) }
+    val badges = buildList {
+        if (module.metamodule) add("META" to (metaBg to metaTint))
+        if (module.updatePending) add("待重启" to (metaBg to metaTint))
+        if (module.removePending) add("待删除" to (removeBg to removeTint))
+    }
 
     Card(
         modifier = Modifier
@@ -649,7 +731,11 @@ private fun ModuleItem(
                     .padding(end = 4.dp),
             ) {
                 // 名称 + 徽章同一行：用 SubcomposeLayout 让徽章紧贴名称文字末尾（KSU 同款做法）。
-                ModuleTitleRow(module = module, textDecoration = textDecoration, updateBg = updateBg, updateTint = updateTint)
+                ModuleTitleRow(
+                    module = module,
+                    textDecoration = textDecoration,
+                    badges = badges,
+                )
                 Text(
                     text = "版本：${module.version}（code ${module.versionCode}）",
                     fontSize = 12.sp,
@@ -695,76 +781,117 @@ private fun ModuleItem(
         )
 
         Row {
-            if (module.installStatus.isNotBlank()) {
-                Text(
-                    text = module.installStatus,
-                    fontSize = 12.sp,
-                    color = colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            IconButton(
-                minHeight = 35.dp,
-                minWidth = 35.dp,
-                onClick = onUninstall,
-                backgroundColor = secondaryContainer,
-                enabled = enabled,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            // 左侧：运行 action（仅当模块真的带脚本，否则 apd 必然失败）
+            if (module.hasAction && !module.removePending) {
+                IconButton(
+                    minHeight = 35.dp,
+                    minWidth = 35.dp,
+                    onClick = onRunAction,
+                    backgroundColor = secondaryContainer,
+                    enabled = enabled,
                 ) {
                     Icon(
                         modifier = Modifier.size(20.dp),
-                        imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
+                        imageVector = MiuixIcons.Symbol.Play.toImageVector(),
                         tint = actionIconTint,
-                        contentDescription = null,
+                        contentDescription = "运行 action",
                     )
-                    Text(
-                        modifier = Modifier.padding(start = 4.dp, end = 3.dp),
-                        text = "卸载",
-                        color = actionIconTint,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 15.sp,
-                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (module.removePending) {
+                IconButton(
+                    minHeight = 35.dp,
+                    minWidth = 35.dp,
+                    onClick = onUndoUninstall,
+                    backgroundColor = secondaryContainer,
+                    enabled = enabled,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            modifier = Modifier.size(20.dp),
+                            imageVector = MiuixIcons.Symbol.Undo.toImageVector(),
+                            tint = actionIconTint,
+                            contentDescription = null,
+                        )
+                        Text(
+                            modifier = Modifier.padding(start = 4.dp, end = 3.dp),
+                            text = "撤销卸载",
+                            color = actionIconTint,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                        )
+                    }
+                }
+            } else {
+                IconButton(
+                    minHeight = 35.dp,
+                    minWidth = 35.dp,
+                    onClick = onUninstall,
+                    backgroundColor = secondaryContainer,
+                    enabled = enabled,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            modifier = Modifier.size(20.dp),
+                            imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
+                            tint = actionIconTint,
+                            contentDescription = null,
+                        )
+                        Text(
+                            modifier = Modifier.padding(start = 4.dp, end = 3.dp),
+                            text = "卸载",
+                            color = actionIconTint,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** 名称行：`SubcomposeLayout` 让徽章贴文字末尾（KSU 原实现同名逻辑）。 */
+/**
+ * 名称行：`SubcomposeLayout` 让徽章依次贴在名称文字末尾（KSU 原实现同名逻辑）。
+ *
+ * 支持多个徽章（META / 待重启 / 待删除）：先全部测量，再按 [badges] 顺序逐个
+ * `placeRelative`。宽度不够时名称自身换行压缩（`nameMax` 扣除全部徽章宽度）。
+ */
 @Composable
 private fun ModuleTitleRow(
     module: ModuleInfo,
     textDecoration: TextDecoration?,
-    updateBg: Color,
-    updateTint: Color,
+    badges: List<Pair<String, Pair<Color, Color>>>,
 ) {
     var nameTextLayout: androidx.compose.ui.text.TextLayoutResult? = null
     SubcomposeLayout { constraints ->
         val spacingPx = 6.dp.roundToPx()
-        val metaPlaceable = if (module.updatePending) {
-            subcompose("meta") {
+        val badgePlaceables = badges.mapIndexed { index, (label, colors) ->
+            subcompose("badge-$index") {
                 Text(
-                    text = "待重启",
+                    text = label,
                     fontSize = 12.sp,
-                    color = updateTint,
+                    color = colors.second,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(updateBg)
+                        .background(colors.first)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     fontWeight = FontWeight(750),
                     maxLines = 1,
                     softWrap = false,
                 )
             }.first().measure(LayoutConstraints(0, constraints.maxWidth, 0, constraints.maxHeight))
-        } else {
-            null
         }
 
-        val reserved = (metaPlaceable?.width ?: 0) + if (metaPlaceable != null) spacingPx else 0
+        val reserved = badgePlaceables.sumOf { it.width } +
+            spacingPx * badgePlaceables.size
         val nameMax = (constraints.maxWidth - reserved).coerceAtLeast(0)
         val namePlaceable = subcompose("name") {
             Text(
@@ -780,14 +907,21 @@ private fun ModuleTitleRow(
         )
 
         val width = (namePlaceable.width + reserved).coerceIn(constraints.minWidth, constraints.maxWidth)
-        val height = maxOf(namePlaceable.height, metaPlaceable?.height ?: 0)
+        val height = maxOf(
+            namePlaceable.height,
+            badgePlaceables.maxOfOrNull { it.height } ?: 0,
+        )
         layout(width, height) {
             namePlaceable.placeRelative(0, 0)
-            val endX = nameTextLayout?.let { layoutRes ->
+            var cursorX = nameTextLayout?.let { layoutRes ->
                 val last = (layoutRes.lineCount - 1).coerceAtLeast(0)
                 layoutRes.getLineRight(last).toInt()
             } ?: namePlaceable.width
-            metaPlaceable?.placeRelative(endX + spacingPx, (height - metaPlaceable.height) / 2)
+            badgePlaceables.forEach { placeable ->
+                cursorX += spacingPx
+                placeable.placeRelative(cursorX, (height - placeable.height) / 2)
+                cursorX += placeable.width
+            }
         }
     }
 }
@@ -875,6 +1009,8 @@ private fun ModuleDetailPager(
     onBack: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onUninstall: () -> Unit,
+    onUndoUninstall: () -> Unit,
+    onRunAction: () -> Unit,
 ) {
     val context = LocalContext.current
     val scrollBehavior = MiuixScrollBehavior()
@@ -952,12 +1088,28 @@ private fun ModuleDetailPager(
                                         fontSize = 13.sp,
                                         color = if (module.enabled) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
                                     )
+                                    if (module.metamodule) {
+                                        Spacer(Modifier.size(6.dp))
+                                        StatusTag(
+                                            label = "META",
+                                            backgroundColor = colorScheme.tertiaryContainer,
+                                            contentColor = colorScheme.onTertiaryContainer,
+                                        )
+                                    }
                                     if (module.updatePending) {
                                         Spacer(Modifier.size(6.dp))
                                         StatusTag(
                                             label = "待重启",
                                             backgroundColor = colorScheme.tertiaryContainer,
                                             contentColor = colorScheme.onTertiaryContainer,
+                                        )
+                                    }
+                                    if (module.removePending) {
+                                        Spacer(Modifier.size(6.dp))
+                                        StatusTag(
+                                            label = "待删除",
+                                            backgroundColor = colorScheme.errorContainer,
+                                            contentColor = colorScheme.onErrorContainer,
                                         )
                                     }
                                 }
@@ -986,22 +1138,59 @@ private fun ModuleDetailPager(
                             onCheckedChange = onToggle,
                             enabled = enabled,
                         )
-                        ArrowPreference(
-                            title = "卸载模块",
-                            summary = "移除模块目录并标记 remove_pending，重启后生效",
-                            startAction = {
-                                Icon(
-                                    imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
-                                    contentDescription = null,
-                                    tint = colorScheme.error,
-                                    modifier = Modifier
-                                        .padding(end = 12.dp)
-                                        .size(24.dp),
-                                )
-                            },
-                            onClick = { if (enabled) onUninstall() },
-                            enabled = enabled,
-                        )
+                        if (module.hasAction) {
+                            ArrowPreference(
+                                title = "运行 action",
+                                summary = "执行模块自带的 action.sh（或 <id>.lua），输出会追加到日志",
+                                startAction = {
+                                    Icon(
+                                        imageVector = MiuixIcons.Symbol.Play.toImageVector(),
+                                        contentDescription = null,
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(end = 12.dp)
+                                            .size(24.dp),
+                                    )
+                                },
+                                onClick = { if (enabled) onRunAction() },
+                                enabled = enabled,
+                            )
+                        }
+                        if (module.removePending) {
+                            ArrowPreference(
+                                title = "撤销卸载",
+                                summary = "已排期删除（重启后生效）；撤销后模块继续保留",
+                                startAction = {
+                                    Icon(
+                                        imageVector = MiuixIcons.Symbol.Undo.toImageVector(),
+                                        contentDescription = null,
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(end = 12.dp)
+                                            .size(24.dp),
+                                    )
+                                },
+                                onClick = { if (enabled) onUndoUninstall() },
+                                enabled = enabled,
+                            )
+                        } else {
+                            ArrowPreference(
+                                title = "卸载模块",
+                                summary = "写入 remove 标志，实际删除在下次开机时完成",
+                                startAction = {
+                                    Icon(
+                                        imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
+                                        contentDescription = null,
+                                        tint = colorScheme.error,
+                                        modifier = Modifier
+                                            .padding(end = 12.dp)
+                                            .size(24.dp),
+                                    )
+                                },
+                                onClick = { if (enabled) onUninstall() },
+                                enabled = enabled,
+                            )
+                        }
                     }
                 }
                 item {
@@ -1023,6 +1212,9 @@ private fun ModuleDetailPager(
                             InfoLine("author", module.author)
                             InfoLine("enabled", module.enabled.toString())
                             InfoLine("update_pending", module.updatePending.toString())
+                            InfoLine("remove", module.removePending.toString())
+                            InfoLine("metamodule", module.metamodule.toString())
+                            InfoLine("action", module.hasAction.toString())
                             if (module.installStatus.isNotBlank()) {
                                 InfoLine("install_status", module.installStatus)
                             }
@@ -1083,6 +1275,8 @@ private fun InstallResultCard(
     raw: String?,
     onCopyRaw: () -> Unit,
     modifier: Modifier = Modifier,
+    title: String? = null,
+    icon: ImageVector = MiuixIcons.Symbol.SystemUpdate.toImageVector(),
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -1094,7 +1288,7 @@ private fun InstallResultCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = MiuixIcons.Symbol.SystemUpdate.toImageVector(),
+                    imageVector = icon,
                     contentDescription = null,
                     tint = colorScheme.onSurface,
                     modifier = Modifier
@@ -1102,7 +1296,7 @@ private fun InstallResultCard(
                         .size(20.dp),
                 )
                 Text(
-                    text = when {
+                    text = title ?: when {
                         installing -> "正在安装模块…（最多 300s）"
                         error != null -> "安装失败"
                         else -> "安装结果"

@@ -71,6 +71,8 @@ python tools/kt_fix.py fix-import --old androidx.compose.foundation.focusRestore
                                  --new androidx.compose.ui.focus.focusRestorer
 python tools/kt_fix.py add-import --symbol com.sproot.manager.ui.util.shouldShowSplitPane \
                                  --files app/src/main/java/.../BottomBar.kt
+# ↑ add-import 必须带 --files：它默认全工程跑，会给每个 .kt 都加同一条 import
+#   （实测误伤 53 个无关文件），所以未指定目标时脚本直接拒绝执行（退出码 2）。
 
 # 网络出问题时定位到层
 python tools/net_probe.py --port-scan
@@ -125,6 +127,11 @@ token，既不交互，也不把 token 写进 `.git/config`。
 「无同名 `val/var/fun` 声明」且「以 `.xxx(` 扩展形式出现」才补；对
 `only/union/exclude` 则完全不自动补（`app.exclude` 是属性不是 WindowInsets 运算符，
 自动补会误伤）。所有子命令都支持 `--dry-run`。
+
+`add-import` 是唯一会**改写所有命中文件**的子命令，因此加了强制守卫：不带 `--files`
+就拒绝执行。这条守卫来自一次真实事故 —— 没给 `--files` 时它按默认全工程遍历，
+把 `top.yukonga.miuix.kmp.icon.symbol.Play` 塞进了 53 个与 UI 无关的文件
+（`Elf.kt`、`AppLog.kt` 等），只能靠 `git checkout --` 按白名单批量还原。
 
 ## 为什么需要 `kt_refs.py`
 

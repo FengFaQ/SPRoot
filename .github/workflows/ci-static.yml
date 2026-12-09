@@ -12,6 +12,8 @@
 #   - check_kt_signatures.py Kotlin 具名参数 vs 函数定义签名（推前自检 #2）
 #   - check_kt_imports.py    Kotlin 跨包缺 import（推前自检 #3）
 #   - check_builtin_assets.py 内置模块物料校验（builtin-components.json ↔ assets，可复现防漂移）
+#   - check_module_json_schema.py `apd module list --json` 字段集三方对齐
+#                               （apd emit ↔ 文档 §3.1.1 ↔ 客户端 fromMap）
 # 三个 check_kt_* 的背景：连发两次「CI 才暴露的低级编译错误」后固化的本地自检，
 # 现在作为门禁拦住**所有**改 app/ 的提交（不只靠人记得跑）。
 #
@@ -84,6 +86,19 @@ jobs:
             echo "::error::check_builtin_assets.py 缺失（内置组件可复现门禁不可缺）"; exit 1; }
           python3 quality/static/check_builtin_assets.py
           echo "check_builtin_assets.py PASS"
+
+      - name: check_module_json_schema.py (模块列表 schema 三方对齐)
+        run: |
+          set -e
+          # `apd module list --json` 的字段集是硬契约，但客户端 fromMap 对缺键一律回退
+          # 占位值 —— 后端少给字段不会崩、只会静默少一个按钮（撤销卸载 / 运行 action /
+          # META 徽章）。本门禁把「apd emit 的键集」「文档 §3.1.1 字段表」「客户端解析的键集」
+          # 三方对齐，任一侧单方面变动即变红。
+          [ -f quality/static/check_module_json_schema.py ] || {
+            echo "::error::check_module_json_schema.py 缺失（模块列表契约门禁不可缺）"; exit 1; }
+          python3 quality/static/check_module_json_schema.py --self-test
+          python3 quality/static/check_module_json_schema.py
+          echo "check_module_json_schema.py PASS"
 
       - name: check_device_crash_regressions.py (真机崩溃回归门禁)
         run: |

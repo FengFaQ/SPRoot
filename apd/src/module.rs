@@ -1833,6 +1833,27 @@ fn _list_modules(path: &str) -> Vec<HashMap<String, String>> {
 ///
 /// `update_pending` is true when either the module carries the `update` flag or
 /// a staged copy exists in `modules_update/<id>` (i.e. a reboot will apply it).
+///
+/// v1.1 additive extension (2026-12-09): `metamodule`, `remove`, `action`.
+/// These three keys are **appended**, the eight v1.0 keys keep their names,
+/// order and semantics, so a v1.0 client keeps working unchanged. They exist
+/// because the manager UI cannot derive them from the frozen set:
+///
+/// - `metamodule`: `module.prop` carries `metamodule=1|true`. Without it the
+///   list cannot mark the metamodule row with the `META` badge.
+/// - `remove`: the `remove` flag file exists, i.e. the module is uninstalled
+///   *pending the next reboot*. Until now the UI had no way to distinguish
+///   "still active" from "already scheduled for removal", so it offered a
+///   second uninstall instead of an undo — and `undo-uninstall` is the only
+///   correct action there.
+/// - `action`: `action.sh` or `<id>.lua` exists, i.e. `module action <id>` has
+///   something to run. Without it the UI cannot decide whether to render the
+///   run-action button at all.
+///
+/// All three are computed from the very same directory scan that already
+/// produces `enabled`/`update_pending`, so this adds no I/O. The field set is
+/// pinned by `quality/static/check_module_json_schema.py` (gate) and documented
+/// in `docs/NEW-DOC-05-模块与守护方案.md` §3.1.1.
 pub fn list_modules_json() -> Result<()> {
     let mut modules: Vec<serde_json::Value> = Vec::new();
     let modules_dir = Path::new(defs::MODULE_DIR);
@@ -1860,6 +1881,11 @@ pub fn list_modules_json() -> Result<()> {
         let enabled = !path.join(defs::DISABLE_FILE_NAME).exists();
         let update_pending = path.join(defs::UPDATE_FILE_NAME).exists()
             || Path::new(defs::MODULE_UPDATE_DIR).join(&id).exists();
+        // v1.1 additive keys — see the doc comment above for why each is needed.
+        let remove_pending = path.join(defs::REMOVE_FILE_NAME).exists();
+        let metamodule = metamodule::is_metamodule(&props);
+        let has_action = path.join(defs::MODULE_ACTION_SH).exists()
+            || path.join(format!("{id}.lua")).exists();
         // module.prop `versionCode` is a decimal string; expose it as a number
         // (0 when absent/unparsable) so the manager can sort versions.
         let version_code: i64 = props
@@ -1876,6 +1902,9 @@ pub fn list_modules_json() -> Result<()> {
             "description": props.get("description").cloned().unwrap_or_default(),
             "enabled": enabled,
             "update_pending": update_pending,
+            "metamodule": metamodule,
+            "remove": remove_pending,
+            "action": has_action,
         }));
     }
 
