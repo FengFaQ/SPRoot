@@ -74,8 +74,10 @@ apd/target/
 app/src/main/assets/NOTICE
 app/src/main/assets/licenses/AGPL-3.0.txt
 
-# 工具脚本的机器本地缓存（可用 `python tools/miuix_params.py --extract` 重建）
+# 工具脚本的机器本地缓存（可用 `python tools/miuix_params.py --extract` /
+# `python tools/miuix_arg_types.py --extract` 重建）
 tools/.miuix_params.json
+tools/.miuix_arg_types.json
 
 # 会话临时缓存
 .cache/

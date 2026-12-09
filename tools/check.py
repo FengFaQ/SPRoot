@@ -4,12 +4,13 @@
 依次跑：
   1. kt_audit            禁用符号 / 工程内 import / miuix 图标名
   2. miuix_params        miuix composable 的具名参数是否合法
-  3. kt_missing_imports  可疑未解析引用
-  4. kt_local_fn_order   局部函数调用早于声明（Kotlin 硬错误，前三个都抓不到）
+  3. miuix_arg_types     miuix composable 的具名参数**类型**是否正确
+  4. kt_missing_imports  可疑未解析引用
+  5. kt_local_fn_order   局部函数调用早于声明（Kotlin 硬错误，前四个都抓不到）
 
 用法:
     python tools/check.py             # 全部
-    python tools/check.py --fast      # 跳过耗时的参数名校验
+    python tools/check.py --fast      # 跳过耗时最久的参数名校验
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 STEPS = [
     ("kt_audit.py", []),
     ("miuix_params.py", []),
+    ("miuix_arg_types.py", []),
     ("kt_missing_imports.py", []),
     ("kt_local_fn_order.py", []),
 ]
@@ -37,7 +39,7 @@ def main() -> int:
     args = sys.argv[1:]
     steps = STEPS
     if "--fast" in args:
-        steps = [s for s in STEPS if s[0] != "miuix_params.py"]
+        steps = [s for s in STEPS if s[0] not in {"miuix_params.py", "miuix_arg_types.py"}]
 
     failed: list[str] = []
     for script, extra in steps:

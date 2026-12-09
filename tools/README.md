@@ -14,6 +14,7 @@
 | `ktlib.py` | 公共库：UTF-8 读写、Kotlin 文件遍历、符号抽取、禁用符号表 | 被其它脚本 import |
 | `kt_audit.py` | 三项硬检查：禁用符号 / 工程内 import 可解析 / miuix Symbol 图标存在 | 每次改完 UI 代码 |
 | `miuix_params.py` | 从 miuix AAR 的 Kotlin metadata 提取**真实形参名**，校验具名参数 | 每次调用 miuix composable 后 |
+| `miuix_arg_types.py` | 校验 miuix 具名参数的**类型**（名字对、类型错的组合），带 `--self-test` | 给 miuix composable 传 `Color` / `*Defaults` 工厂后 |
 | `kt_missing_imports.py` | 近似 `Unresolved reference` 检查 | 新增/删除 import 后 |
 | `kt_local_fn_order.py` | 局部函数**调用早于声明**检查（Kotlin 硬错误，语法/import 两个检查都抓不到），带 `--self-test` | 移动/插入局部函数后 |
 | `kt_fix.py` | **机械修复器**：`.intValue` 残留 / 嵌套类型写成 `Outer.Inner.X` / 缺 `layout.*` import / import 包路径写错 | CI 报出低级错误后，一次批量改完 |
@@ -50,6 +51,11 @@ python tools/native_lock.py repin --dry-run
 
 # 只查单个 miuix 函数的真实形参（含全部重载变体）
 python tools/miuix_params.py --fn GlassTopAppBar
+
+# 查某个 miuix 函数的参数名 -> JVM 类型（排查 Argument type mismatch）
+python tools/miuix_arg_types.py --fn ArrowPreference
+# 全工程校验具名参数类型（名字对、类型错的组合）
+python tools/miuix_arg_types.py
 
 # 查枚举成员 / 内部类成员（javap 直查）
 python tools/miuix_api.py 'SliderDefaults$SliderHapticEffect'
@@ -158,6 +164,40 @@ companion object）。`--self-test` 用 4 个内置样本（1 负 3 正）验证
 这种成员/扩展调用必须算——最初的 `(?<![\w.])` 写法正是把后者漏掉了）。
 
 `--ref-only` 模式下一个引用都没有时返回退出码 1，方便脚本判断「能不能删」。
+
+## 为什么需要 `miuix_arg_types.py`
+
+2026-12-09 的真实事故：给设置页的「卸载 AP」行标红时写了
+`ArrowPreference(titleColor = colorScheme.error)` —— **参数名合法**（`titleColor` 确实是
+`ArrowPreference` 的形参），`miuix_params.py` 因此放行，但 CI 真编译报
+
+```
+Argument type mismatch: actual type is 'Color', but 'BasicComponentColors' was expected.
+```
+
+miuix 的 `titleColor` / `summaryColor` 类型是 `BasicComponentColors` 这种**包装结构**
+（内部是 `color` + `disabledColor` 两个 `long`），不是 `Color`。正确写法：
+`BasicComponentDefaults.titleColor(colorScheme.error)`。
+
+脚本用 `javap -v` 的方法块把两侧对齐：`descriptor: (JVM 类型描述符)` 给出类型序列，
+Compose 编译器写进 `Code` 的 `C(Foo)N(参数名,…)` 给出名字序列，两者实参数量相等即可 zip 成
+「参数名 -> 类型」。
+
+只判两类**确定错**的组合（Kotlin 源里没有类型信息，全量推导不现实）：
+① 期望 `*Colors` 包装类型却传了裸 `Color`（`colorScheme.x` / `Color(...)` / `Color.White`）；
+② 期望 `Color`（JVM `J`）却传了 `*Defaults.xxx(...)` 这类返回包装类型的工厂。两类互为镜像。
+
+**两个必须踩过的坑**（都写在代码注释里，`--self-test` 保证不回退）：
+- 方法头正则必须允许 `-`：带默认值的 composable 被编译器改写成
+  `BadgedBox-eopBjH0(...)`，`\w+` 匹配不到 → 块边界错位 → 把上一个方法的 `N(...)`
+  与下一个方法的 `descriptor` 配对（实测 65 个全部错位、只剩 3 个碰巧对）。
+- 函数名必须取 `C(basename)N(...)` 里的 basename（`-` 之前），不能用方法头名字；
+  且只能匹配 `C(<本函数名>)N(...)`，不能取块内第一个 —— 一个 public 方法块里还夹着
+  它的 `private $lambda$N` 方法，里面也有 `C(..)N(..)`。
+
+修复后从 3 个 composable 提升到 **167 个 composable / 224 个重载签名**，全工程 66 个文件
+0 问题。缓存 `tools/.miuix_arg_types.json` 已 gitignore，用 `--extract` 重建（需 JDK）。
+**注意：CI 没有 gradle 缓存，所以这个检查只在本地跑，没有接进 `ci-static.yml`。**
 
 ## 环境
 

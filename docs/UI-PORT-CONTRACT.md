@@ -97,7 +97,8 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 ```
 
 - **必须先确认名字存在**：在 `D:\dsh\.111\tmp\miuix-api.txt` 里搜 `get<Name>(` 或 `public static final .* <Name>`。
-  也可以用 `python tools/miuix_api.py --grep <Name>` 直接对 AAR 里的类做 `javap`。
+  也可以用 `python tools/miuix_api.py <类名> --grep <子串>` 对 AAR 里的类做 `javap`
+  （`--grep` 只是过滤某个类内部的成员，**不能单独用**，裸调报 `error: 需要类名`）。
   已验证**存在**：`HomeScreen PrivacySecurity OuterScreenApps AppSettings Search Close1 Close2 Sort1 Sort2
   Delete Undo UploadCloud Download Ok Add Play ChevronBackward ChevronForward Back Refresh Info Settings Lock Power
   Document File Folder FolderFill Share Copy Edit Filter Favorites Processor Phone Tags Security2 Key Rocket
@@ -109,7 +110,17 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 - 已验证**不存在**（不要用）：`Code Check CheckCircle CheckCircleOutline ErrorOutline Warning ArrowBack ArrowUp Star
   Terminal Bug Tag Uninstall Settings2 Storage Question LongExposure Handwriting Font Display SuperArrowPreference`
   → 替代：错误 = `Error1`/`Error2`，成功 = `Ok`，返回 = `ChevronBackward`，存储 = `Data`/`AllSdCardData`，警告 = `Error1` 或 `Info`。
-  （`tools/kt_audit.py` 会硬拦用了不存在的 Symbol 图标；`tools/miuix_params.py` 拦具名参数错误。）
+  （`tools/kt_audit.py` 会硬拦用了不存在的 Symbol 图标；`tools/miuix_params.py` 拦具名参数错误；
+  `tools/miuix_arg_types.py` 拦具名参数的**类型**不匹配。）
+- **`*Preference` / `BasicComponent` 的 `titleColor` / `summaryColor` 不是 `Color`**，而是
+  `top.yukonga.miuix.kmp.basic.BasicComponentColors`（内部是 `color` + `disabledColor` 两个 `long`）。
+  标红必须写 `titleColor = BasicComponentDefaults.titleColor(colorScheme.error)`；
+  直接传 `colorScheme.error` 会让 CI 报
+  `Argument type mismatch: actual type is 'Color', but 'BasicComponentColors' was expected.`
+  （2026-12-09 真实事故，`SettingsPage.kt` 的「卸载 AP」行）。`SwitchPreference` 的
+  `switchColors` 类型是 `SwitchColors`（工厂 `SwitchDefaults.switchColors(...)`）、
+  `CheckboxPreference` 的 `checkboxColors` 是 `CheckboxColors`，同理——要么传对应 `*Defaults`
+  工厂的返回值，要么整个省略用默认值。
 - 旧依赖 `miuix.icons`（`MiuixIcons.Home` 之类 `top.yukonga.miuix.kmp.icon.extended.*`）**正在废弃**，
   新代码一律用 `MiuixIcons.Symbol.*`。
 
@@ -137,6 +148,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 `ModuleActionLogPager` 由 `ModulesPage.kt` 内部状态驱动（`actionLogTitle != null` 即打开），
 复刻 KSU `executemoduleaction/ExecuteModuleActionMiuix.kt`：整屏 monospace 滚动 + 运行中吞返回键
 + 结束态 FAB 关闭；顶栏右侧是「复制全部输出」而非 KSU 的「保存到 Downloads」（避开 Android 8~9 存储权限）。
+**它不在 `AppRoot` 的 `when` 里**，`ModulePager` 自己在主列表/详情页之前 `if (actionLogTitle != null) { …; return }`。
 
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。

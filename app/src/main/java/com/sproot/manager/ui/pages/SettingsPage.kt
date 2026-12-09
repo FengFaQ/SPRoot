@@ -48,6 +48,7 @@ import com.sproot.manager.ui.util.overScrollTopAppBar
 import com.sproot.manager.ui.util.rememberBlurBackdrop
 import com.sproot.manager.ui.util.shouldShowSplitPane
 import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -67,8 +68,11 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * 设置项全部是 SPRoot 自己的（KSU 的检查更新 / UI 模式 / 授权配置一个不留）：
  * 外观 → 模块简介 → Root 密钥 → 日志 → 原镜像备份 → AP 部署 → 引擎自检 → 工作目录 → 卸载 AP → 关于
  *
- * 「卸载 AP」是本页唯一的破坏性操作（KSU 对应 LKM 模式的卸载卡，用 `titleColor = error`
- * 标红并配二次确认）。SPRoot 的 [ApdClient.undeployApd] 会按 `apd/src/deploy.rs` 的顺序
+ * 「卸载 AP」是本页唯一的破坏性操作（KSU 对应 LKM 模式的卸载卡，标红并配二次确认）。
+ * **注意 miuix 的 `titleColor` 形参类型是 `BasicComponentColors` 而不是 `Color`**，标红要写
+ * `BasicComponentDefaults.titleColor(colorScheme.error)`；直接传 `Color` 会编译失败
+ * （`Argument type mismatch: actual type is 'Color', but 'BasicComponentColors' was expected.`）。
+ * SPRoot 的 [ApdClient.undeployApd] 会按 `apd/src/deploy.rs` 的顺序
  * 逐项删除部署物，其中 `/data/adb/sproot/key` 一删，旧修补镜像就永久失配 —— 确认框文案
  * 必须把这条写全，不能只说「卸载」。
  */
@@ -468,7 +472,7 @@ fun SettingsPager(
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         ArrowPreference(
                             title = if (undeploying) "卸载中…" else "卸载 AP",
-                            titleColor = colorScheme.error,
+                            titleColor = BasicComponentDefaults.titleColor(colorScheme.error),
                             summary = undeployResult
                                 ?: "删除 /data/adb/apd、bin/su、工作目录与 Root 密钥；模块数据保留。" +
                                 "卸载后旧修补镜像永久失效，需重新修补刷入。",
