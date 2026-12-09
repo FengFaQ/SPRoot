@@ -1,6 +1,10 @@
 package com.sproot.manager.ui
 
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -14,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import com.sproot.manager.ui.component.bottombar.BottomBar
 import com.sproot.manager.ui.component.bottombar.LocalMainPagerState
@@ -34,6 +41,7 @@ import com.sproot.manager.ui.component.bottombar.useNavigationRail
 import com.sproot.manager.ui.component.miuix.GlassMenuHost
 import com.sproot.manager.ui.pages.AboutPager
 import com.sproot.manager.ui.pages.AuthPager
+import com.sproot.manager.ui.pages.ColorPalettePager
 import com.sproot.manager.ui.pages.HomePager
 import com.sproot.manager.ui.pages.ModulePager
 import com.sproot.manager.ui.pages.PatchPager
@@ -44,6 +52,7 @@ import com.sproot.manager.ui.theme.LocalEnableBlur
 import com.sproot.manager.ui.theme.LocalModuleDescriptionMaxLines
 import com.sproot.manager.ui.theme.SPRootTheme
 import com.sproot.manager.ui.theme.ThemePrefs
+import com.sproot.manager.ui.theme.isInDarkTheme
 import com.sproot.manager.ui.util.LocalPageBackdrop
 import com.sproot.manager.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -87,15 +96,26 @@ fun AppRoot(modifier: Modifier = Modifier) {
     var appSettings by remember { mutableStateOf(ThemePrefs.load(context)) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showPatch by rememberSaveable { mutableStateOf(false) }
+    var showColorPalette by rememberSaveable { mutableStateOf(false) }
     var moduleDescriptionMaxLines by remember {
         mutableIntStateOf(ThemePrefs.loadModuleDescriptionMaxLines(context))
     }
+    var pageScale by remember { mutableFloatStateOf(ThemePrefs.loadPageScale(context)) }
+
+    // 与 KSU 一致：只缩放密度，不改字体缩放（fontScale 保持系统值）。
+    val systemDensity = LocalDensity.current
+    val scaledDensity = remember(systemDensity, pageScale) {
+        Density(systemDensity.density * pageScale, systemDensity.fontScale)
+    }
 
     SPRootTheme(appSettings = appSettings) {
+        // 系统栏明暗跟随「用户选的主题模式」，而不是系统值：选浅色/深色时图标要反过来。
+        ApplySystemBarAppearance()
         CompositionLocalProvider(
             LocalEnableBlur provides appSettings.enableBlur,
             LocalModuleDescriptionMaxLines provides moduleDescriptionMaxLines,
             LocalColorMode provides appSettings.colorMode.value,
+            LocalDensity provides scaledDensity,
         ) {
             GlassMenuHost {
                 when {
@@ -109,21 +129,34 @@ fun AppRoot(modifier: Modifier = Modifier) {
                         AboutPager(onBack = { showAbout = false })
                     }
 
+                    showColorPalette -> {
+                        BackHandler(enabled = true) { showColorPalette = false }
+                        ColorPalettePager(
+                            appSettings = appSettings,
+                            onSettingsChange = { next ->
+                                appSettings = next
+                                ThemePrefs.save(context, next)
+                            },
+                            moduleDescriptionMaxLines = moduleDescriptionMaxLines,
+                            onModuleDescriptionMaxLinesChange = { lines ->
+                                moduleDescriptionMaxLines = lines
+                                ThemePrefs.saveModuleDescriptionMaxLines(context, lines)
+                            },
+                            pageScale = pageScale,
+                            onPageScaleChange = { scale ->
+                                pageScale = scale
+                                ThemePrefs.savePageScale(context, scale)
+                            },
+                            onBack = { showColorPalette = false },
+                        )
+                    }
+
                     else -> MainScreen(
                         modifier = modifier,
                         appSettings = appSettings,
-                        onSettingsChange = { next ->
-                            appSettings = next
-                            ThemePrefs.saveColorMode(context, next.colorMode.value)
-                            ThemePrefs.saveKeyColor(context, next.keyColor)
-                            ThemePrefs.saveEnableBlur(context, next.enableBlur)
-                        },
-                        onModuleDescriptionMaxLinesChange = { lines ->
-                            moduleDescriptionMaxLines = lines
-                            ThemePrefs.saveModuleDescriptionMaxLines(context, lines)
-                        },
                         onOpenAbout = { showAbout = true },
                         onOpenPatch = { showPatch = true },
+                        onOpenColorPalette = { showColorPalette = true },
                     )
                 }
             }
@@ -135,10 +168,9 @@ fun AppRoot(modifier: Modifier = Modifier) {
 private fun MainScreen(
     modifier: Modifier = Modifier,
     appSettings: AppSettings,
-    onSettingsChange: (AppSettings) -> Unit,
-    onModuleDescriptionMaxLinesChange: (Int) -> Unit,
     onOpenAbout: () -> Unit,
     onOpenPatch: () -> Unit,
+    onOpenColorPalette: () -> Unit,
 ) {
     val useNavigationRail = useNavigationRail()
     val glassRailState = if (useNavigationRail) rememberMiuixNavigationRailState() else null
@@ -203,12 +235,10 @@ private fun MainScreen(
                         )
 
                         else -> SettingsPager(
-                            appSettings = appSettings,
-                            onSettingsChange = onSettingsChange,
-                            onModuleDescriptionMaxLinesChange = onModuleDescriptionMaxLinesChange,
                             bottomInnerPadding = bottomInnerPadding,
                             isCurrentPage = isCurrentPage,
                             onOpenAbout = onOpenAbout,
+                            onOpenColorPalette = onOpenColorPalette,
                         )
                     }
                 }
@@ -285,3 +315,31 @@ private fun rememberPageBackdrop(): LayerBackdrop {
 /** 导航角标：SPRoot 只有「待授权数」与「已启用模块数」，暂由各页自行上报，先给默认值。 */
 @Composable
 private fun currentNavigationBadge(): NavigationBadgeState = remember { NavigationBadgeState() }
+
+/**
+ * 边到边 + 系统栏明暗，全部跟随「用户选的主题模式」而不是系统值 —— 否则用户在设置里选
+ * 「浅色」时，深色系统下的状态栏图标仍是浅色，白底白字看不见。
+ *
+ * `enableEdgeToEdge` 需要一个 `ComponentActivity` 接收者，这里通过 `LocalActivity` 拿；
+ * 明暗靠 `SystemBarStyle.auto` 的 `detectDarkMode` 回调传入主题判断结果，
+ * 不额外依赖 androidx.core 的 `WindowInsetsControllerCompat`。
+ */
+@Composable
+private fun ApplySystemBarAppearance() {
+    val darkTheme = isInDarkTheme()
+    val activity = LocalActivity.current as? ComponentActivity
+    LaunchedEffect(darkTheme, activity) {
+        if (activity == null) return@LaunchedEffect
+        activity.enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ) { darkTheme },
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ) { darkTheme },
+        )
+        activity.window.isNavigationBarContrastEnforced = false
+    }
+}

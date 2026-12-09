@@ -101,10 +101,14 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 @Composable fun HomePager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true, onGoPatch: () -> Unit = {}, onOpenAbout: () -> Unit = {})
 @Composable fun AuthPager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true)
 @Composable fun ModulePager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true)
-@Composable fun SettingsPager(appSettings: AppSettings, onSettingsChange: (AppSettings) -> Unit, onModuleDescriptionMaxLinesChange: (Int) -> Unit = {}, bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true, onOpenAbout: () -> Unit = {})
+@Composable fun SettingsPager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true, onOpenAbout: () -> Unit = {}, onOpenColorPalette: () -> Unit = {})
+@Composable fun ColorPalettePager(appSettings: AppSettings, onSettingsChange: (AppSettings) -> Unit, moduleDescriptionMaxLines: Int, onModuleDescriptionMaxLinesChange: (Int) -> Unit, pageScale: Float, onPageScaleChange: (Float) -> Unit, onBack: () -> Unit = {})
 @Composable fun PatchPager(onBack: () -> Unit)
 @Composable fun AboutPager(onBack: () -> Unit)
 ```
+
+**主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
+设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
 **已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）

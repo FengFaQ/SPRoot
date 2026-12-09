@@ -2,13 +2,8 @@ package com.sproot.manager
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import com.sproot.manager.ui.AppRoot
 
@@ -30,21 +25,8 @@ class MainActivity : ComponentActivity() {
         //    它发生在 onContent 签名之外，因此这里再兜一层 Recomposer 外的 setText 兜底）。
         runCatching {
         setContent {
-            val darkMode = isSystemInDarkTheme()
-            DisposableEffect(darkMode) {
-                enableEdgeToEdge(
-                    statusBarStyle = SystemBarStyle.auto(
-                        android.graphics.Color.TRANSPARENT,
-                        android.graphics.Color.TRANSPARENT,
-                    ) { darkMode },
-                    navigationBarStyle = SystemBarStyle.auto(
-                        android.graphics.Color.TRANSPARENT,
-                        android.graphics.Color.TRANSPARENT,
-                    ) { darkMode },
-                )
-                window.isNavigationBarContrastEnforced = false
-                onDispose { }
-            }
+            // 边到边与系统栏明暗都由 [AppRoot] 处理 —— 那里能读到用户选的主题模式，
+            // 所以选「浅色/深色」时系统栏图标会跟着反过来，而不是一直跟着系统。
             AppRoot(modifier = Modifier.fillMaxSize())
         }
         }.onFailure { error ->

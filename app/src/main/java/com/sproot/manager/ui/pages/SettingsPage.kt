@@ -43,12 +43,7 @@ import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
 import com.sproot.manager.ui.components.copyToClipboard
 import com.sproot.manager.ui.components.maskSecret
-import com.sproot.manager.ui.theme.AppSettings
-import com.sproot.manager.ui.theme.ColorMode
 import com.sproot.manager.ui.theme.LocalEnableBlur
-import com.sproot.manager.ui.theme.LocalModuleDescriptionMaxLines
-import com.sproot.manager.ui.theme.keyColorOptions
-import com.sproot.manager.ui.util.LocalPageBackdrop
 import com.sproot.manager.ui.util.overScrollTopAppBar
 import com.sproot.manager.ui.util.rememberBlurBackdrop
 import com.sproot.manager.ui.util.shouldShowSplitPane
@@ -59,10 +54,8 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
@@ -76,12 +69,10 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  */
 @Composable
 fun SettingsPager(
-    appSettings: AppSettings,
-    onSettingsChange: (AppSettings) -> Unit,
-    onModuleDescriptionMaxLinesChange: (Int) -> Unit = {},
     bottomInnerPadding: Dp = 0.dp,
     isCurrentPage: Boolean = true,
     onOpenAbout: () -> Unit = {},
+    onOpenColorPalette: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val store = remember { SecretStore.get(context) }
@@ -105,8 +96,6 @@ fun SettingsPager(
 
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val pageBackdrop = LocalPageBackdrop.current
-    val moduleDescriptionMaxLines = LocalModuleDescriptionMaxLines.current
 
     fun reloadBackups() {
         Thread {
@@ -205,42 +194,12 @@ fun SettingsPager(
                 overscrollEffect = null,
             ) {
                 item {
-                    // 外观
+                    // 外观：与 KSU 一致，设置页只留一行入口，具体配色/模糊/缩放都在「主题」二级页
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
-                        GlassDropdownPreference(
-                            title = "主题模式",
-                            summary = "默认跟随系统亮暗；浅色/深色可强制",
-                            items = listOf("跟随系统", "浅色", "深色"),
-                            selectedIndex = appSettings.colorMode.value,
-                            backdrop = pageBackdrop,
-                            onSelectedIndexChange = {
-                                onSettingsChange(appSettings.copy(colorMode = ColorMode.fromValue(it)))
-                            },
-                        )
-                        GlassDropdownPreference(
-                            title = "强调色",
-                            summary = "用于按钮/选中态；默认由 miuix 按灰阶生成",
-                            items = keyColorLabels(),
-                            selectedIndex = keyColorSelectedIndex(appSettings.keyColor),
-                            backdrop = pageBackdrop,
-                            onSelectedIndexChange = { index ->
-                                onSettingsChange(appSettings.copy(keyColor = keyColorAt(index)))
-                            },
-                        )
-                        SwitchPreference(
-                            checked = appSettings.enableBlur,
-                            onCheckedChange = { onSettingsChange(appSettings.copy(enableBlur = it)) },
-                            title = "背景模糊",
-                            summary = "为顶栏 / 底栏 / 弹层启用实时模糊（需要 Android 12 及以上）",
-                        )
                         ArrowPreference(
-                            title = "模块简介最大行数",
-                            summary = "当前 $moduleDescriptionMaxLines 行；点击切换 1–5 行",
-                            onClick = {
-                                onModuleDescriptionMaxLinesChange(
-                                    nextModuleDescriptionMaxLines(moduleDescriptionMaxLines),
-                                )
-                            },
+                            title = "主题",
+                            summary = "选择界面风格、强调色与模糊效果",
+                            onClick = onOpenColorPalette,
                         )
                     }
 
@@ -477,27 +436,6 @@ fun SettingsPager(
 }
 
 // ---------------------------------------------------------------- 强调色下拉
-
-/** "默认" + KSU 主题页 15 色（ui/theme/Colors.kt）的展示名。 */
-private fun keyColorLabels(): List<String> =
-    listOf("默认") + listOf(
-        "红", "玫红", "紫", "深紫", "靛蓝", "蓝", "青", "蓝绿", "绿",
-        "黄", "琥珀", "橙", "棕", "蓝灰", "粉",
-    )
-
-private fun keyColorAt(index: Int): Int =
-    if (index <= 0) 0 else keyColorOptions.getOrElse(index - 1) { 0 }
-
-private fun keyColorSelectedIndex(keyColor: Int): Int {
-    if (keyColor == 0) return 0
-    val index = keyColorOptions.indexOf(keyColor)
-    return if (index >= 0) index + 1 else 0
-}
-
-// ---------------------------------------------------------------- 模块简介行数
-
-/** 1→2→3→4→5→1 循环，与 KSU 的 `moduleDescriptionMaxLines` 滑块步进一致。 */
-private fun nextModuleDescriptionMaxLines(current: Int): Int = if (current >= 5) 1 else current + 1
 
 private fun dirSize(dir: java.io.File): Long =
     if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }

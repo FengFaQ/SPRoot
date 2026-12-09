@@ -17,6 +17,8 @@
 | `kt_missing_imports.py` | 近似 `Unresolved reference` 检查 | 新增/删除 import 后 |
 | `kt_fix.py` | **机械修复器**：`.intValue` 残留 / 嵌套类型写成 `Outer.Inner.X` / 缺 `layout.*` import / import 包路径写错 | CI 报出低级错误后，一次批量改完 |
 | `kt_api_args.py` | KSU ↔ SPRoot 同名函数具名参数差集 | 移植新页面时 |
+| `kt_outline.py` | Kotlin 结构大纲：顶层声明 / `@Composable` 签名 / UI 调用树，`--diff` 对比 KSU 与 SPRoot 的组件用量差 | 移植时先看骨架，不必整文件读完 |
+| `miuix_api.py` | `javap` 直查某个类/内部类的成员（枚举值、默认值常量、方法重载） | `miuix_params.py --fn` 查不到的场合 |
 | `check.py` | 一键跑上面全部（`--fast` 跳过 miuix_params） | **提交前必跑** |
 
 ### 仓库 / CI（需要网络 + token）
@@ -44,8 +46,17 @@ python tools/gh.py logs --step Fetch    # 只看某一步
 python tools/native_lock.py verify
 python tools/native_lock.py repin --dry-run
 
-# 只查单个 miuix 函数的真实形参
+# 只查单个 miuix 函数的真实形参（含全部重载变体）
 python tools/miuix_params.py --fn GlassTopAppBar
+
+# 查枚举成员 / 内部类成员（javap 直查）
+python tools/miuix_api.py 'SliderDefaults$SliderHapticEffect'
+python tools/miuix_api.py GlassDialogDefaults --grep get
+
+# 对比 KSU 原版与 SPRoot 移植版的组件用量，找出版式差距
+python tools/kt_outline.py --diff \
+  D:/dsh/KernelSU/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/settings/SettingsMiuix.kt \
+  app/src/main/java/com/sproot/manager/ui/pages/SettingsPage.kt
 
 # CI 报错后批量机械修复（先 --dry-run 看要改什么）
 python tools/kt_fix.py int-value --dry-run
@@ -69,6 +80,10 @@ Kotlin 的具名参数在 JVM 字节码里**丢失**（`javap` 只能看到类�
 
 提取结果缓存到 `tools/.miuix_params.json`（已 gitignore，用 `--extract` 重建；
 重建需要 JDK 跑一次 `javap`，日常校验只用缓存，不启动 JVM）。
+
+同一个 composable 可能有多份重载（例如 `GlassTextField` 既有 `state:` 版也有
+`value:/onValueChange:` 版），缓存里按函数名保存**全部变体**，校验时只要命中任一
+变体就算合法——早期只留最长签名，会把 `state = field` 误判成非法参数。
 
 ## 为什么需要 `gh.py` 而不是裸 `git push`
 
