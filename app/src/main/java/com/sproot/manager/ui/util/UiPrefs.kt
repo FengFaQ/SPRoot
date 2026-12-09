@@ -1,0 +1,74 @@
+package com.sproot.manager.ui.util
+
+import android.content.Context
+
+/**
+ * 页面级「视图偏好」的持久化 —— 排序维度、反向排序、筛选档位这类**用户选完就该记住**的选择。
+ *
+ * 为什么必须落盘而不是只放在 `remember { mutableStateOf(...) }` 里：
+ * 主分页用 `HorizontalPager(beyondViewportPageCount = 1)`，离开两屏之外的页面会被回收
+ * （composition 销毁），`remember` 的状态随之丢失 —— 用户在第 3 页选了「按 UID 排序」，
+ * 滚到第 1 页再回来就变回默认值。KSU 把这类选择存在 `SettingsRepository` 里（见
+ * `SuperUserViewModel` 的 `superuserSortOption` / `showSystemApps` 等键），SPRoot 用本对象对应。
+ *
+ * 与 [com.sproot.manager.ui.theme.ThemePrefs] 分开是刻意的：主题偏好属于「外观」，
+ * 换主题时整棵 UI 重算；这里是「列表怎么摆」，两者语义与生命周期都不同，混在一个
+ * SharedPreferences 里会让 `AppSettings` 这个数据类越来越胖。
+ *
+ * 枚举一律**按名字**存取（不按序号）：枚举增删成员时旧值不会错位成另一个成员。
+ * 读出来的名字由调用方用 `entries.firstOrNull { it.name == raw }` 自行匹配，
+ * 匹配不上就回落默认值 —— 这样本对象不必知道各页面的私有枚举类型。
+ *
+ * 所有 setter 都是 `apply()`（异步落盘、内存立即生效），可直接写在点击回调里。
+ */
+object UiPrefs {
+
+    private const val PREFS = "sproot_ui"
+
+    // ---- 授权页（AuthPager）：排序维度 / 反向 / 筛选 ----
+    private const val KEY_AUTH_SORT = "auth_sort"
+    private const val KEY_AUTH_SORT_REVERSED = "auth_sort_reversed"
+    private const val KEY_AUTH_FILTER = "auth_filter"
+
+    // ---- 模块页（ModulePager）：排序维度 ----
+    private const val KEY_MODULE_SORT = "module_sort"
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // ---------------------------------------------------------------- 授权页
+
+    /** 返回上次选的排序维度名；从未选过返回 null（调用方回落默认项）。 */
+    fun loadAuthSortName(context: Context): String? =
+        prefs(context).getString(KEY_AUTH_SORT, null)
+
+    fun saveAuthSortName(context: Context, name: String) {
+        prefs(context).edit().putString(KEY_AUTH_SORT, name).apply()
+    }
+
+    /** 反向排序；KSU 把它并进 `superuserSortOption` 的低位，这里拆成独立键更直观。 */
+    fun loadAuthSortReversed(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTH_SORT_REVERSED, false)
+
+    fun saveAuthSortReversed(context: Context, reversed: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTH_SORT_REVERSED, reversed).apply()
+    }
+
+    /** 授权态筛选档位名（全部 / 已授权 / 未授权）；从未选过返回 null。 */
+    fun loadAuthFilterName(context: Context): String? =
+        prefs(context).getString(KEY_AUTH_FILTER, null)
+
+    fun saveAuthFilterName(context: Context, name: String) {
+        prefs(context).edit().putString(KEY_AUTH_FILTER, name).apply()
+    }
+
+    // ---------------------------------------------------------------- 模块页
+
+    /** 模块排序维度名（已启用优先 / 按名称 / 有更新优先）；从未选过返回 null。 */
+    fun loadModuleSortName(context: Context): String? =
+        prefs(context).getString(KEY_MODULE_SORT, null)
+
+    fun saveModuleSortName(context: Context, name: String) {
+        prefs(context).edit().putString(KEY_MODULE_SORT, name).apply()
+    }
+}

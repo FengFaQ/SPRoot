@@ -85,6 +85,7 @@ import com.sproot.manager.ui.components.WarningLevel
 import com.sproot.manager.ui.theme.LocalEnableBlur
 import com.sproot.manager.ui.theme.LocalModuleDescriptionMaxLines
 import com.sproot.manager.ui.theme.isInDarkTheme
+import com.sproot.manager.ui.util.UiPrefs
 import com.sproot.manager.ui.util.copyToClipboard
 import com.sproot.manager.ui.util.horizontalOnly
 import com.sproot.manager.ui.util.overScrollTopAppBar
@@ -189,7 +190,12 @@ fun ModulePager(
     var installError by remember { mutableStateOf<String?>(null) }
 
     var searchStatus by remember { mutableStateOf(SearchStatus(label = "搜索模块")) }
-    var sort by remember { mutableStateOf(ModuleSort.ENABLED_FIRST) }
+    var sort by remember {
+        mutableStateOf(
+            ModuleSort.entries.firstOrNull { it.name == UiPrefs.loadModuleSortName(context) }
+                ?: ModuleSort.ENABLED_FIRST,
+        )
+    }
     var detailModule by remember { mutableStateOf<ModuleInfo?>(null) }
     var confirmUninstall by remember { mutableStateOf<ModuleInfo?>(null) }
     // 撤销卸载结果：一行卡片即可（输出只有一个布尔结论），留在列表顶部直到下次操作。
@@ -482,6 +488,7 @@ fun ModulePager(
                                         selected = sort == option,
                                         onClick = {
                                             sort = option
+                                            UiPrefs.saveModuleSortName(context, option.name)
                                             dismiss()
                                         },
                                     )

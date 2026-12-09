@@ -81,6 +81,7 @@ import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
 import com.sproot.manager.ui.theme.LocalEnableBlur
 import com.sproot.manager.ui.theme.isInDarkTheme
+import com.sproot.manager.ui.util.UiPrefs
 import com.sproot.manager.ui.util.horizontalOnly
 import com.sproot.manager.ui.util.overScrollTopAppBar
 import com.sproot.manager.ui.util.rememberBlurBackdrop
@@ -168,9 +169,19 @@ fun AuthPager(
     var loading by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var searchStatus by remember { mutableStateOf(SearchStatus(label = "搜索应用")) }
-    var sortType by remember { mutableStateOf(AuthSortType.NAME) }
-    var sortReversed by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf(AuthFilter.ALL) }
+    var sortType by remember {
+        mutableStateOf(
+            AuthSortType.entries.firstOrNull { it.name == UiPrefs.loadAuthSortName(context) }
+                ?: AuthSortType.NAME,
+        )
+    }
+    var sortReversed by remember { mutableStateOf(UiPrefs.loadAuthSortReversed(context)) }
+    var filter by remember {
+        mutableStateOf(
+            AuthFilter.entries.firstOrNull { it.name == UiPrefs.loadAuthFilterName(context) }
+                ?: AuthFilter.ALL,
+        )
+    }
     var detail by remember { mutableStateOf<AuthApp?>(null) }
     var showLog by remember { mutableStateOf(false) }
     var actionMsg by remember { mutableStateOf<String?>(null) }
@@ -407,6 +418,7 @@ fun AuthPager(
                                         selected = sortType == type,
                                         onClick = {
                                             sortType = type
+                                            UiPrefs.saveAuthSortName(context, type.name)
                                             dismiss()
                                         },
                                     )
@@ -420,6 +432,7 @@ fun AuthPager(
                                     selected = sortReversed,
                                     onClick = {
                                         sortReversed = !sortReversed
+                                        UiPrefs.saveAuthSortReversed(context, sortReversed)
                                         dismiss()
                                     },
                                 )
@@ -434,6 +447,7 @@ fun AuthPager(
                                         selected = filter == option,
                                         onClick = {
                                             filter = option
+                                            UiPrefs.saveAuthFilterName(context, option.name)
                                             dismiss()
                                         },
                                     )

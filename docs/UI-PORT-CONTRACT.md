@@ -44,6 +44,10 @@
 - `WindowSize.kt`：`shouldShowSplitPane()`（可用宽度 ≥ 840dp）
 - `BlurExt.kt`：`LocalPageBackdrop`（`compositionLocalOf<LayerBackdrop?>`）、`rememberBlurBackdrop(enableBlur: Boolean)`
 - `Clipboard.kt`：`Context.copyToClipboard(label, text)`、`maskSecret(raw)` —— **必须在主线程调用**（内部有 `Toast`，后台线程会抛 `Can't toast on a thread that has not called Looper.prepare()`）
+- `UiPrefs.kt`：页面级视图偏好的持久化（`PREFS = "sproot_ui"`，枚举**按名字**存）——`loadAuthSortName`/`saveAuthSortName`、`loadAuthSortReversed`/`saveAuthSortReversed`、`loadAuthFilterName`/`saveAuthFilterName`、`loadModuleSortName`/`saveModuleSortName`。
+  **为什么必须落盘**：主分页是 `HorizontalPager(beyondViewportPageCount = 1)`，离开两屏之外的页面会被回收（composition 销毁），`remember { mutableStateOf(...) }` 里的排序/筛选随之丢回默认值。KSU 存在 `SettingsRepository`（`superuserSortOption` / `showSystemApps` 等），SPRoot 对应本对象。
+  与 `ThemePrefs` 分库的理由：主题偏好属于「外观」（换主题整棵树重算），这些是「列表怎么摆」，混进 `AppSettings` 只会让数据类变胖。
+  枚举按名字（不按序号）存取 —— 序号存法在枚举增删成员时会静默错位。调用方用 `entries.firstOrNull { it.name == raw } ?: 默认值` 自行匹配，所以本对象不需要知道各页面的私有枚举类型。
 
 ### `ui/component/`
 - `SearchStatus.kt`：`@Stable data class SearchStatus(label, searchText = "", current: Status = Status.COLLAPSED, resultStatus: ResultStatus = ResultStatus.DEFAULT)` + `isCollapsed()` / `shouldExpand()`；**`Status` 与 `ResultStatus` 是顶层 enum**
