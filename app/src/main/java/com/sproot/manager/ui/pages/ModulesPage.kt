@@ -403,7 +403,17 @@ fun ModulePager(
             show = confirmUninstall != null,
             title = "卸载模块",
             message = confirmUninstall?.let {
-                "将卸载「${it.name}」（id=${it.id}）。AP 模块变更通常在下次重启后生效，可稍后用「已刷入/重启」验证。"
+                // 元模块的警告必须单独写（KSU 用两份字符串：module_uninstall_confirm /
+                // metamodule_uninstall_confirm）。卸载元模块会连带影响**所有**模块，
+                // 并让元模块提供的能力（挂载、元安装钩子）整体失效——这是与普通模块
+                // 完全不同的后果，混在一句里用户会当成普通卸载点掉。
+                if (it.metamodule) {
+                    "「${it.name}」（id=${it.id}）是元模块。卸载它会连带影响所有模块：" +
+                        "元模块提供的挂载与元安装能力将不再工作，直到你重新安装并启用一个元模块。" +
+                        "AP 模块变更通常在下次重启后生效。确定卸载？"
+                } else {
+                    "将卸载「${it.name}」（id=${it.id}）。AP 模块变更通常在下次重启后生效，可稍后用「已刷入/重启」验证。"
+                }
             },
             confirmText = "卸载",
             onConfirm = {
@@ -746,7 +756,7 @@ private fun ModuleItem(
     val removeTint = colorScheme.onErrorContainer.copy(alpha = 0.9f)
     val actionIconTint = colorScheme.onSurface.copy(alpha = if (isInDarkTheme()) 0.7f else 0.9f)
     // 卸载已排期 → 整行划掉；这是唯一正确判据（v1.0 的 install_status 恒为空串）。
-    val textDecoration = if (module.removePending) TextDecoration.LineThrough else null
+    val textDecoration = if (module.strikethrough) TextDecoration.LineThrough else null
     val hasDescription = module.description.isNotBlank()
     val maxLinesLimit = LocalModuleDescriptionMaxLines.current
     var expanded by rememberSaveable(module.id) { mutableStateOf(false) }

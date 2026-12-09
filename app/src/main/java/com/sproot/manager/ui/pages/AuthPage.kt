@@ -1282,7 +1282,6 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
                         )
                     }
                 }
-                val entries = result?.entries.orEmpty()
                 if (shownEntries.isEmpty() && !loading) {
                     item {
                         CenterText(
