@@ -59,10 +59,19 @@ object AuthRepository {
      * 主数据源 = PackageManager 枚举的所有**用户应用**（人类指令 D：列出所有用户软件、默认未授权）；
      * 授权态来自 `apd auth list --json`，按 uid（其次 package）合并；不在列表里的应用 = [AuthState.NONE]。
      *
+     * [includeSystemApps] = true 时连系统应用一起枚举 —— 复刻 KSU `SuperUserViewModel.showSystemApps`
+     * （默认隐藏，用户可在「更多」菜单里打开）。一个正常手机有 200+ 系统应用，默认全列会让列表
+     * 彻底失去可用性；但**已授权 / 有 exclude 标记的系统应用必须始终可见**，否则用户无法撤销授权
+     * （KSU `filterApps()` 同样对 `allowSu || hasCustomProfile` 无条件放行）。
+     *
      * 阻塞，调用方放后台线程（枚举 + 图标解析 + root-exec）。
      */
-    fun unifiedList(context: Context, superKey: String?): UnifiedResult {
-        val installed = runCatching { installedUserApps(context) }.getOrElse { error ->
+    fun unifiedList(
+        context: Context,
+        superKey: String?,
+        includeSystemApps: Boolean = false,
+    ): UnifiedResult {
+        val installed = runCatching { installedUserApps(context, includeSystemApps) }.getOrElse { error ->
             AppLog.error(TAG, "枚举已安装应用失败", error)
             emptyList()
         }
@@ -104,15 +113,25 @@ object AuthRepository {
         )
     }
 
-    /** 枚举所有已安装的**用户应用**（排除系统应用与本 App），默认状态 [AuthState.NONE]。 */
-    fun installedUserApps(context: Context): List<AuthApp> {
+    /**
+     * 枚举已安装应用，默认状态 [AuthState.NONE]。
+     *
+     * @param includeSystemApps false（默认）只返回**用户应用**（排除 `FLAG_SYSTEM`，保留
+     *   `FLAG_UPDATED_SYSTEM_APP` —— 后者是用户从商店更新过的系统应用，用户视角里就是普通应用）；
+     *   true 时连纯系统应用一起返回。
+     *
+     * 注意：被这里过滤掉的系统应用，只要 apd 里有授权记录，[unifiedList] 的 `extras` 分支仍会把它
+     * 补回列表 —— 所以「已授权但隐藏系统应用」不会出现「授权了却看不到、撤不掉」的死角。
+     */
+    fun installedUserApps(context: Context, includeSystemApps: Boolean = false): List<AuthApp> {
         val pm = context.packageManager
         val selfUid = Process.myUid()
         return pm.getInstalledApplications(PackageManager.GET_META_DATA)
             .asSequence()
             .filter { it.uid != selfUid }
             .filter { ai ->
-                (ai.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
+                includeSystemApps ||
+                    (ai.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
                     (ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
             }
             .map { ai ->

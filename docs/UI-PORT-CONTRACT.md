@@ -44,7 +44,7 @@
 - `WindowSize.kt`：`shouldShowSplitPane()`（可用宽度 ≥ 840dp）
 - `BlurExt.kt`：`LocalPageBackdrop`（`compositionLocalOf<LayerBackdrop?>`）、`rememberBlurBackdrop(enableBlur: Boolean)`
 - `Clipboard.kt`：`Context.copyToClipboard(label, text)`、`maskSecret(raw)` —— **必须在主线程调用**（内部有 `Toast`，后台线程会抛 `Can't toast on a thread that has not called Looper.prepare()`）
-- `UiPrefs.kt`：页面级视图偏好的持久化（`PREFS = "sproot_ui"`，枚举**按名字**存）——`loadAuthSortName`/`saveAuthSortName`、`loadAuthSortReversed`/`saveAuthSortReversed`、`loadAuthFilterName`/`saveAuthFilterName`、`loadModuleSortName`/`saveModuleSortName`。
+- `UiPrefs.kt`：页面级视图偏好的持久化（`PREFS = "sproot_ui"`，枚举**按名字**存）——`loadAuthSortName`/`saveAuthSortName`、`loadAuthSortReversed`/`saveAuthSortReversed`、`loadAuthFilterName`/`saveAuthFilterName`、`loadAuthShowSystemApps`/`saveAuthShowSystemApps`（默认 false）、`loadModuleSortName`/`saveModuleSortName`。
   **为什么必须落盘**：主分页是 `HorizontalPager(beyondViewportPageCount = 1)`，离开两屏之外的页面会被回收（composition 销毁），`remember { mutableStateOf(...) }` 里的排序/筛选随之丢回默认值。KSU 存在 `SettingsRepository`（`superuserSortOption` / `showSystemApps` 等），SPRoot 对应本对象。
   与 `ThemePrefs` 分库的理由：主题偏好属于「外观」（换主题整棵树重算），这些是「列表怎么摆」，混进 `AppSettings` 只会让数据类变胖。
   枚举按名字（不按序号）存取 —— 序号存法在枚举增删成员时会静默错位。调用方用 `entries.firstOrNull { it.name == raw } ?: 默认值` 自行匹配，所以本对象不需要知道各页面的私有枚举类型。
@@ -132,7 +132,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 @Composable fun ModulePager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true)
 @Composable fun SettingsPager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true, onOpenAbout: () -> Unit = {}, onOpenColorPalette: () -> Unit = {})
 @Composable fun ColorPalettePager(appSettings: AppSettings, onSettingsChange: (AppSettings) -> Unit, moduleDescriptionMaxLines: Int, onModuleDescriptionMaxLinesChange: (Int) -> Unit, pageScale: Float, onPageScaleChange: (Float) -> Unit, onBack: () -> Unit = {})
-@Composable fun PatchPager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true, onBack: () -> Unit = {})
+@Composable fun PatchPager(bottomInnerPadding: Dp = 0.dp, onBack: () -> Unit = {})
 @Composable fun AboutPager(onBack: () -> Unit = {})
 ```
 
@@ -153,7 +153,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
-**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章）、`PatchPage.kt`（已迁 `GlassTopAppBar`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
+**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）
 
 ## 6. 页面骨架模板（KSU 范式，必须遵守）
@@ -216,7 +216,7 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
 包 `com.sproot.manager.core`，位于 `D:\dsh\SPROOT\app\src\main\java\com\sproot\manager\core`。
 涉及页面时**先读源码确认签名**，不要凭记忆调用。关键字：
 `ApdClient`（`exec`/退出码语义 124 超时 / 125 提权被拒 / 126 不可执行 / 127 不存在 / 2 参数不符）、
-`AuthRepository`（`unifiedList` / `list` / `setState` / `revoke` / **`setExclude`** / `log`，字段 `ListResult` / `UnifiedResult` / `AuthOpResult` / `LogResult`）、
+`AuthRepository`（`unifiedList(context, superKey, includeSystemApps = false)` / `installedUserApps(context, includeSystemApps = false)` / `list` / `setState` / `revoke` / **`setExclude`** / `log`，字段 `ListResult` / `UnifiedResult` / `AuthOpResult` / `LogResult`）、
 `AuthModels`（`AuthState { ALLOW, DENY, ASK, NONE }` + `AuthApp` + `AuthLogEntry`）、
 `Modules`（`ModuleInfo` / `ModulesResult` / `ModuleRepository.list|setEnabled|install|uninstall|undoUninstall|runAction|validateZip`）、
 `InstallState`、`PatchEngine`、`DaemonBootstrap`、`KeyMatch`、`SecretStore`、`AppLog`、`Capabilities`、

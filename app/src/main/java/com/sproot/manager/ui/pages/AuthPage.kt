@@ -137,8 +137,12 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  *    一次性拉全量（PM 枚举 + apd 授权态合并），页面内按 uid 分组、按 [AuthSortType] 排序；
  *  - KSU 的 `AppSortType.{NAME, PACKAGE_NAME, INSTALL_TIME, UPDATE_TIME}` → SPRoot 没有安装时间
  *    字段，改为 `NAME / STATE / UID` 三种（行为等价，只是维度换成实际有的数据）；
- *  - KSU 的 `showSystemApps` / `showOnlyPrimaryUserApps` 两个菜单项 → SPRoot 的
- *    `unifiedList` 只枚举用户应用（系统应用本来就不在列表里），改成「授权态筛选」菜单；
+ *  - KSU 的 `showSystemApps` → SPRoot 同样提供（「更多」菜单里的「显示系统应用」，落
+ *    [com.sproot.manager.ui.util.UiPrefs]），但语义不同：SPRoot 默认只**枚举用户应用**，
+ *    打开后连系统应用一起枚举（KSU 是默认枚举全部后过滤，两者最终可见集合一致）；
+ *    已授权 / 带 exclude 标记的系统应用**不受该开关影响**，始终可见 —— 否则撤不掉授权；
+ *  - KSU 的 `showOnlyPrimaryUserApps` → **不移植**：apd 与 SPRoot 都不区分多用户（无 `userIds`），
+ *    该开关只有在 `userIds.size > 1` 时 KSU 才显示，SPRoot 里永远是空操作。
  *  - KSU 的 `actions.onOpenSulog`（独立 SU 日志页）→ SPRoot 用同文件内的 [AuthLogPager]
  *    二级页承接（`apd auth log --json`），不额外造路由。
  */
@@ -186,6 +190,10 @@ fun AuthPager(
     var showLog by remember { mutableStateOf(false) }
     var actionMsg by remember { mutableStateOf<String?>(null) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
+    // 「更多」菜单里的系统应用开关（KSU `superuserShowSystemApps`）。改动会触发一次重新枚举，
+    // 所以它必须在 load() 之前声明，且被 load() 读到的值走 rememberUpdatedState 避免闭包陈旧。
+    var showSystemApps by remember { mutableStateOf(UiPrefs.loadAuthShowSystemApps(context)) }
+    val latestShowSystemApps = rememberUpdatedState(showSystemApps)
 
     val scrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
@@ -196,7 +204,9 @@ fun AuthPager(
         if (loading) return
         loading = true
         Thread {
-            val r = runCatching { AuthRepository.unifiedList(context, key) }.getOrElse {
+            val r = runCatching {
+                AuthRepository.unifiedList(context, key, includeSystemApps = latestShowSystemApps.value)
+            }.getOrElse {
                 AuthRepository.UnifiedResult(
                     ok = false,
                     authOk = false,
@@ -455,6 +465,17 @@ fun AuthPager(
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                                     thickness = 1.5.dp,
+                                )
+                                GlassPopupItem(
+                                    text = "显示系统应用",
+                                    selected = showSystemApps,
+                                    onClick = {
+                                        showSystemApps = !showSystemApps
+                                        UiPrefs.saveAuthShowSystemApps(context, showSystemApps)
+                                        // 枚举范围变了 → 必须重新拉一次全量（切换前已缓存的结果不含系统应用）
+                                        refreshTick++
+                                        dismiss()
+                                    },
                                 )
                                 GlassPopupItem(
                                     text = "重新读取",

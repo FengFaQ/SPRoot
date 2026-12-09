@@ -25,10 +25,11 @@ object UiPrefs {
 
     private const val PREFS = "sproot_ui"
 
-    // ---- 授权页（AuthPager）：排序维度 / 反向 / 筛选 ----
+    // ---- 授权页（AuthPager）：排序维度 / 反向 / 筛选 / 显示系统应用 ----
     private const val KEY_AUTH_SORT = "auth_sort"
     private const val KEY_AUTH_SORT_REVERSED = "auth_sort_reversed"
     private const val KEY_AUTH_FILTER = "auth_filter"
+    private const val KEY_AUTH_SHOW_SYSTEM = "auth_show_system_apps"
 
     // ---- 模块页（ModulePager）：排序维度 ----
     private const val KEY_MODULE_SORT = "module_sort"
@@ -60,6 +61,20 @@ object UiPrefs {
 
     fun saveAuthFilterName(context: Context, name: String) {
         prefs(context).edit().putString(KEY_AUTH_FILTER, name).apply()
+    }
+
+    /**
+     * 是否在授权列表里同时显示系统应用（KSU `superuserShowSystemApps`，默认 false）。
+     *
+     * 默认关：一个正常手机 200+ 系统应用，全列出来会把用户真正要处理的几个用户应用淹没。
+     * 但已授权的系统应用不受此开关影响（见 [com.sproot.manager.core.AuthRepository.unifiedList]）——
+     * 「授权过的」必须永远可见，否则用户撤不掉。
+     */
+    fun loadAuthShowSystemApps(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTH_SHOW_SYSTEM, false)
+
+    fun saveAuthShowSystemApps(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTH_SHOW_SYSTEM, show).apply()
     }
 
     // ---------------------------------------------------------------- 模块页
