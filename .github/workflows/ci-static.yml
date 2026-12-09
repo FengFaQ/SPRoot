@@ -63,6 +63,17 @@ jobs:
             echo "$f PASS"
           done
 
+      - name: 局部函数调用早于声明（kt_local_fn_order，Kotlin 硬错误）
+        run: |
+          set -e
+          # 上面三个 check_kt_* 都抓不到这一类：`fun` 写在 return 之后的局部函数、
+          # 但被前面的分支调用 → Kotlin 报 Unresolved reference（2026-12-09 真事故）。
+          [ -f tools/kt_local_fn_order.py ] || {
+            echo "::error::tools/kt_local_fn_order.py 缺失（局部函数顺序门禁不可缺）"; exit 1; }
+          python3 tools/kt_local_fn_order.py --self-test
+          python3 tools/kt_local_fn_order.py
+          echo "kt_local_fn_order.py PASS"
+
       - name: check_licenses.py (LIC-DRIFT)
         run: |
           set -e

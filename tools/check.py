@@ -2,9 +2,10 @@
 """一站式静态自检入口（本机禁编译，用这个替代 `gradle check`）。
 
 依次跑：
-  1. kt_audit          禁用符号 / 工程内 import / miuix 图标名
-  2. miuix_params      miuix composable 的具名参数是否合法
-  3. kt_missing_imports 可疑未解析引用
+  1. kt_audit            禁用符号 / 工程内 import / miuix 图标名
+  2. miuix_params        miuix composable 的具名参数是否合法
+  3. kt_missing_imports  可疑未解析引用
+  4. kt_local_fn_order   局部函数调用早于声明（Kotlin 硬错误，前三个都抓不到）
 
 用法:
     python tools/check.py             # 全部
@@ -22,6 +23,7 @@ STEPS = [
     ("kt_audit.py", []),
     ("miuix_params.py", []),
     ("kt_missing_imports.py", []),
+    ("kt_local_fn_order.py", []),
 ]
 
 

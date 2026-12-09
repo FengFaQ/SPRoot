@@ -287,6 +287,47 @@ fun ModulePager(
         badgeReporter?.reportEnabledModuleCount(enabledModuleCount)
     }
 
+    /**
+     * 撤销卸载 —— 卸载只写标志文件，真正的删除发生在下次开机，所以重启前撤销是有意义的
+     * 且**不可替代**的动作（再点卸载只是重复写同一个标志）。成功后刷新列表，让行恢复常态。
+     *
+     * 必须声明在详情页分支之前：Kotlin 局部函数不能后置使用（详情页的 onUndoUninstall 要用它）。
+     */
+    fun undoUninstallModule(module: ModuleInfo) {
+        val k = key ?: return
+        Thread {
+            val r = ModuleRepository.undoUninstall(context, k, module.id)
+            actionFailed = !r.ok
+            actionMsg = if (r.ok) "已撤销卸载「${module.name}」" else "撤销卸载失败：${r.message}"
+            if (r.ok) refresh() else AppLog.error("Modules", r.message)
+        }.start()
+    }
+
+    /**
+     * 运行模块 action 脚本。脚本输出是任意文本（不保证 JSON），故只展示 exit code 与截断原文；
+     * `runningAction` 记录正在跑的模块 id，用来禁用按钮避免并发重复触发。
+     * 同样必须声明在详情页分支之前。
+     */
+    fun runModuleAction(module: ModuleInfo) {
+        val k = key ?: return
+        if (runningAction != null) return
+        runningAction = module.id
+        actionMsg = "正在运行「${module.name}」的 action…"
+        Thread {
+            val r = ModuleRepository.runAction(context, k, module.id)
+            actionFailed = !r.ok
+            actionMsg = buildString {
+                append("action「").append(module.name).append("」exit=").append(r.exitCode)
+                val out = r.rawStdout.trim()
+                if (out.isNotEmpty()) append("\n").append(out.take(500))
+                val err = r.rawStderr.trim()
+                if (err.isNotEmpty()) append("\n[stderr] ").append(err.take(300))
+            }
+            if (!r.ok) AppLog.error("Modules", r.message)
+            runningAction = null
+        }.start()
+    }
+
     // ---------------- 详情页（二级页） ----------------
     val detail = detailModule
     if (detail != null) {
@@ -354,44 +395,6 @@ fun ModulePager(
         Thread {
             val r = ModuleRepository.setEnabled(context, k, module.id, enable)
             if (r.ok) refresh() else AppLog.error("Modules", r.message)
-        }.start()
-    }
-
-    /**
-     * 撤销卸载 —— 卸载只写标志文件，真正的删除发生在下次开机，所以重启前撤销是有意义的
-     * 且**不可替代**的动作（再点卸载只是重复写同一个标志）。成功后刷新列表，让行恢复常态。
-     */
-    fun undoUninstallModule(module: ModuleInfo) {
-        val k = key ?: return
-        Thread {
-            val r = ModuleRepository.undoUninstall(context, k, module.id)
-            actionFailed = !r.ok
-            actionMsg = if (r.ok) "已撤销卸载「${module.name}」" else "撤销卸载失败：${r.message}"
-            if (r.ok) refresh() else AppLog.error("Modules", r.message)
-        }.start()
-    }
-
-    /**
-     * 运行模块 action 脚本。脚本输出是任意文本（不保证 JSON），故只展示 exit code 与截断原文；
-     * `runningAction` 记录正在跑的模块 id，用来禁用按钮避免并发重复触发。
-     */
-    fun runModuleAction(module: ModuleInfo) {
-        val k = key ?: return
-        if (runningAction != null) return
-        runningAction = module.id
-        actionMsg = "正在运行「${module.name}」的 action…"
-        Thread {
-            val r = ModuleRepository.runAction(context, k, module.id)
-            actionFailed = !r.ok
-            actionMsg = buildString {
-                append("action「").append(module.name).append("」exit=").append(r.exitCode)
-                val out = r.rawStdout.trim()
-                if (out.isNotEmpty()) append("\n").append(out.take(500))
-                val err = r.rawStderr.trim()
-                if (err.isNotEmpty()) append("\n[stderr] ").append(err.take(300))
-            }
-            if (!r.ok) AppLog.error("Modules", r.message)
-            runningAction = null
         }.start()
     }
 

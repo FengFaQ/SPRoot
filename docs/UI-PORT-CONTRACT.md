@@ -189,7 +189,7 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
 `ApdClient`（`exec`/退出码语义 124 超时 / 125 提权被拒 / 126 不可执行 / 127 不存在 / 2 参数不符）、
 `AuthRepository`（`unifiedList` / `list` / `setState` / `revoke` / **`setExclude`** / `log`，字段 `ListResult` / `UnifiedResult` / `AuthOpResult` / `LogResult`）、
 `AuthModels`（`AuthState { ALLOW, DENY, ASK, NONE }` + `AuthApp` + `AuthLogEntry`）、
-`Modules`（`ModuleInfo` / `ModulesResult` / `ModuleRepository.list|setEnabled|install|uninstall|validateZip`）、
+`Modules`（`ModuleInfo` / `ModulesResult` / `ModuleRepository.list|setEnabled|install|uninstall|undoUninstall|runAction|validateZip`）、
 `InstallState`、`PatchEngine`、`DaemonBootstrap`、`KeyMatch`、`SecretStore`、`AppLog`、`Capabilities`、
 `BackupStore`、`ModuleFailureHints`、`ModuleExitCode`、`PatchPipeline`（`PatchUiState`）。
 
@@ -198,9 +198,14 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
   `--state allow|deny|ask`（可省略）与 `--exclude [BOOL]`（`num_args=0..=1`，裸 `--exclude` 只能置 true，
   **清标记必须写 `--exclude false`**）。
 - `apd module install|uninstall|undo-uninstall|enable|disable|action|list|config`；
-  `module list --json` 的字段**冻结为** `{id, name, version, versionCode, author, description, enabled, update_pending}`
-  （见 `apd/src/module.rs:1830-1879`）—— **没有 `install_status` / `action` / `webui` / `update_url`**，
-  `ModuleInfo.installStatus` 在真实数据里恒为空串。
+  `module list --json` 的字段 = v1.0 八键 `{id, name, version, versionCode, author, description, enabled, update_pending}`
+  **加 v1.1 三键** `{metamodule, remove, action}`（见 `apd/src/module.rs` 的 `list_modules_json`，
+  契约 `docs/NEW-DOC-05` §3.1.1，三方键集由 `quality/static/check_module_json_schema.py` 锁定）。
+  客户端对应 `ModuleInfo.metamodule / removePending / hasAction` —— 分别驱动 `META` 徽章、
+  「撤销卸载」按钮（`removePending` 为真时唯一正确动作）、「运行 action」按钮。
+  **仍然没有** `install_status` / `webui` / `update_url`，`ModuleInfo.installStatus` 在真实数据里恒为空串。
+  `module undo-uninstall <id>`（60s）与 `module action <id>`（180s，脚本输出即输出、不保证 JSON）
+  已封装为 `ModuleRepository.undoUninstall` / `runAction`。
 - `apd deploy` / `undeploy` / `version --json` / `daemon`（`daemon` 仅 rc 可调，管理器不得拉起）。
 - **没有** `feature` 子命令 → KSU 设置页那 12 个内核 feature 开关一律不移植。
 - **没有**分区（slot_a/slot_b）/ 安装方式 / LKM 概念 → 修补页只处理用户显式选择的单个 boot.img。

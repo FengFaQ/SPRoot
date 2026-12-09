@@ -15,6 +15,7 @@
 | `kt_audit.py` | 三项硬检查：禁用符号 / 工程内 import 可解析 / miuix Symbol 图标存在 | 每次改完 UI 代码 |
 | `miuix_params.py` | 从 miuix AAR 的 Kotlin metadata 提取**真实形参名**，校验具名参数 | 每次调用 miuix composable 后 |
 | `kt_missing_imports.py` | 近似 `Unresolved reference` 检查 | 新增/删除 import 后 |
+| `kt_local_fn_order.py` | 局部函数**调用早于声明**检查（Kotlin 硬错误，语法/import 两个检查都抓不到），带 `--self-test` | 移动/插入局部函数后 |
 | `kt_fix.py` | **机械修复器**：`.intValue` 残留 / 嵌套类型写成 `Outer.Inner.X` / 缺 `layout.*` import / import 包路径写错 | CI 报出低级错误后，一次批量改完 |
 | `kt_api_args.py` | KSU ↔ SPRoot 同名函数具名参数差集 | 移植新页面时 |
 | `kt_outline.py` | Kotlin 结构大纲：顶层声明 / `@Composable` 签名 / UI 调用树，`--diff` 对比 KSU 与 SPRoot 的组件用量差 | 移植时先看骨架，不必整文件读完 |
@@ -132,6 +133,21 @@ token，既不交互，也不把 token 写进 `.git/config`。
 就拒绝执行。这条守卫来自一次真实事故 —— 没给 `--files` 时它按默认全工程遍历，
 把 `top.yukonga.miuix.kmp.icon.symbol.Play` 塞进了 53 个与 UI 无关的文件
 （`Elf.kt`、`AppLog.kt` 等），只能靠 `git checkout --` 按白名单批量还原。
+
+## 为什么需要 `kt_local_fn_order.py`
+
+2026-12-09 的真实事故：给 `ModulesPage.kt` 加「撤销卸载 / 运行 action」时，两个**局部函数**
+被写在了 `return` 之后（详情页分支之后），而详情页的
+`onUndoUninstall = { undoUninstallModule(detail) }` 在它之前。Kotlin 的局部函数**没有提升**，
+必须先声明后使用 —— 于是 CI 真编译报 `Unresolved reference 'undoUninstallModule'.`。
+而 `check_kt_syntax.py` 只看括号配平、`kt_missing_imports.py` 只匹配大写开头的调用（避开
+枚举常量的海量误报），两个都放行了。
+
+脚本用 `kt_outline.parse_decls` 划出顶层 `fun` 的行区间，只在**同一个顶层 fun 体内**比较
+「调用行 < 声明行」。三条关键去噪：① 有同名顶层声明则放行；② 前面是 `.` 的（`obj.name(`）
+不算；③ 缩进 > 0 但不在任何顶层 fun 体内的 `fun` 是 `class`/`object` **成员函数**（顺序无关），
+整条跳过 —— 少了第 ③ 条会误报 8 条（`BgEffectPainter`、`BgEffectModifier`、`HomePage` 的
+companion object）。`--self-test` 用 4 个内置样本（1 负 3 正）验证检查器本身。
 
 ## 为什么需要 `kt_refs.py`
 
