@@ -3,6 +3,7 @@ package com.sproot.manager.ui.component.bottombar
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,12 +100,60 @@ fun rememberMainPagerState(
     }
 }
 
-/** 导航项角标数据。SPRoot 只有「待授权数」和「已启用模块数」，故比 KSU 少一个「可更新」。 */
+/**
+ * 导航项角标数据。
+ *
+ * 与 KSU `NavigationBadgeState` 的字段差异不是随便改的：
+ *  - KSU 的 `superuserCount` 是「已授权应用数」（信息性，用 Accent 强调色）；
+ *  - SPRoot 的授权模型里 `AuthState.ASK` 才是「用户该去处理」的状态，
+ *    所以这里上报的是**待授权数**，用 Alert 色，与 KSU 的
+ *    `moduleUpdatableCount`（有更新待处理）同色调语义；
+ *  - KSU 有 `moduleUpdatableCount`（在线仓库可更新数），SPRoot 无 INTERNET，
+ *    模块没有「可更新」概念，直接去掉。
+ */
 @Immutable
 data class NavigationBadgeState(
-    val superuserCount: Int = 0,
+    val pendingAuthCount: Int = 0,
     val moduleEnabledCount: Int = 0,
 )
+
+/**
+ * 角标计数的「上报器」：各页在自己拿到数据后写进来，底栏 / 侧栏订阅读出去。
+ *
+ * 为什么不把计数提升到 `AppRoot` 统一拉：授权页与模块页各自持有自己的
+ * `snapshot`（一次 `apd` 调用 + PM 枚举，几十到几百毫秒），让 `AppRoot` 再拉一遍
+ * 等于把最贵的两次 IO 做双份。上报器只做状态传递，不触发任何 IO。
+ */
+@Stable
+class NavigationBadgeReporter {
+    private val current = mutableStateOf(NavigationBadgeState())
+
+    val state: NavigationBadgeState
+        get() = current.value
+
+    /** 待授权应用数（`AuthState.ASK` 的 uid 数）——用户需要处理，用 Alert 色。 */
+    fun reportPendingAuthCount(count: Int) {
+        if (count != current.value.pendingAuthCount) {
+            current.value = current.value.copy(pendingAuthCount = count)
+        }
+    }
+
+    /** 已启用模块数。 */
+    fun reportEnabledModuleCount(count: Int) {
+        if (count != current.value.moduleEnabledCount) {
+            current.value = current.value.copy(moduleEnabledCount = count)
+        }
+    }
+}
+
+/**
+ * 由 `AppRoot` 提供。页面在数据到达后调用 `reportXxx()`；
+ * 取不到时（如二级页、预览环境）为 null，页面侧一律 `?.reportXxx()` 跳过。
+ */
+val LocalNavigationBadgeReporter = staticCompositionLocalOf<NavigationBadgeReporter?> { null }
+
+@Composable
+fun rememberNavigationBadgeReporter(): NavigationBadgeReporter = remember { NavigationBadgeReporter() }
 
 internal enum class BadgeTone { Alert, Accent }
 
@@ -112,8 +161,12 @@ internal enum class BadgeTone { Alert, Accent }
 internal data class NavBadge(val count: Int, val tone: BadgeTone)
 
 internal fun badgeFor(index: Int, state: NavigationBadgeState): NavBadge? = when (index) {
-    BottomBarDestination.Auth.ordinal -> state.superuserCount.takeIf { it > 0 }?.let { NavBadge(it, BadgeTone.Accent) }
-    BottomBarDestination.Module.ordinal -> state.moduleEnabledCount.takeIf { it > 0 }?.let { NavBadge(it, BadgeTone.Accent) }
+    BottomBarDestination.Auth.ordinal ->
+        state.pendingAuthCount.takeIf { it > 0 }?.let { NavBadge(it, BadgeTone.Alert) }
+
+    BottomBarDestination.Module.ordinal ->
+        state.moduleEnabledCount.takeIf { it > 0 }?.let { NavBadge(it, BadgeTone.Accent) }
+
     else -> null
 }
 

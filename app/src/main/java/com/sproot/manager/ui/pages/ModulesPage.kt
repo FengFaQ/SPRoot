@@ -68,6 +68,7 @@ import com.sproot.manager.core.SecretStore
 import com.sproot.manager.ui.component.ScrollToTopOnChange
 import com.sproot.manager.ui.component.SearchStatus
 import com.sproot.manager.ui.component.Status
+import com.sproot.manager.ui.component.bottombar.LocalNavigationBadgeReporter
 import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
 import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
@@ -80,7 +81,7 @@ import com.sproot.manager.ui.components.ConfirmDialog
 import com.sproot.manager.ui.components.StatusTag
 import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
-import com.sproot.manager.ui.components.copyToClipboard
+import com.sproot.manager.ui.util.copyToClipboard
 import com.sproot.manager.ui.theme.LocalEnableBlur
 import com.sproot.manager.ui.theme.LocalModuleDescriptionMaxLines
 import com.sproot.manager.ui.theme.isInDarkTheme
@@ -269,6 +270,15 @@ fun ModulePager(
         if (isCurrentPage && probed && apdReady && key != null && (result == null || refreshTick > 0) && !loading) {
             refresh()
         }
+    }
+
+    // 已启用模块数 → 底栏/侧栏角标。
+    val badgeReporter = LocalNavigationBadgeReporter.current
+    val enabledModuleCount = remember(result) {
+        result?.modules?.count { it.enabled } ?: 0
+    }
+    LaunchedEffect(badgeReporter, enabledModuleCount) {
+        badgeReporter?.reportEnabledModuleCount(enabledModuleCount)
     }
 
     // ---------------- 详情页（二级页） ----------------

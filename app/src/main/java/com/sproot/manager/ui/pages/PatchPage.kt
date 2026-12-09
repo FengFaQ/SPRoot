@@ -47,8 +47,8 @@ import com.sproot.manager.core.PatchStage
 import com.sproot.manager.core.PatchUiState
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
 import com.sproot.manager.ui.components.ConfirmDialog
-import com.sproot.manager.ui.components.copyToClipboard
-import com.sproot.manager.ui.components.maskSecret
+import com.sproot.manager.ui.util.copyToClipboard
+import com.sproot.manager.ui.util.maskSecret
 import com.sproot.manager.ui.theme.LocalEnableBlur
 import com.sproot.manager.ui.util.overScrollTopAppBar
 import com.sproot.manager.ui.util.rememberBlurBackdrop

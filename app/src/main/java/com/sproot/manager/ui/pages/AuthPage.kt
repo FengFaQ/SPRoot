@@ -66,6 +66,7 @@ import com.sproot.manager.core.SecretStore
 import com.sproot.manager.ui.component.ScrollToTopOnChange
 import com.sproot.manager.ui.component.SearchStatus
 import com.sproot.manager.ui.component.Status
+import com.sproot.manager.ui.component.bottombar.LocalNavigationBadgeReporter
 import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
 import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
@@ -200,6 +201,22 @@ fun AuthPager(
     // key 仍在 IO 线程解析时不拉列表：否则会带着 null key 白跑一次 apd。
     LaunchedEffect(isCurrentPage, probed, refreshTick) {
         if (isCurrentPage && probed && (snapshot == null || refreshTick > 0)) load()
+    }
+
+    // 把「待授权」数量喂给底栏/侧栏角标。按 uid 去重（apd 按 uid 授权，同一 uid 可能多包）。
+    // 只统计 ASK：SPRoot 的默认态就是 ask，新装应用首次请求 root 会被拒并留下一条 ask 记录，
+    // 这个数字正好等于「用户该去处理几条」。
+    val badgeReporter = LocalNavigationBadgeReporter.current
+    val pendingAuthCount = remember(snapshot) {
+        snapshot?.apps?.asSequence()
+            ?.filter { it.state == AuthState.ASK }
+            ?.map { it.uid }
+            ?.distinct()
+            ?.count()
+            ?: 0
+    }
+    LaunchedEffect(badgeReporter, pendingAuthCount) {
+        badgeReporter?.reportPendingAuthCount(pendingAuthCount)
     }
 
     /** 本地更新某 uid 的状态（乐观更新，失败时 load() 回滚）。 */

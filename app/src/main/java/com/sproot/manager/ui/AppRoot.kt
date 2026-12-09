@@ -32,11 +32,12 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import com.sproot.manager.ui.component.bottombar.BottomBar
 import com.sproot.manager.ui.component.bottombar.LocalMainPagerState
-import com.sproot.manager.ui.component.bottombar.NavigationBadgeState
+import com.sproot.manager.ui.component.bottombar.LocalNavigationBadgeReporter
 import com.sproot.manager.ui.component.bottombar.NavigationRailMiuix
 import com.sproot.manager.ui.component.bottombar.WithMiuixPageRailInsets
 import com.sproot.manager.ui.component.bottombar.rememberMainPagerState
 import com.sproot.manager.ui.component.bottombar.rememberMiuixNavigationRailState
+import com.sproot.manager.ui.component.bottombar.rememberNavigationBadgeReporter
 import com.sproot.manager.ui.component.bottombar.useNavigationRail
 import com.sproot.manager.ui.component.miuix.GlassMenuHost
 import com.sproot.manager.ui.pages.AboutPager
@@ -184,6 +185,8 @@ private fun MainScreen(
     val blurBackdrop = rememberBlurBackdrop(appSettings.enableBlur && !useNavigationRail)
     // 弹层（GlassPopup / GlassMenuButton）专用的 backdrop：供 LocalPageBackdrop 使用。
     val pageBackdrop = rememberPageBackdrop()
+    // 底栏 / 侧栏角标：由授权页与模块页在自己拿到数据后上报，AppRoot 不重复拉取。
+    val badgeReporter = rememberNavigationBadgeReporter()
 
     BackHandler(enabled = mainPagerState.selectedPage != 0) {
         mainPagerState.animateToPage(0)
@@ -249,10 +252,11 @@ private fun MainScreen(
     CompositionLocalProvider(
         LocalMainPagerState provides mainPagerState,
         LocalPageBackdrop provides pageBackdrop,
+        LocalNavigationBadgeReporter provides badgeReporter,
     ) {
         if (glassRailState != null) {
             Scaffold(modifier = modifier, popupHost = {}) { _ ->
-                NavigationRailMiuix(navigationBadge = currentNavigationBadge(), state = glassRailState) {
+                NavigationRailMiuix(navigationBadge = badgeReporter.state, state = glassRailState) {
                     pagerContent(navBarBottomPadding)
                 }
             }
@@ -265,7 +269,7 @@ private fun MainScreen(
                         BottomBar(
                             blurBackdrop = blurBackdrop,
                             backdrop = pageBackdrop,
-                            navigationBadge = currentNavigationBadge(),
+                            navigationBadge = badgeReporter.state,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
@@ -311,10 +315,6 @@ private fun rememberPageBackdrop(): LayerBackdrop {
         drawContent()
     }
 }
-
-/** 导航角标：SPRoot 只有「待授权数」与「已启用模块数」，暂由各页自行上报，先给默认值。 */
-@Composable
-private fun currentNavigationBadge(): NavigationBadgeState = remember { NavigationBadgeState() }
 
 /**
  * 边到边 + 系统栏明暗，全部跟随「用户选的主题模式」而不是系统值 —— 否则用户在设置里选

@@ -18,6 +18,7 @@
 | `kt_fix.py` | **机械修复器**：`.intValue` 残留 / 嵌套类型写成 `Outer.Inner.X` / 缺 `layout.*` import / import 包路径写错 | CI 报出低级错误后，一次批量改完 |
 | `kt_api_args.py` | KSU ↔ SPRoot 同名函数具名参数差集 | 移植新页面时 |
 | `kt_outline.py` | Kotlin 结构大纲：顶层声明 / `@Composable` 签名 / UI 调用树，`--diff` 对比 KSU 与 SPRoot 的组件用量差 | 移植时先看骨架，不必整文件读完 |
+| `kt_refs.py` | 反查符号引用：`--summary` 出「声明 N / 引用 M」，`--ref-only` 只看调用点 | 删死代码或迁函数前确认没人用 |
 | `miuix_api.py` | `javap` 直查某个类/内部类的成员（枚举值、默认值常量、方法重载） | `miuix_params.py --fn` 查不到的场合 |
 | `check.py` | 一键跑上面全部（`--fast` 跳过 miuix_params） | **提交前必跑** |
 
@@ -57,6 +58,10 @@ python tools/miuix_api.py GlassDialogDefaults --grep get
 python tools/kt_outline.py --diff \
   D:/dsh/KernelSU/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/settings/SettingsMiuix.kt \
   app/src/main/java/com/sproot/manager/ui/pages/SettingsPage.kt
+
+# 删代码前确认没人引用（零引用会打印 [零引用，可安全删除] 并返回 1）
+python tools/kt_refs.py --summary SectionCard InfoRow StatusBadge LogPanel
+python tools/kt_refs.py --ref-only copyToClipboard maskSecret
 
 # CI 报错后批量机械修复（先 --dry-run 看要改什么）
 python tools/kt_fix.py int-value --dry-run
@@ -120,6 +125,16 @@ token，既不交互，也不把 token 写进 `.git/config`。
 「无同名 `val/var/fun` 声明」且「以 `.xxx(` 扩展形式出现」才补；对
 `only/union/exclude` 则完全不自动补（`app.exclude` 是属性不是 WindowInsets 运算符，
 自动补会误伤）。所有子命令都支持 `--dry-run`。
+
+## 为什么需要 `kt_refs.py`
+
+删死代码最怕「看着没人用、其实某个页面 import 了」。`Select-String -Path 'a/**/*.kt'`
+在 Windows PowerShell 里不通配递归目录，`grep -r` 又不在本仓库工具链里，
+所以单独写一个：既区分**声明**与**引用**（否则 `fun maskSecret(...)` 自己那行会被算成引用，
+永远删不掉），又只排除标识符中间的情形（`myMaskSecret` 不算，但 `context.maskSecret(...)`
+这种成员/扩展调用必须算——最初的 `(?<![\w.])` 写法正是把后者漏掉了）。
+
+`--ref-only` 模式下一个引用都没有时返回退出码 1，方便脚本判断「能不能删」。
 
 ## 环境
 
