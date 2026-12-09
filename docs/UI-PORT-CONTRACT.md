@@ -43,15 +43,19 @@
 - `TopAppBarScroll.kt`：`rememberTopBarOverlap(listState, scrollBehavior, hasList = true)`、`Modifier.overScrollTopAppBar(scrollBehavior)`
 - `WindowSize.kt`：`shouldShowSplitPane()`（可用宽度 ≥ 840dp）
 - `BlurExt.kt`：`LocalPageBackdrop`（`compositionLocalOf<LayerBackdrop?>`）、`rememberBlurBackdrop(enableBlur: Boolean)`
+- `Clipboard.kt`：`Context.copyToClipboard(label, text)`、`maskSecret(raw)` —— **必须在主线程调用**（内部有 `Toast`，后台线程会抛 `Can't toast on a thread that has not called Looper.prepare()`）
 
 ### `ui/component/`
 - `SearchStatus.kt`：`@Stable data class SearchStatus(label, searchText = "", current: Status = Status.COLLAPSED, resultStatus: ResultStatus = ResultStatus.DEFAULT)` + `isCollapsed()` / `shouldExpand()`；**`Status` 与 `ResultStatus` 是顶层 enum**
 - `ObserveAsEvents.kt`：`ObserveAsEvents(events: Flow<T>, minActiveState, onEvent)`
 - `ScrollToTop.kt`：`ScrollToTopOnChange(listState, vararg keys, onScrolledToTop, isBusy, observedList)`
 - `KeyEventBlocker.kt`：`Modifier.moveFocusOnTab()`、`KeyEventBlocker(predicate)`
+
+### `ui/components/`（遗留目录，只剩三个）
 - `StatusTag.kt`：`StatusTag(label, modifier, backgroundColor, contentColor)`
 - `WarningCard.kt`：`WarningCard(message, modifier, level: WarningLevel, onClick, action)`、`enum WarningLevel { Error, Notice }`
 - `ConfirmDialog.kt`：`ConfirmDialog(show, title, message, onConfirm, onDismiss, confirmText, dismissText)`
+- 已删除：`Widgets.kt`（`SectionCard`/`InfoRow`/`StatusBadge`/`LogPanel`/`ActionRow`/`HSpacer`/`VSpacer`/`BodyText`/`formatTime` 全为零引用死代码）；`copyToClipboard`/`maskSecret` 已迁到 `ui/util/Clipboard.kt`。
 
 ### `ui/component/miuix/`
 - `GlassListMenu.kt`：`GlassMenuHost`、`GlassSearchHost`、`GlassMenuLayer`、`GlassSearchLayer`、`GlassMenuButton(icon, contentDescription, modifier, tint, content)`、`GlassMenuItem`、`rememberGlassMenuState`
@@ -60,7 +64,8 @@
 
 ### `ui/component/bottombar/`
 - `LocalMainPagerState`、`MainPagerState`（`selectedPage` / `isNavigating` / `animateToPage` / `syncPage`）、`rememberMainPagerState(pagerState, coroutineScope, animatePageChanges: () -> Boolean)`
-- `NavigationBadgeState(superuserCount, moduleEnabledCount)`、`badgeFor`、`rememberNavigationBadge`
+- `NavigationBadgeState(pendingAuthCount, moduleEnabledCount)`、`badgeFor`、`rememberNavigationBadge`
+- `NavigationBadgeReporter` + `LocalNavigationBadgeReporter` + `rememberNavigationBadgeReporter()`：**页面拿到数据后上报计数**（`reportPendingAuthCount` / `reportEnabledModuleCount`），`AppRoot` 不重复拉取。与 KSU 的字段差异：KSU `superuserCount` = 已授权应用数（Accent），SPRoot 上报的是**待授权数**（`AuthState.ASK`，Alert 色）；KSU `moduleUpdatableCount` 因无 INTERNET 去掉。
 - `BottomBarDestination { Home, Auth, Module, Setting }`（`label: String` 中文，`icon: ImageVector`）
 - `BottomBar`、`BottomBarMiuix`、`useNavigationRail()`、`NavigationRailMiuix(navigationBadge, state, content)`
 - 页面 insets：`miuixSafeInsets()`、`miuixPageHorizontalInsets()`、`Modifier.miuixPageTopBarInsets()`、`WithMiuixPageRailInsets(freeze, content)`
@@ -68,9 +73,10 @@
 - `rememberMiuixNavigationRailState()`
 
 ### `ui/theme/`
-- `Theme.kt`：`AppSettings(colorMode, keyColor, enableBlur = true)`、`LocalColorMode`、`LocalEnableBlur`、`LocalModuleDescriptionMaxLines`（默认 `DEFAULT_MODULE_DESCRIPTION_MAX_LINES = 4`）、`isInDarkTheme()`
-- `MiuixTheme.kt`：`SPRootTheme(appSettings, content)`
-- `ThemePrefs.kt`：`load` / `saveColorMode` / `saveKeyColor` / `loadEnableBlur` / `saveEnableBlur` / `loadNavigationRailExpanded` / `saveNavigationRailExpanded` / `loadModuleDescriptionMaxLines` / `saveModuleDescriptionMaxLines`
+- `Theme.kt`：`AppSettings(colorMode: ColorMode = SYSTEM, keyColor: Int = 0, paletteStyle: PaletteStyle = TonalSpot, colorSpec: ColorSpec = SPEC_2025, enableBlur: Boolean = true)`（**5 字段**）、`enum ColorMode { SYSTEM, LIGHT, DARK, MONET_SYSTEM, MONET_LIGHT, MONET_DARK }`（**无 `DARK_AMOLED`**）、`enum PaletteStyle { TonalSpot … Content }`（**无 `Cmf`**）、`enum ColorSpec { SPEC_2021, SPEC_2025 }`（**无 SPEC_2026**）、`PaletteStyle.supportsSpec2025`、`ColorSpec.effectiveFor(style)`、`LocalColorMode`、`LocalEnableBlur`、`LocalModuleDescriptionMaxLines`（默认 `DEFAULT_MODULE_DESCRIPTION_MAX_LINES = 4`）、`isInDarkTheme()`
+  - 为什么砍三个值：KSU 的 `ColorSpec.SpecVersion` 来自 materialkolor（含 `SPEC_2026`），SPRoot 不引该库；miuix 的 `ThemePaletteStyle` 有 `Cmf` 但 `ThemeColorSpec` 只有 `Spec2021/Spec2025`，保留 `Cmf` 会得到没有规范落点的空档。`DARK_AMOLED` 在 KSU 的 miuix 分支没有任何页面写入 6，属死值。
+- `MiuixTheme.kt`：`SPRootTheme(appSettings, content)` —— 内部 `ThemeController(colorSchemeMode = …, keyColor, isDark, paletteStyle = paletteStyle.toMiuix(), colorSpec = colorSpec.toMiuix())`
+- `ThemePrefs.kt`：`load` / `save` / `saveColorMode` / `saveKeyColor` / `savePaletteStyle` / `saveColorSpec` / `loadEnableBlur` / `saveEnableBlur` / `loadNavigationRailExpanded` / `saveNavigationRailExpanded` / `loadModuleDescriptionMaxLines` / `saveModuleDescriptionMaxLines` / `loadPageScale` / `savePageScale`
 
 ## 4. 图标规则（最容易踩坑的地方）
 
@@ -87,11 +93,19 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 ```
 
 - **必须先确认名字存在**：在 `D:\dsh\.111\tmp\miuix-api.txt` 里搜 `get<Name>(` 或 `public static final .* <Name>`。
-  已验证**存在**：`HomeScreen PrivacySecurity OuterScreenApps AppSettings Search Close1 Close2 Sort1
-  Delete Undo UploadCloud Download Ok Add Play ChevronBackward Back Refresh Info Settings Lock Power
-  Document File Folder Share Copy Edit Filter Favorites Processor Phone Tags Security2 Key Rocket
-  GridView Menu More ChevronForward Link Save Notes MoreCircle Help Cancel Store`
-- 已验证**不存在**（不要用）：`Code Check Warning Error ArrowBack Star Terminal Bug Tag Uninstall Settings2`
+  也可以用 `python tools/miuix_api.py --grep <Name>` 直接对 AAR 里的类做 `javap`。
+  已验证**存在**：`HomeScreen PrivacySecurity OuterScreenApps AppSettings Search Close1 Close2 Sort1 Sort2
+  Delete Undo UploadCloud Download Ok Add Play ChevronBackward ChevronForward Back Refresh Info Settings Lock Power
+  Document File Folder FolderFill Share Copy Edit Filter Favorites Processor Phone Tags Security2 Key Rocket
+  GridView Menu More MoreCircle Link Save Notes Bookmark Help Cancel Store Tasks Tune Update SystemUpdate Install
+  Error1 Error2 ErrorCorrection Log1 Log2 Layers Theme SecurityStatus Privacy Report Repair1 Repair2 RepairMode
+  Reset Prohibit Blocklist Blacklist Unlock GesturePassword FingerprintFacePassword PhoneBackupRestore
+  BookCourseSchedule Pause Import ExpandLess ExpandMore1 ExpandMore2 ConvertFile MoveFile Sidebar
+  SidebarExpand SidebarCollapse Data AllSdCardData ArrowDown`
+- 已验证**不存在**（不要用）：`Code Check CheckCircle CheckCircleOutline ErrorOutline Warning ArrowBack ArrowUp Star
+  Terminal Bug Tag Uninstall Settings2 Storage Question LongExposure Handwriting Font Display SuperArrowPreference`
+  → 替代：错误 = `Error1`/`Error2`，成功 = `Ok`，返回 = `ChevronBackward`，存储 = `Data`/`AllSdCardData`，警告 = `Error1` 或 `Info`。
+  （`tools/kt_audit.py` 会硬拦用了不存在的 Symbol 图标；`tools/miuix_params.py` 拦具名参数错误。）
 - 旧依赖 `miuix.icons`（`MiuixIcons.Home` 之类 `top.yukonga.miuix.kmp.icon.extended.*`）**正在废弃**，
   新代码一律用 `MiuixIcons.Symbol.*`。
 
@@ -110,7 +124,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
-**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）。
+**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章）、`PatchPage.kt`（已迁 `GlassTopAppBar`）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）
 
 ## 6. 页面骨架模板（KSU 范式，必须遵守）
@@ -172,9 +186,24 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
 
 包 `com.sproot.manager.core`，位于 `D:\dsh\SPROOT\app\src\main\java\com\sproot\manager\core`。
 涉及页面时**先读源码确认签名**，不要凭记忆调用。关键字：
-`ApdClient`（`exec`/退出码语义）、`AuthRepository`、`AuthModels`、`Models`、`Modules`（`ModuleInfo`）、
+`ApdClient`（`exec`/退出码语义 124 超时 / 125 提权被拒 / 126 不可执行 / 127 不存在 / 2 参数不符）、
+`AuthRepository`（`unifiedList` / `list` / `setState` / `revoke` / **`setExclude`** / `log`，字段 `ListResult` / `UnifiedResult` / `AuthOpResult` / `LogResult`）、
+`AuthModels`（`AuthState { ALLOW, DENY, ASK, NONE }` + `AuthApp` + `AuthLogEntry`）、
+`Modules`（`ModuleInfo` / `ModulesResult` / `ModuleRepository.list|setEnabled|install|uninstall|validateZip`）、
 `InstallState`、`PatchEngine`、`DaemonBootstrap`、`KeyMatch`、`SecretStore`、`AppLog`、`Capabilities`、
-`BackupStore`、`ModuleFailureHints`、`ModuleExitCode`、`InstallState.Status`。
+`BackupStore`、`ModuleFailureHints`、`ModuleExitCode`、`PatchPipeline`（`PatchUiState`）。
+
+**apd 后端能力边界**（`D:\dsh\SPROOT\apd\src\cli.rs` 实测，改写 UI 前必须核对）：
+- `apd auth list|set|log|revoke|grant|exclude|unexclude [--json]`；`auth set` 的两个正交维度是
+  `--state allow|deny|ask`（可省略）与 `--exclude [BOOL]`（`num_args=0..=1`，裸 `--exclude` 只能置 true，
+  **清标记必须写 `--exclude false`**）。
+- `apd module install|uninstall|undo-uninstall|enable|disable|action|list|config`；
+  `module list --json` 的字段**冻结为** `{id, name, version, versionCode, author, description, enabled, update_pending}`
+  （见 `apd/src/module.rs:1830-1879`）—— **没有 `install_status` / `action` / `webui` / `update_url`**，
+  `ModuleInfo.installStatus` 在真实数据里恒为空串。
+- `apd deploy` / `undeploy` / `version --json` / `daemon`（`daemon` 仅 rc 可调，管理器不得拉起）。
+- **没有** `feature` 子命令 → KSU 设置页那 12 个内核 feature 开关一律不移植。
+- **没有**分区（slot_a/slot_b）/ 安装方式 / LKM 概念 → 修补页只处理用户显式选择的单个 boot.img。
 
 ## 8. 交付要求
 
