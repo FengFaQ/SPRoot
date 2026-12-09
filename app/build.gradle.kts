@@ -2,9 +2,9 @@ import java.util.Properties
 
 // SPRoot 管理器 —— app 模块
 //
-// 版本矩阵（实证来源见 gradle/libs.versions.toml 注释）：
-//   AGP 9.4.1 / Kotlin 2.4.20 / Compose BOM 2026.08.00 (=1.12.0) / miuix 0.9.4
-//   compileSdk 37（miuix AAR 要求 minCompileSdk=37）/ build-tools 37.0.0 / minSdk 26 / JDK 21
+// 版本矩阵（与 KernelSU manager 完全同源，实证来源见 gradle/libs.versions.toml 注释）：
+//   AGP 9.5.3 / Kotlin 2.5.0 / Compose BOM 2026.12.00 / miuix 0.9.5-rc05
+//   compileSdk 37.2（miuix AAR 要求 minCompileSdk=37）/ build-tools 37.0.0 / minSdk 26 / JDK 21
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -45,7 +45,7 @@ android {
 
     compileSdk {
         version = release(37) {
-            minorApiLevel = 0
+            minorApiLevel = 2
         }
     }
     buildToolsVersion = "37.0.0"
@@ -94,8 +94,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     packaging {
@@ -112,9 +112,24 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+        freeCompilerArgs.addAll(
+            "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
+        )
     }
 }
+
+// ---------------------------------------------------------------------------
+// miuix 版本差（Maven Central 实况，勿"顺手统一"）
+//
+// `miuix-icons-android`（经典 Icons：MiuixIcons.Extended.* / .Basic.*）**最新只发到
+// 0.9.5-rc02**，而 -ui / -nav / -preference / -blur / -glass / -icons-symbol 都发到
+// 0.9.5-rc05。若沿用统一的 `miuix` version.ref，构建会直接失败：
+//   Could not find top.yukonga.miuix.kmp:miuix-icons-android:0.9.5-rc05
+// 因此该模块在 libs.versions.toml 里单独用 `miuix-icons-legacy = 0.9.5-rc02` 钉版本。
+// （KernelSU manager 不用这个模块，只用 icons-symbol；SPRoot 的 UI 复刻收尾时
+//   会把 Extended/Basic 图标全部换成 Symbol，届时可移除该依赖。）
+// ---------------------------------------------------------------------------
 
 // miuix 的 ui/nav/preference 都会传递 material3-window-size-class（CMP 的 alpha 版），
 // 其 runtime 变体会把 material3 约束抬到 alpha，造成编译期/运行期版本不一致。
@@ -131,15 +146,28 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.activity.compose)
 
-    // miuix 五模块（照抄 KernelSU 的 miuix 实现所需的最小集）
-    //  ui        —— 基础组件（Scaffold/TopAppBar/Card/NavigationBar/NavigationRail…）
-    //  icons     —— MiuixIcons
-    //  nav       —— NavDisplay/backstack（关于页等子页面转场）
-    //  preference—— 设置页的 SwitchPreference/ArrowPreference/DropdownPreference
-    //  blur      —— TopAppBar/底栏毛玻璃；minSdk 33，用 manifest tools:overrideLibrary + isRenderEffectSupported() 守卫
+    // miuix 模块（照抄 KernelSU 的 miuix 实现所需，再补一个过渡期依赖）
+    //  ui            —— 基础组件（Scaffold/TopAppBar/Card/NavigationBar/NavigationRail…）
+    //  icons-symbol  —— MiuixIcons.Symbol（580 个 Symbol 图标；KSU 用的就是这套）
+    //  icons         —— 经典 Icons（MiuixIcons.Extended.*），**过渡期保留**：
+    //                   SPRoot 原有页面大量使用 MiuixIcons.Extended.Theme/Info/...，
+    //                   复刻 KSU 各页时逐文件改成 Symbol 后即可删除本行。
+    //                   （该 artifact Maven Central 最新只到 rc02，故单独钉 0.9.5-rc02）
+    //  nav           —— NavDisplay/backstack（关于页等子页面转场）
+    //  preference    —— 设置页的 SwitchPreference/ArrowPreference/DropdownPreference
+    //  blur          —— TopAppBar/底栏毛玻璃；用 isRenderEffectSupported() 守卫
+    //  material      —— isRenderEffectSupported()/isRuntimeShaderSupported()（blur 已传递，显式声明防漂移）
+    //  glass         —— GlassNavigationBar/GlassSearchBar 等玻璃态组件（KSU 底栏复刻必需）
     implementation(libs.miuix.ui)
-    implementation(libs.miuix.icons)
+    implementation(libs.miuix.icons.symbol)
     implementation(libs.miuix.nav)
     implementation(libs.miuix.preference)
     implementation(libs.miuix.blur)
+    implementation(libs.miuix.material)
+    implementation(libs.miuix.glass)
+
+    // KSU UI 复刻所需：androidx.navigationevent（GlassScreenSearch 的预测性返回）
+    // 与 lifecycle-runtime-compose（ObserveAsEvents 的 LocalLifecycleOwner/repeatOnLifecycle）。
+    implementation(libs.androidx.navigationevent.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
 }

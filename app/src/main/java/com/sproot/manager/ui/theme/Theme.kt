@@ -30,12 +30,19 @@ data class AppSettings(
     val colorMode: ColorMode = ColorMode.SYSTEM,
     /** ARGB；0 = 不使用固定强调色（miuix 默认灰阶） */
     val keyColor: Int = 0,
+    /** 玻璃模糊开关（对应 KernelSU 的「启用模糊效果」） */
+    val enableBlur: Boolean = true,
 )
 
 val LocalColorMode = staticCompositionLocalOf { 0 }
 
-/** 顶栏/底栏毛玻璃开关（固定开启；低版本自动退化，见 BlurExt）。 */
+/** 顶栏/底栏毛玻璃开关（由 AppSettings.enableBlur 驱动；低版本自动退化，见 util/BlurExt）。 */
 val LocalEnableBlur = staticCompositionLocalOf { true }
+
+/** 模块简介默认展开行数（对应 KernelSU 的 `LocalModuleDescriptionMaxLines`）。 */
+val LocalModuleDescriptionMaxLines = staticCompositionLocalOf { DEFAULT_MODULE_DESCRIPTION_MAX_LINES }
+
+const val DEFAULT_MODULE_DESCRIPTION_MAX_LINES = 4
 
 @Composable
 @ReadOnlyComposable

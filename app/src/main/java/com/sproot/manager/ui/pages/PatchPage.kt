@@ -12,18 +12,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.add
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -49,32 +45,33 @@ import com.sproot.manager.core.Exporter
 import com.sproot.manager.core.PatchPipeline
 import com.sproot.manager.core.PatchStage
 import com.sproot.manager.core.PatchUiState
-import com.sproot.manager.ui.components.BlurredBar
+import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
 import com.sproot.manager.ui.components.ConfirmDialog
 import com.sproot.manager.ui.components.copyToClipboard
 import com.sproot.manager.ui.components.maskSecret
-import com.sproot.manager.ui.components.rememberBlurBackdrop
 import com.sproot.manager.ui.theme.LocalEnableBlur
+import com.sproot.manager.ui.util.overScrollTopAppBar
+import com.sproot.manager.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Folder
-import top.yukonga.miuix.kmp.icon.extended.Report
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.Folder
+import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 /**
@@ -103,7 +100,7 @@ fun PatchPager(
     val state = PatchPipeline.uiState.value
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    val listState = rememberLazyListState()
 
     var showKey by remember { mutableStateOf(false) }
     var showErrorDetail by remember { mutableStateOf(true) }
@@ -158,33 +155,37 @@ fun PatchPager(
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    color = barColor,
-                    title = "修补内核",
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = MiuixIcons.Back,
-                                contentDescription = "返回主页",
-                                tint = colorScheme.onSurface,
-                            )
-                        }
-                    },
-                    scrollBehavior = scrollBehavior,
-                )
-            }
+            GlassTopAppBar(
+                defaultWindowInsetsPadding = false,
+                expandable = false,
+                backdrop = backdrop,
+                progressiveBlur = true,
+                title = "修补内核",
+                navigationIcon = {
+                    GlassIconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                            contentDescription = "返回主页",
+                            tint = colorScheme.onSurface,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+                isContentScrolled = listState.canScrollBackward,
+                backgroundAlpha = { if (listState.canScrollBackward) 1f else 0f },
+            )
         },
         popupHost = { },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Horizontal),
+        contentWindowInsets = miuixPageHorizontalInsets(),
     ) { innerPadding ->
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection)
                     .padding(horizontal = 12.dp),
                 contentPadding = innerPadding,
@@ -248,7 +249,7 @@ private fun SelectImageCard(
             onClick = onPick,
             startAction = {
                 Icon(
-                    imageVector = MiuixIcons.Folder,
+                    imageVector = MiuixIcons.Symbol.Folder.toImageVector(),
                     contentDescription = null,
                     tint = colorScheme.onSurface,
                     modifier = Modifier.padding(end = 12.dp),
@@ -261,7 +262,7 @@ private fun SelectImageCard(
             onClick = onPickInitBoot,
             startAction = {
                 Icon(
-                    imageVector = MiuixIcons.Folder,
+                    imageVector = MiuixIcons.Symbol.Folder.toImageVector(),
                     contentDescription = null,
                     tint = colorScheme.onSurface,
                     modifier = Modifier.padding(end = 12.dp),
@@ -348,7 +349,7 @@ private fun ErrorCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = MiuixIcons.Report,
+                    imageVector = MiuixIcons.Symbol.Info.toImageVector(),
                     contentDescription = null,
                     tint = colorScheme.onErrorContainer,
                     modifier = Modifier.padding(end = 8.dp),

@@ -2,15 +2,19 @@ package com.sproot.manager.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -18,12 +22,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import com.sproot.manager.ui.components.BottomBarMiuix
-import com.sproot.manager.ui.components.NavigationRailMiuix
-import com.sproot.manager.ui.components.rememberBlurBackdrop
-import com.sproot.manager.ui.components.rememberMainPagerState
-import com.sproot.manager.ui.components.shouldShowSplitPane
+import androidx.compose.ui.unit.Dp
+import com.sproot.manager.ui.component.bottombar.BottomBar
+import com.sproot.manager.ui.component.bottombar.LocalMainPagerState
+import com.sproot.manager.ui.component.bottombar.NavigationBadgeState
+import com.sproot.manager.ui.component.bottombar.NavigationRailMiuix
+import com.sproot.manager.ui.component.bottombar.WithMiuixPageRailInsets
+import com.sproot.manager.ui.component.bottombar.rememberMainPagerState
+import com.sproot.manager.ui.component.bottombar.rememberMiuixNavigationRailState
+import com.sproot.manager.ui.component.bottombar.useNavigationRail
+import com.sproot.manager.ui.component.miuix.GlassMenuHost
 import com.sproot.manager.ui.pages.AboutPager
 import com.sproot.manager.ui.pages.AuthPager
 import com.sproot.manager.ui.pages.HomePager
@@ -31,36 +39,47 @@ import com.sproot.manager.ui.pages.ModulePager
 import com.sproot.manager.ui.pages.PatchPager
 import com.sproot.manager.ui.pages.SettingsPager
 import com.sproot.manager.ui.theme.AppSettings
+import com.sproot.manager.ui.theme.LocalColorMode
 import com.sproot.manager.ui.theme.LocalEnableBlur
+import com.sproot.manager.ui.theme.LocalModuleDescriptionMaxLines
 import com.sproot.manager.ui.theme.SPRootTheme
 import com.sproot.manager.ui.theme.ThemePrefs
+import com.sproot.manager.ui.util.LocalPageBackdrop
+import com.sproot.manager.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 
-/** 主分页数量（主页 / 授权 / 模块 / 设置）。修补/刷入是主页触发的二级页，不是 Tab。 */
+/** 主分页数量（首页 / 授权 / 模块 / 设置）。修补/刷入是首页触发的二级页，不是 Tab。 */
 private object MainPagerConfig {
     const val PAGE_COUNT = 4
 }
 
 /**
- * 应用根 —— 骨架照抄 KernelSU `ui/MainActivity.kt` 的 miuix 分支：
+ * 应用根 —— 骨架逐行对齐 KernelSU `ui/MainActivity.kt` 的 miuix 分支：
  *
  * ```
- * MiuixTheme(ThemeController)                          ← ui/theme/MiuixTheme.kt
- *  ├─ 关于页（二级页面：BackHandler + 全屏 AboutPager）   ← KSU Route.About
- *  ├─ 修补/刷入页（二级页面：主页触发）                   ← KSU Home→Install/Flash 模型
- *  └─ Scaffold(bottomBar = BlurredBar(NavigationBar))   （或分屏 SideRail）
- *      └─ HorizontalPager(4 页：主页/授权/模块/设置)      ← 手势横滑 + 底栏联动
- *          └─ 每页自带 Scaffold + BlurredBar(TopAppBar)  ← 与 KSU 页面结构一致
+ * SPRootTheme(AppSettings)
+ *  └─ CompositionLocalProvider(LocalEnableBlur, LocalModuleDescriptionMaxLines, LocalColorMode)
+ *      └─ GlassMenuHost                            ← 玻璃菜单弹层宿主
+ *          ├─ 修补/刷入页（二级页，首页状态卡触发）   ← KSU Home→Install/Flash 模型
+ *          ├─ 关于页（二级页，设置页触发）
+ *          └─ MainScreen
+ *              └─ CompositionLocalProvider(LocalMainPagerState, LocalPageBackdrop)
+ *                  ├─ 分屏：Scaffold + NavigationRailMiuix(glass rail) + pagerContent
+ *                  └─ 手机：Scaffold(bottomBar = BottomBar(GlassNavigationBar)) + pagerContent
+ *                      └─ HorizontalPager(4 页) → MainPagerPage(WithMiuixPageRailInsets) → 各页
  * ```
  *
- * 人类指令（2026-11-10）：修补页不独立成 Tab —— 由主页状态卡进入（未修补→修补内核流程；
- * 已修补→产物/刷入指引），与 KSU "Home 是唯一入口" 一致。
- *
- * 去掉的 KSU 复杂度（均为与 miuix 版式无关的业务能力）：
- * Material/Miuix 双模式、浮动底栏、导航角标、Navigation3 全量路由。
- * 关于页用状态驱动 + BackHandler（KSU 用 miuix-nav NavDisplay，本项目只一个二级页，
- * 状态驱动可少引入 kotlinx-serialization 编译器插件，CI 风险更低）。
+ * 相对 KernelSU 的删减（均为与 miuix 版式无关、或 SPRoot 无对应能力的部分）：
+ *  - `Material/Miuix` 双模式（SPRoot 只做 miuix）；
+ *  - 浮动底栏 `FloatingBottomBar`（KSU 靠 `Natives.isFullFeatured()` 门禁，SPRoot 无此概念）；
+ *  - Navigation3 全量路由（SPRoot 只有两个二级页，用 `rememberSaveable` 布尔驱动 + BackHandler，
+ *    省掉 kotlinx-serialization 编译器插件，CI 风险更低）；
+ *  - `GlassModalFocusHost`（KSU 用于跨 tab 焦点作用域，SPRoot 无 TV 端需求）。
  */
 @Composable
 fun AppRoot(modifier: Modifier = Modifier) {
@@ -68,30 +87,46 @@ fun AppRoot(modifier: Modifier = Modifier) {
     var appSettings by remember { mutableStateOf(ThemePrefs.load(context)) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showPatch by rememberSaveable { mutableStateOf(false) }
+    var moduleDescriptionMaxLines by remember {
+        mutableIntStateOf(ThemePrefs.loadModuleDescriptionMaxLines(context))
+    }
 
     SPRootTheme(appSettings = appSettings) {
-        when {
-            showPatch -> {
-                BackHandler(enabled = true) { showPatch = false }
-                PatchPager(onBack = { showPatch = false })
-            }
+        CompositionLocalProvider(
+            LocalEnableBlur provides appSettings.enableBlur,
+            LocalModuleDescriptionMaxLines provides moduleDescriptionMaxLines,
+            LocalColorMode provides appSettings.colorMode.value,
+        ) {
+            GlassMenuHost {
+                when {
+                    showPatch -> {
+                        BackHandler(enabled = true) { showPatch = false }
+                        PatchPager(onBack = { showPatch = false })
+                    }
 
-            showAbout -> {
-                BackHandler(enabled = true) { showAbout = false }
-                AboutPager(onBack = { showAbout = false })
-            }
+                    showAbout -> {
+                        BackHandler(enabled = true) { showAbout = false }
+                        AboutPager(onBack = { showAbout = false })
+                    }
 
-            else -> MainScreen(
-                modifier = modifier,
-                appSettings = appSettings,
-                onSettingsChange = { next ->
-                    appSettings = next
-                    ThemePrefs.saveColorMode(context, next.colorMode.value)
-                    ThemePrefs.saveKeyColor(context, next.keyColor)
-                },
-                onOpenAbout = { showAbout = true },
-                onOpenPatch = { showPatch = true },
-            )
+                    else -> MainScreen(
+                        modifier = modifier,
+                        appSettings = appSettings,
+                        onSettingsChange = { next ->
+                            appSettings = next
+                            ThemePrefs.saveColorMode(context, next.colorMode.value)
+                            ThemePrefs.saveKeyColor(context, next.keyColor)
+                            ThemePrefs.saveEnableBlur(context, next.enableBlur)
+                        },
+                        onModuleDescriptionMaxLinesChange = { lines ->
+                            moduleDescriptionMaxLines = lines
+                            ThemePrefs.saveModuleDescriptionMaxLines(context, lines)
+                        },
+                        onOpenAbout = { showAbout = true },
+                        onOpenPatch = { showPatch = true },
+                    )
+                }
+            }
         }
     }
 }
@@ -101,18 +136,23 @@ private fun MainScreen(
     modifier: Modifier = Modifier,
     appSettings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
+    onModuleDescriptionMaxLinesChange: (Int) -> Unit,
     onOpenAbout: () -> Unit,
     onOpenPatch: () -> Unit,
 ) {
-    val useNavigationRail = shouldShowSplitPane()
+    val useNavigationRail = useNavigationRail()
+    val glassRailState = if (useNavigationRail) rememberMiuixNavigationRailState() else null
     val pagerState = rememberPagerState(initialPage = 0) { MainPagerConfig.PAGE_COUNT }
+    // 侧栏展开时点击导航直接瞬移（省掉跨页长动画）；收起/手机态才走 spring 动画。
     val mainPagerState = rememberMainPagerState(
         pagerState = pagerState,
-        animatePageChanges = !useNavigationRail,
+        animatePageChanges = { glassRailState?.let { !it.expanded } ?: !useNavigationRail },
     )
-    val blurBackdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    // 分屏模式下页面不再单独铺一层背景模糊（侧栏自己有一层 backdrop），与 KSU 一致。
+    val blurBackdrop = rememberBlurBackdrop(appSettings.enableBlur && !useNavigationRail)
+    // 弹层（GlassPopup / GlassMenuButton）专用的 backdrop：供 LocalPageBackdrop 使用。
+    val pageBackdrop = rememberPageBackdrop()
 
-    // 分页内返回：不在主页时先回主页（KSU MainScreenBackHandler 的简化版）
     BackHandler(enabled = mainPagerState.selectedPage != 0) {
         mainPagerState.animateToPage(0)
     }
@@ -120,12 +160,18 @@ private fun MainScreen(
         mainPagerState.syncPage()
     }
 
-    val pagerContent = @Composable { bottomInnerPadding: androidx.compose.ui.unit.Dp ->
+    val navBarBottomPadding = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+    val railAnimating = remember(glassRailState) {
+        if (glassRailState == null) null else derivedStateOf {
+            glassRailState.progress != if (glassRailState.expanded) 1f else 0f
+        }
+    }
+
+    val pagerContent = @Composable { bottomInnerPadding: Dp ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (blurBackdrop != null) Modifier.layerBackdrop(blurBackdrop) else Modifier)
-                .padding(bottom = bottomInnerPadding),
+                .then(if (blurBackdrop != null) Modifier.layerBackdrop(blurBackdrop) else Modifier),
         ) {
             HorizontalPager(
                 state = pagerState,
@@ -134,58 +180,108 @@ private fun MainScreen(
                 overscrollEffect = null,
             ) { page ->
                 val isCurrentPage = page == mainPagerState.selectedPage
-                when (page) {
-                    0 -> HomePager(
-                        bottomInnerPadding = bottomInnerPadding,
-                        isCurrentPage = isCurrentPage,
-                        onGoPatch = onOpenPatch,
-                    )
+                MainPagerPage(
+                    page = page,
+                    railAnimating = railAnimating?.let { { it.value } } ?: { false },
+                ) {
+                    when (page) {
+                        0 -> HomePager(
+                            bottomInnerPadding = bottomInnerPadding,
+                            isCurrentPage = isCurrentPage,
+                            onGoPatch = onOpenPatch,
+                            onOpenAbout = onOpenAbout,
+                        )
 
-                    1 -> AuthPager(
-                        bottomInnerPadding = bottomInnerPadding,
-                        isCurrentPage = isCurrentPage,
-                    )
+                        1 -> AuthPager(
+                            bottomInnerPadding = bottomInnerPadding,
+                            isCurrentPage = isCurrentPage,
+                        )
 
-                    2 -> ModulePager(
-                        bottomInnerPadding = bottomInnerPadding,
-                        isCurrentPage = isCurrentPage,
-                    )
+                        2 -> ModulePager(
+                            bottomInnerPadding = bottomInnerPadding,
+                            isCurrentPage = isCurrentPage,
+                        )
 
-                    else -> SettingsPager(
-                        appSettings = appSettings,
-                        onSettingsChange = onSettingsChange,
-                        bottomInnerPadding = bottomInnerPadding,
-                        isCurrentPage = isCurrentPage,
-                        onOpenAbout = onOpenAbout,
-                    )
+                        else -> SettingsPager(
+                            appSettings = appSettings,
+                            onSettingsChange = onSettingsChange,
+                            onModuleDescriptionMaxLinesChange = onModuleDescriptionMaxLinesChange,
+                            bottomInnerPadding = bottomInnerPadding,
+                            isCurrentPage = isCurrentPage,
+                            onOpenAbout = onOpenAbout,
+                        )
+                    }
                 }
             }
         }
     }
 
-    if (useNavigationRail) {
-        Scaffold(modifier = modifier) { _ ->
-            Row {
-                NavigationRailMiuix(mainState = mainPagerState)
-                Box(modifier = Modifier.weight(1f)) {
-                    pagerContent(0.dp)
+    CompositionLocalProvider(
+        LocalMainPagerState provides mainPagerState,
+        LocalPageBackdrop provides pageBackdrop,
+    ) {
+        if (glassRailState != null) {
+            Scaffold(modifier = modifier, popupHost = {}) { _ ->
+                NavigationRailMiuix(navigationBadge = currentNavigationBadge(), state = glassRailState) {
+                    pagerContent(navBarBottomPadding)
                 }
             }
-        }
-    } else {
-        Scaffold(
-            modifier = modifier,
-            bottomBar = {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    BottomBarMiuix(
-                        blurBackdrop = blurBackdrop,
-                        mainState = mainPagerState,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
-            },
-        ) { innerPadding ->
-            pagerContent(innerPadding.calculateBottomPadding())
+        } else {
+            Scaffold(
+                modifier = modifier,
+                popupHost = {},
+                bottomBar = {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        BottomBar(
+                            blurBackdrop = blurBackdrop,
+                            backdrop = pageBackdrop,
+                            navigationBadge = currentNavigationBadge(),
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                },
+            ) { innerPadding ->
+                pagerContent(innerPadding.calculateBottomPadding())
+            }
         }
     }
 }
+
+/**
+ * 侧栏动画期间冻结离屏页的 inset，避免所有预加载页跟着逐帧重新测量。
+ * 与 KSU `MainActivity.MainPagerPage` 等价：仅当页面离当前页 ≥1 屏 且侧栏正在动画时冻结。
+ */
+@Composable
+private fun MainPagerPage(
+    page: Int,
+    railAnimating: () -> Boolean,
+    content: @Composable () -> Unit,
+) {
+    val pagerState = LocalMainPagerState.current.pagerState
+    val shouldFreeze = remember(pagerState, page, railAnimating) {
+        {
+            railAnimating() &&
+                abs(page - (pagerState.currentPage + pagerState.currentPageOffsetFraction)) >= 1f
+        }
+    }
+    WithMiuixPageRailInsets(freeze = shouldFreeze) {
+        content()
+    }
+}
+
+/**
+ * 弹层用的 backdrop：始终存在（不受模糊开关影响），玻璃弹层即使关了页面模糊也仍能取到模糊源；
+ * 开关只影响页面顶栏/底栏是否叠加玻璃材质。
+ */
+@Composable
+private fun rememberPageBackdrop(): Backdrop {
+    val surface = MiuixTheme.colorScheme.surface
+    return rememberLayerBackdrop(backgroundColor = surface) {
+        drawRect(surface)
+        drawContent()
+    }
+}
+
+/** 导航角标：SPRoot 只有「待授权数」与「已启用模块数」，暂由各页自行上报，先给默认值。 */
+@Composable
+private fun currentNavigationBadge(): NavigationBadgeState = remember { NavigationBadgeState() }

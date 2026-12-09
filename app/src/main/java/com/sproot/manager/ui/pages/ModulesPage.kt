@@ -7,53 +7,58 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.add
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints as LayoutConstraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.sproot.manager.core.ApdClient
 import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.Capabilities
@@ -61,77 +66,93 @@ import com.sproot.manager.core.ModuleInfo
 import com.sproot.manager.core.ModuleRepository
 import com.sproot.manager.core.ModulesResult
 import com.sproot.manager.core.SecretStore
-import com.sproot.manager.ui.components.BlurredBar
+import com.sproot.manager.ui.component.ScrollToTopOnChange
+import com.sproot.manager.ui.component.SearchStatus
+import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
+import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
+import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
+import com.sproot.manager.ui.component.bottombar.miuixPageTopBarInsets
+import com.sproot.manager.ui.component.miuix.GlassMenuButton
+import com.sproot.manager.ui.component.miuix.GlassSearchButton
+import com.sproot.manager.ui.component.miuix.SearchPager
+import com.sproot.manager.ui.component.miuix.searchPageModifier
 import com.sproot.manager.ui.components.ConfirmDialog
 import com.sproot.manager.ui.components.StatusTag
 import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
 import com.sproot.manager.ui.components.copyToClipboard
-import com.sproot.manager.ui.components.rememberBlurBackdrop
 import com.sproot.manager.ui.theme.LocalEnableBlur
+import com.sproot.manager.ui.theme.LocalModuleDescriptionMaxLines
+import com.sproot.manager.ui.theme.isInDarkTheme
+import com.sproot.manager.ui.util.horizontalOnly
+import com.sproot.manager.ui.util.overScrollTopAppBar
+import com.sproot.manager.ui.util.rememberBlurBackdrop
+import com.sproot.manager.ui.util.rememberTopBarOverlap
+import com.sproot.manager.ui.util.shouldShowSplitPane
+import com.sproot.manager.ui.util.verticalOnly
+import com.sproot.manager.ui.util.withContentPadding
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.basic.DropdownImpl
-import top.yukonga.miuix.kmp.basic.FloatingActionButton
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
-import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Search
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Layers
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Sort
-import top.yukonga.miuix.kmp.icon.extended.UploadCloud
-import top.yukonga.miuix.kmp.overlay.OverlayListPopup
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassFloatingActionButton
+import top.yukonga.miuix.kmp.glass.GlassFloatingActionButtonDefaults
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.glassSearchBarTransition
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.OuterScreenApps
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Sort1
+import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
+import top.yukonga.miuix.kmp.icon.symbol.Undo
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-/** 模块列表排序方式（对应 KSU 的 sortEnabledFirst/sortActionFirst 两个菜单项的简化版）。 */
+/** 模块列表排序方式（KSU 用两个布尔开关 `sortEnabledFirst` / `sortActionFirst`，SPRoot 改单选框）。 */
 private enum class ModuleSort(val label: String) {
-    GROUPED("按启用状态分组"),
+    ENABLED_FIRST("已启用优先"),
     NAME("按名称排序"),
-    UPDATE("有更新优先"),
+    UPDATE_FIRST("有更新优先"),
 }
 
 /**
- * 模块页 —— 按 KernelSU `ui/screen/module/ModuleMiuix.kt` 的结构重做（人类指令 2026-11-10：
- * 「完全照抄 KSU，而不是现在的样子」）：
+ * 模块页 —— 版式逐层照抄 KernelSU `ui/screen/module/ModuleMiuix.kt`：
  *
  * ```
- * Scaffold(BlurredBar(TopAppBar("模块" + 排序菜单 + 刷新)) + FAB「安装模块」)
- *  └─ PullToRefresh
- *      └─ LazyColumn(12dp 横距)
- *          ├─ 搜索栏（BasicTextField + Search 图标，按 名称/ID/作者/描述 过滤）
- *          ├─ 【已启用】分区头 + ModuleItem 卡 × N
- *          ├─ 【已禁用】分区头 + ModuleItem 卡 × N
- *          ├─ 空态（大图标 + 文案）
- *          └─ 安装中/安装结果卡（保留原始输出，可复制）
+ * Box
+ *  ├─ Scaffold(GlassTopAppBar ← 左：手动刷新；右：搜索 / 排序)
+ *  │   ├─ floatingActionButton = GlassFloatingActionButton(+)    ← 选 zip 安装
+ *  │   └─ PullToRefresh → LazyColumn
+ *  │        └─ ModuleItem 卡 × N（名称+META 徽章 / 版本·作者 / 可展开描述
+ *  │                              / 分隔线 / 底部动作行：卸载·撤销）
+ *  └─ searchStatus.SearchPager                                   ← 搜索层
  * ```
  *
- * ModuleItem 与 KSU 一致：卡内左侧「图标 + 名称/版本/作者/描述」，右侧 Switch；
- * **点卡片进入详情页**（不是点开关）；底部细分隔线 + 卸载入口（二次确认）。
- * 详情页同样是 KSU 的二级页结构（返回键 + 卡片 + 操作项）。
- *
- * 业务数据仍走 `ModuleRepository`（`apd module ...` root-exec），逻辑未改；
- * 仅把「安装」从页面内大卡片改为 KSU 式 FAB（选 zip → 校验 → 安装）。
+ * 与 KernelSU 的差异（后端能力决定，非版式差异）：
+ *  - KSU 顶栏左侧是「模块仓库」（`Symbol.Download`），SPRoot 无网络权限 → 换成手动刷新；
+ *  - KSU 的 `action.sh` 按钮 / WebUI 按钮 / 更新按钮 / 长按建快捷方式 → SPRoot 后端无对应字段，
+ *    整块不渲染（不留禁用假按钮）；
+ *  - KSU 的 `metamodule` 徽章 → SPRoot 的 `apd module list` 不返回该字段，保留代码但永不触发
+ *    （`ModuleInfo` 里没有 metamodule，故此处不渲染）；
+ *  - KSU 的 `magiskInstalled` 冲突分支 → SPRoot 用 apd 单后端，无 Magisk 共存场景，删除。
  */
 @Composable
 fun ModulePager(
@@ -139,15 +160,12 @@ fun ModulePager(
     isCurrentPage: Boolean = true,
 ) {
     val context = LocalContext.current
-    // 分层铁律（NEW-DOC-01 §3.1）：组合期不碰 Keystore、不起进程（与 AuthPage/SettingsPage 同一修法）。
-    // getOrCreateRootKey() 会进 Keystore，ApdClient.status() 会做 ELF 探测 —— 都必须在 IO 线程。
-    // probed 记录「探测已完成」，用于驱动 LaunchedEffect 里的首次 refresh()；
-    // 结果与改动前一致（仍然是 apd 就绪 + key 可用才拉列表），只是不再阻塞主线程。
+
+    // 分层铁律（NEW-DOC-01 §3.1）：组合期不碰 Keystore、不起进程。
     var key by remember { mutableStateOf<String?>(null) }
     var apdReady by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        // 与本文件其它加载逻辑一致：后台线程取 key / 探测 apd，主线程零阻塞。
         Thread {
             val loadedKey = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
             val ready = runCatching { ApdClient.status(context).ok }.getOrDefault(false)
@@ -159,25 +177,24 @@ fun ModulePager(
 
     var result by remember { mutableStateOf<ModulesResult?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableIntStateOf(0) }
 
     var zipName by remember { mutableStateOf<String?>(null) }
     var installing by remember { mutableStateOf(false) }
     var installRaw by remember { mutableStateOf<String?>(null) }
     var installError by remember { mutableStateOf<String?>(null) }
 
-    var query by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(ModuleSort.GROUPED) }
-    var showSortPopup by remember { mutableStateOf(false) }
+    var searchStatus by remember { mutableStateOf(SearchStatus(label = "搜索模块")) }
+    var sort by remember { mutableStateOf(ModuleSort.ENABLED_FIRST) }
     var detailModule by remember { mutableStateOf<ModuleInfo?>(null) }
     var confirmUninstall by remember { mutableStateOf<ModuleInfo?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
-    val pullState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+    val enableBlur = LocalEnableBlur.current
+    val backdrop = rememberBlurBackdrop(enableBlur)
 
     fun refresh() {
-        // 委托属性（var key by remember）无法智能转换，先取局部快照再判空。
         val k = key ?: return
         if (loading) return
         loading = true
@@ -189,7 +206,7 @@ fun ModulePager(
         }.start()
     }
 
-    /** 选 zip → 复制到私有 cache → 校验 PK 头/大小 → apd module install（与旧逻辑一致）。 */
+    /** 选 zip → 复制到私有 cache → 校验 PK 头/大小 → apd module install。 */
     fun installFromUri(uri: Uri) {
         val k = key ?: run {
             installError = "Root 密钥不可用：请到「设置 → Root 密钥」重新生成"
@@ -247,11 +264,13 @@ fun ModulePager(
         installFromUri(uri)
     }
 
-    LaunchedEffect(isCurrentPage, probed) {
-        if (isCurrentPage && probed && apdReady && key != null && result == null && !loading) refresh()
+    LaunchedEffect(isCurrentPage, probed, refreshTick.intValue) {
+        if (isCurrentPage && probed && apdReady && key != null && (result == null || refreshTick.intValue > 0) && !loading) {
+            refresh()
+        }
     }
 
-    // ---------------- 详情页（二级页，KSU ModuleMiuix 的详情等价物） ----------------
+    // ---------------- 详情页（二级页） ----------------
     val detail = detailModule
     if (detail != null) {
         BackHandler(enabled = true) { detailModule = null }
@@ -301,291 +320,269 @@ fun ModulePager(
         return
     }
 
-    Scaffold(
-        topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    color = barColor,
+    val modules = result?.modules.orEmpty()
+    val query = searchStatus.searchText
+
+    val filtered = remember(modules, query, sort) { filterAndSort(modules, query, sort) }
+    val searchResults = remember(modules, query) {
+        if (query.isBlank()) emptyList() else filterAndSort(modules, query, sort)
+    }
+    val latestModules = rememberUpdatedState(modules)
+    val latestRefreshing = rememberUpdatedState(loading)
+
+    fun toggleModule(module: ModuleInfo, enable: Boolean) {
+        val k = key ?: return
+        Thread {
+            val r = ModuleRepository.setEnabled(context, k, module.id, enable)
+            if (r.ok) refresh() else AppLog.error("Modules", r.message)
+        }.start()
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        val pullToRefreshState = rememberPullToRefreshState()
+        val refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
+
+        Scaffold(
+            modifier = searchStatus.searchPageModifier(),
+            topBar = {
+                val overlap = rememberTopBarOverlap(listState, scrollBehavior, modules.isNotEmpty())
+                GlassTopAppBar(
+                    contentModifier = Modifier
+                        .glassSearchBarTransition(searchStatus.shouldExpand(), enableBlur) { 1f }
+                        .miuixPageTopBarInsets(),
+                    defaultWindowInsetsPadding = false,
+                    expandable = !shouldShowSplitPane(),
+                    titleAlpha = LocalRailTitleAlpha.current,
+                    centerObstructionStart = LocalRailCenterObstructionStart.current(),
+                    backdrop = backdrop,
+                    progressiveBlur = true,
                     title = "模块",
-                    actions = {
-                        Box {
-                            IconButton(onClick = { showSortPopup = true }) {
-                                Icon(
-                                    imageVector = MiuixIcons.Sort,
-                                    contentDescription = "排序 / 筛选",
-                                    tint = colorScheme.onSurface,
-                                )
-                            }
-                            OverlayListPopup(
-                                show = showSortPopup,
-                                popupPositionProvider = top.yukonga.miuix.kmp.basic.ListPopupDefaults.ContextMenuPositionProvider,
-                                alignment = PopupPositionProvider.Align.TopEnd,
-                                onDismissRequest = { showSortPopup = false },
-                                content = {
-                                    ListPopupColumn {
-                                        ModuleSort.entries.forEachIndexed { index, option ->
-                                            DropdownImpl(
-                                                text = option.label,
-                                                optionSize = ModuleSort.entries.size,
-                                                isSelected = sort == option,
-                                                onSelectedIndexChange = {
-                                                    sort = option
-                                                    showSortPopup = false
-                                                },
-                                                index = index,
-                                            )
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        IconButton(onClick = { if (!loading) refresh() }) {
+                    navigationIcon = {
+                        GlassIconButton(onClick = { if (!loading) refresh() }) {
                             Icon(
-                                imageVector = MiuixIcons.Refresh,
-                                contentDescription = "刷新列表",
+                                modifier = Modifier.size(28.dp),
+                                imageVector = MiuixIcons.Symbol.Refresh.toImageVector(),
                                 tint = colorScheme.onSurface,
+                                contentDescription = "刷新模块列表",
                             )
                         }
                     },
-                    scrollBehavior = scrollBehavior,
-                )
-            }
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                modifier = Modifier
-                    .padding(bottom = bottomInnerPadding + 20.dp, end = 20.dp)
-                    .border(0.05.dp, colorScheme.outline.copy(alpha = 0.5f), CircleShape),
-                shadowElevation = 0.dp,
-                onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Add,
-                    contentDescription = "安装模块",
-                    modifier = Modifier.size(32.dp),
-                    tint = colorScheme.onPrimary,
-                )
-            }
-        },
-        popupHost = { },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Horizontal),
-    ) { innerPadding ->
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
-            val refreshTexts = listOf("下拉刷新", "释放刷新", "正在刷新", "刷新完成")
-            PullToRefresh(
-                isRefreshing = loading,
-                pullToRefreshState = pullState,
-                onRefresh = { refresh() },
-                refreshTexts = refreshTexts,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    top = innerPadding.calculateTopPadding(),
-                    bottom = bottomInnerPadding + 88.dp,
-                ),
-            ) {
-                val modules = result?.modules.orEmpty()
-                val filtered = remember(modules, query, sort) { filterAndSort(modules, query, sort) }
-                val enabledModules = filtered.filter { it.enabled }
-                val disabledModules = filtered.filter { !it.enabled }
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .scrollEndHaptic()
-                        .overScrollVertical()
-                        .nestedScroll(scrollBehavior.nestedScrollConnection)
-                        .padding(horizontal = 12.dp),
-                    contentPadding = PaddingValues(
-                        top = innerPadding.calculateTopPadding() + 8.dp,
-                        bottom = bottomInnerPadding + 96.dp,
-                    ),
-                    overscrollEffect = null,
-                ) {
-                    item { SearchCard(query = query, onQueryChange = { query = it }) }
-
-                    // probed 前不画这张卡：apd 探测在 IO 线程，组合期结果尚未就绪，
-                    // 否则会先闪一下「暂不可用」再消失（伪装成状态变化）。
-                    if (probed && !apdReady) {
-                        item {
-                            WarningCard(
-                                message = "模块功能暂不可用：尚未部署 AP 守护（需先刷入修补后的镜像）；" +
-                                    "部署完成后列表与操作才会启用",
-                                level = WarningLevel.Notice,
-                            )
-                        }
-                    }
-
-                    // 安装中 / 安装结果（对应 KSU 的 flash 流程结果，保留原始输出）
-                    if (installing || installRaw != null || installError != null) {
-                        item {
-                            InstallResultCard(
-                                installing = installing,
-                                zipName = zipName,
-                                error = installError,
-                                raw = installRaw,
-                                onCopyRaw = {
-                                    context.copyToClipboard(
-                                        "模块安装原始输出",
-                                        installRaw ?: installError ?: "",
+                    actions = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlassSearchButton(searchStatus.label) {
+                                searchStatus = searchStatus.copy(current = SearchStatus.Status.EXPANDED)
+                            }
+                            GlassMenuButton(
+                                icon = MiuixIcons.Symbol.Sort1.toImageVector(),
+                                contentDescription = "排序",
+                            ) { dismiss ->
+                                ModuleSort.entries.forEach { option ->
+                                    GlassPopupItem(
+                                        text = option.label,
+                                        selected = sort == option,
+                                        onClick = {
+                                            sort = option
+                                            dismiss()
+                                        },
                                     )
-                                },
-                            )
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                                    thickness = 1.5.dp,
+                                )
+                                GlassPopupItem(
+                                    text = "重新读取",
+                                    onClick = {
+                                        refreshTick.intValue++
+                                        dismiss()
+                                    },
+                                )
+                            }
                         }
+                    },
+                    scrollBehavior = scrollBehavior,
+                    isContentScrolled = overlap.value,
+                    backgroundAlpha = { if (overlap.value) 1f else 0f },
+                )
+            },
+            floatingActionButton = {
+                GlassFloatingActionButton(
+                    backdrop = backdrop,
+                    modifier = Modifier.padding(bottom = bottomInnerPadding + 20.dp, end = 20.dp),
+                    onClick = {
+                        if (apdReady && key != null && !installing) {
+                            picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Symbol.Add.toImageVector(),
+                        contentDescription = "安装模块",
+                        modifier = Modifier.size(28.dp),
+                        tint = colorScheme.onPrimary,
+                    )
+                }
+            },
+            popupHost = {},
+            contentWindowInsets = miuixPageHorizontalInsets(),
+        ) { scaffoldPadding ->
+            val innerPadding = scaffoldPadding.verticalOnly()
+            val contentPadding = innerPadding.withContentPadding(
+                extraTop = 6.dp,
+                bottom = bottomInnerPadding + GlassFloatingActionButtonDefaults.Size + 20.dp + 12.dp,
+            )
+            PullToRefresh(
+                modifier = (if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+                    .padding(scaffoldPadding.horizontalOnly()),
+                isRefreshing = loading,
+                pullToRefreshState = pullToRefreshState,
+                onRefresh = {
+                    refreshTick.intValue++
+                    refresh()
+                },
+                refreshTexts = refreshTexts,
+                contentPadding = contentPadding,
+            ) {
+                if (!probed || (loading && modules.isEmpty())) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .overScrollTopAppBar(scrollBehavior)
+                            .nestedScroll(scrollBehavior.nestedScrollConnection)
+                            .verticalScroll(state = rememberScrollState(), overscrollEffect = null)
+                            .padding(contentPadding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "正在加载模块列表…",
+                            fontSize = 14.sp,
+                            color = colorScheme.onSurfaceVariantSummary,
+                        )
                     }
+                } else {
+                    ScrollToTopOnChange(
+                        listState,
+                        sort,
+                        refreshTick.intValue,
+                        isBusy = { latestRefreshing.value },
+                    ) { latestModules.value }
 
-                    when {
-                        // probed 前（Keystore/apd 探测还在 IO 线程）也按加载中展示：
-                        // 否则会先闪一帧「没有安装任何模块」再变成加载态。
-                        !probed -> {
-                            item { LoadingRow() }
-                        }
-
-                        result == null && apdReady && key != null -> {
-                            item { LoadingRow() }
-                        }
-
-                        loading && modules.isEmpty() -> {
-                            item { LoadingRow() }
-                        }
-
-                        result?.ok == false -> {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .scrollEndHaptic()
+                            .overScrollTopAppBar(scrollBehavior)
+                            .nestedScroll(scrollBehavior.nestedScrollConnection),
+                        contentPadding = contentPadding,
+                        overscrollEffect = null,
+                    ) {
+                        // 顶部提示：apd 未就绪 / 列表失败 / 安装结果
+                        if (!apdReady) {
                             item {
                                 WarningCard(
-                                    message = "模块列表加载失败：${result?.message ?: "未知错误"}",
+                                    message = "模块功能暂不可用：尚未部署 AP 守护（需先刷入修补后的镜像）；" +
+                                        "部署完成后列表与操作才会启用",
+                                    level = WarningLevel.Notice,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        result?.takeIf { !it.ok }?.let { failed ->
+                            item {
+                                WarningCard(
+                                    message = "模块列表加载失败：${failed.message}",
                                     level = WarningLevel.Error,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        if (installing || installRaw != null || installError != null) {
+                            item {
+                                InstallResultCard(
+                                    installing = installing,
+                                    zipName = zipName,
+                                    error = installError,
+                                    raw = installRaw,
+                                    onCopyRaw = {
+                                        context.copyToClipboard(
+                                            "模块安装原始输出",
+                                            installRaw ?: installError ?: "",
+                                        )
+                                    },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
                             }
                         }
 
-                        modules.isEmpty() -> {
-                            item { EmptyState(query.isNotBlank()) }
+                        if (modules.isEmpty()) {
+                            item {
+                                EmptyState(searchEmpty = false)
+                            }
+                        } else if (filtered.isEmpty()) {
+                            item {
+                                EmptyState(searchEmpty = true)
+                            }
+                        } else {
+                            items(
+                                items = filtered,
+                                key = { it.id },
+                                contentType = { "module" },
+                            ) { module ->
+                                val currentModuleState = rememberUpdatedState(module)
+                                ModuleItem(
+                                    module = module,
+                                    enabled = apdReady && key != null && !loading && !installing,
+                                    onToggle = { enable ->
+                                        if (enable != module.enabled) {
+                                            toggleModule(currentModuleState.value, enable)
+                                        }
+                                    },
+                                    onUninstall = { detailModule = currentModuleState.value },
+                                )
+                            }
                         }
 
-                        else -> {
-                            if (enabledModules.isNotEmpty()) {
-                                item { SectionHeader("已启用", enabledModules.size) }
-                                items(enabledModules, key = { "enabled-${it.id}" }) { module ->
-                                    ModuleItemCard(
-                                        module = module,
-                                        enabled = apdReady && key != null && !loading && !installing,
-                                        onOpenDetail = { detailModule = module },
-                                        onToggle = { enable ->
-                                            val k = key ?: return@ModuleItemCard
-                                            Thread {
-                                                val r = ModuleRepository.setEnabled(context, k, module.id, enable)
-                                                if (r.ok) refresh() else AppLog.error("Modules", r.message)
-                                            }.start()
-                                        },
-                                        onUninstall = {
-                                            detailModule = module
-                                            confirmUninstall = module
-                                        },
-                                    )
-                                }
-                            }
-                            if (disabledModules.isNotEmpty()) {
-                                item { SectionHeader("已禁用", disabledModules.size) }
-                                items(disabledModules, key = { "disabled-${it.id}" }) { module ->
-                                    ModuleItemCard(
-                                        module = module,
-                                        enabled = apdReady && key != null && !loading && !installing,
-                                        onOpenDetail = { detailModule = module },
-                                        onToggle = { enable ->
-                                            val k = key ?: return@ModuleItemCard
-                                            Thread {
-                                                val r = ModuleRepository.setEnabled(context, k, module.id, enable)
-                                                if (r.ok) refresh() else AppLog.error("Modules", r.message)
-                                            }.start()
-                                        },
-                                        onUninstall = {
-                                            detailModule = module
-                                            confirmUninstall = module
-                                        },
-                                    )
-                                }
-                            }
-                            if (filtered.isEmpty()) {
-                                item { EmptyState(true) }
-                            }
+                        item { Spacer(Modifier.height(8.dp)) }
+                    }
+                }
+            }
+        }
+
+        // ---------------- 搜索层 ----------------
+        searchStatus.SearchPager(
+            onSearchStatusChange = { searchStatus = it },
+            result = { searchListState, searchPadding ->
+                LazyColumn(
+                    state = searchListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = searchPadding.withContentPadding(extraTop = 6.dp),
+                    overscrollEffect = null,
+                ) {
+                    if (searchResults.isEmpty()) {
+                        item {
+                            EmptyState(searchEmpty = true)
                         }
                     }
-
-                    item { Spacer(Modifier.height(8.dp)) }
+                    items(
+                        items = searchResults,
+                        key = { it.id },
+                        contentType = { "module" },
+                    ) { module ->
+                        val currentModuleState = rememberUpdatedState(module)
+                        ModuleItem(
+                            module = module,
+                            enabled = apdReady && key != null && !loading && !installing,
+                            onToggle = { enable ->
+                                if (enable != module.enabled) {
+                                    toggleModule(currentModuleState.value, enable)
+                                }
+                            },
+                            onUninstall = { detailModule = currentModuleState.value },
+                        )
+                    }
                 }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- 搜索栏
-
-/** 顶部搜索栏：KSU 的 `SuperSearchBar` 的静态简化版（图标 + 输入框 + 清空）。 */
-@Composable
-private fun SearchCard(query: String, onQueryChange: (String) -> Unit) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 12.dp),
-        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = MiuixIcons.Basic.Search,
-                contentDescription = null,
-                tint = colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(20.dp),
-            )
-            Box(modifier = Modifier.weight(1f)) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "搜索模块（名称 / id / 作者 / 描述）",
-                        fontSize = 15.sp,
-                        color = colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontSize = 15.sp,
-                        color = colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(colorScheme.primary),
-                )
-            }
-            if (query.isNotEmpty()) {
-                TextButton(text = "清空", onClick = { onQueryChange("") })
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- 分区头
-
-@Composable
-private fun SectionHeader(title: String, count: Int) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = colorScheme.onSurface,
-        )
-        Spacer(Modifier.size(6.dp))
-        Text(
-            text = "$count",
-            fontSize = 13.sp,
-            color = colorScheme.onSurfaceVariantSummary,
+            },
         )
     }
 }
@@ -594,136 +591,271 @@ private fun SectionHeader(title: String, count: Int) {
 
 /**
  * 单个模块卡 —— 结构照抄 KSU `ModuleItem`：
- * 左侧「图标 + 名称 + 版本 + 作者 + 描述」，右侧 Switch；点卡片进详情；
- * 底部细分隔线 + 卸载入口（确认在详情/列表二次点击后弹对话框）。
+ * 标题行（名称 + 可选徽章）、版本/作者行、可展开描述、分隔线、底部动作行（右侧卸载/撤销）。
+ *
+ * SPRoot 后端没有 `action.sh` / WebUI / 更新源，故动作行只剩卸载一侧；
+ * `update_pending` 为真时用 `SystemUpdate` 徽章提示「重启后生效」。
  */
 @Composable
-private fun ModuleItemCard(
+private fun ModuleItem(
     module: ModuleInfo,
     enabled: Boolean,
-    onOpenDetail: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onUninstall: () -> Unit,
 ) {
+    val secondaryContainer = colorScheme.secondaryContainer.copy(alpha = 0.8f)
+    val actionIconTint = colorScheme.onSurface.copy(alpha = if (isInDarkTheme()) 0.7f else 0.9f)
+    val updateBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
+    val updateTint = colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+    val hasUpdate = module.updatePending
+    val textDecoration = if (module.installStatus.contains("remove", ignoreCase = true)) {
+        TextDecoration.LineThrough
+    } else {
+        null
+    }
+    val hasDescription = module.description.isNotBlank()
+    val maxLinesLimit = LocalModuleDescriptionMaxLines.current
+    var expanded by rememberSaveable(module.id) { mutableStateOf(false) }
+
     Card(
         modifier = Modifier
-            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
             .padding(bottom = 12.dp),
         insideMargin = PaddingValues(16.dp),
-        onClick = onOpenDetail,
+        onClick = if (hasDescription) {
+            { expanded = !expanded }
+        } else {
+            null
+        },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ModuleIcon()
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 12.dp, end = 8.dp),
+                    .padding(end = 4.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = module.name,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight(550),
-                        color = colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (module.updatePending) {
-                        Spacer(Modifier.size(6.dp))
-                        StatusTag(
-                            label = "有更新",
-                            backgroundColor = colorScheme.tertiaryContainer,
-                            contentColor = colorScheme.onTertiaryContainer,
-                        )
-                    }
-                }
+                // 名称 + 徽章同一行：用 SubcomposeLayout 让徽章紧贴名称文字末尾（KSU 同款做法）。
+                ModuleTitleRow(module = module, textDecoration = textDecoration, updateBg = updateBg, updateTint = updateTint)
                 Text(
                     text = "版本：${module.version}（code ${module.versionCode}）",
                     fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp),
                     fontWeight = FontWeight(550),
                     color = colorScheme.onSurfaceVariantSummary,
+                    textDecoration = textDecoration,
                 )
                 Text(
                     text = "作者：${module.author}",
                     fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 1.dp),
                     fontWeight = FontWeight(550),
                     color = colorScheme.onSurfaceVariantSummary,
+                    textDecoration = textDecoration,
                 )
-                if (module.description.isNotBlank()) {
-                    Text(
-                        text = module.description,
-                        fontSize = 13.sp,
-                        color = colorScheme.onSurfaceVariantSummary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
             }
             Switch(
-                checked = module.enabled,
-                onCheckedChange = onToggle,
                 enabled = enabled,
+                checked = module.enabled,
+                onCheckedChange = { if (it != module.enabled) onToggle(it) },
             )
         }
+
+        if (hasDescription) {
+            ExpandableDescriptionText(
+                text = module.description,
+                expanded = expanded,
+                maxLinesLimit = maxLinesLimit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                fontSize = 14.sp,
+                color = colorScheme.onSurfaceVariantSummary,
+                textDecoration = textDecoration,
+            )
+        }
+
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 8.dp),
             thickness = 0.5.dp,
             color = colorScheme.outline.copy(alpha = 0.5f),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = if (module.enabled) "已启用" else "已禁用",
-                fontSize = 12.sp,
-                color = if (module.enabled) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
-            )
+
+        Row {
             if (module.installStatus.isNotBlank()) {
-                Spacer(Modifier.size(8.dp))
                 Text(
                     text = module.installStatus,
                     fontSize = 12.sp,
                     color = colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                 )
             }
             Spacer(Modifier.weight(1f))
-            TextButton(
-                text = "详情",
-                onClick = onOpenDetail,
-                enabled = enabled,
-            )
-            TextButton(
-                text = "卸载",
+            IconButton(
+                minHeight = 35.dp,
+                minWidth = 35.dp,
                 onClick = onUninstall,
+                backgroundColor = secondaryContainer,
                 enabled = enabled,
-            )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        modifier = Modifier.size(20.dp),
+                        imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
+                        tint = actionIconTint,
+                        contentDescription = null,
+                    )
+                    Text(
+                        modifier = Modifier.padding(start = 4.dp, end = 3.dp),
+                        text = "卸载",
+                        color = actionIconTint,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                    )
+                }
+            }
         }
     }
 }
 
-/** 模块图标：KSU 用模块自带图标；我们后端暂无图标字段，用统一的 Layers 图标占位。 */
+/** 名称行：`SubcomposeLayout` 让徽章贴文字末尾（KSU 原实现同名逻辑）。 */
 @Composable
-private fun ModuleIcon() {
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .background(colorScheme.secondaryContainer.copy(alpha = 0.8f), RoundedCornerShape(12.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = MiuixIcons.Layers,
-            contentDescription = null,
-            tint = colorScheme.onSecondaryContainer,
-            modifier = Modifier.size(24.dp),
+private fun ModuleTitleRow(
+    module: ModuleInfo,
+    textDecoration: TextDecoration?,
+    updateBg: Color,
+    updateTint: Color,
+) {
+    var nameTextLayout: androidx.compose.ui.text.TextLayoutResult? = null
+    SubcomposeLayout { constraints ->
+        val spacingPx = 6.dp.roundToPx()
+        val metaPlaceable = if (module.updatePending) {
+            subcompose("meta") {
+                Text(
+                    text = "待重启",
+                    fontSize = 12.sp,
+                    color = updateTint,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(updateBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    fontWeight = FontWeight(750),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }.first().measure(LayoutConstraints(0, constraints.maxWidth, 0, constraints.maxHeight))
+        } else {
+            null
+        }
+
+        val reserved = (metaPlaceable?.width ?: 0) + if (metaPlaceable != null) spacingPx else 0
+        val nameMax = (constraints.maxWidth - reserved).coerceAtLeast(0)
+        val namePlaceable = subcompose("name") {
+            Text(
+                text = module.name,
+                fontSize = 17.sp,
+                fontWeight = FontWeight(550),
+                color = colorScheme.onSurface,
+                textDecoration = textDecoration,
+                onTextLayout = { nameTextLayout = it },
+            )
+        }.first().measure(
+            LayoutConstraints(constraints.minWidth, nameMax, constraints.minHeight, constraints.maxHeight),
         )
+
+        val width = (namePlaceable.width + reserved).coerceIn(constraints.minWidth, constraints.maxWidth)
+        val height = maxOf(namePlaceable.height, metaPlaceable?.height ?: 0)
+        layout(width, height) {
+            namePlaceable.placeRelative(0, 0)
+            val endX = nameTextLayout?.let { layoutRes ->
+                val last = (layoutRes.lineCount - 1).coerceAtLeast(0)
+                layoutRes.getLineRight(last).toInt()
+            } ?: namePlaceable.width
+            metaPlaceable?.placeRelative(endX + spacingPx, (height - metaPlaceable.height) / 2)
+        }
+    }
+}
+
+/** 描述文本：折叠 N 行 / 展开全文，高度用 Animatable 平滑过渡（KSU `ExpandableDescriptionText`）。 */
+@Composable
+private fun ExpandableDescriptionText(
+    text: String,
+    expanded: Boolean,
+    maxLinesLimit: Int,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    textDecoration: TextDecoration? = null,
+) {
+    val progress = remember(text) { Animatable(if (expanded) 1f else 0f) }
+    var canExpand by remember { mutableStateOf(true) }
+
+    LaunchedEffect(expanded) {
+        val target = if (expanded) 1f else 0f
+        if (progress.targetValue != target) {
+            val spec = if (expanded) {
+                tween<Float>(durationMillis = 280, easing = FastOutSlowInEasing)
+            } else {
+                tween<Float>(durationMillis = 320, easing = FastOutSlowInEasing)
+            }
+            progress.animateTo(target, animationSpec = spec)
+        }
+    }
+
+    SubcomposeLayout(modifier = modifier.clipToBounds()) { constraints ->
+        val collapsedPlaceable = subcompose("collapsed") {
+            Text(
+                text = text,
+                color = color,
+                fontSize = fontSize,
+                textDecoration = textDecoration,
+                maxLines = maxLinesLimit,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }.first().measure(constraints)
+
+        val expandedPlaceable = subcompose("expanded") {
+            Text(
+                text = text,
+                color = color,
+                fontSize = fontSize,
+                textDecoration = textDecoration,
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Clip,
+            )
+        }.first().measure(constraints)
+
+        val collapsedHeight = collapsedPlaceable.height
+        val expandedHeight = expandedPlaceable.height
+        val canExpandNow = expandedHeight > collapsedHeight
+        if (canExpand != canExpandNow) canExpand = canExpandNow
+
+        if (!canExpandNow) {
+            val width = collapsedPlaceable.width.coerceIn(constraints.minWidth, constraints.maxWidth)
+            val height = collapsedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+            layout(width, height) { collapsedPlaceable.place(0, 0) }
+        } else {
+            val currentProgress = progress.value
+            val currentHeight = (collapsedHeight + (expandedHeight - collapsedHeight) * currentProgress)
+                .roundToInt()
+                .coerceIn(constraints.minHeight, constraints.maxHeight)
+            val placeableToUse = if (currentProgress == 0f) collapsedPlaceable else expandedPlaceable
+            val width = placeableToUse.width.coerceIn(constraints.minWidth, constraints.maxWidth)
+            layout(width, currentHeight) { placeableToUse.place(0, 0) }
+        }
     }
 }
 
 // ---------------------------------------------------------------- 详情页
 
 /**
- * 模块详情（KSU `ModuleMiuix` 的详情/`ExecuteModuleActionMiuix` 操作页的简化版）：
- * 头部信息卡 + 操作卡（启用/禁用、卸载）+ 原始字段卡。
+ * 模块详情（KSU `ModuleMiuix` 详情页的等价物）：
+ * 头部信息卡 + 操作卡（启用/禁用、卸载）+ 契约字段卡。
  */
 @Composable
 private fun ModuleDetailPager(
@@ -735,106 +867,120 @@ private fun ModuleDetailPager(
 ) {
     val context = LocalContext.current
     val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    val listState = rememberLazyListState()
+    val enableBlur = LocalEnableBlur.current
+    val backdrop = rememberBlurBackdrop(enableBlur)
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    color = barColor,
-                    title = module.name,
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = MiuixIcons.Back,
-                                contentDescription = "返回模块列表",
-                                tint = colorScheme.onSurface,
-                            )
-                        }
-                    },
-                    scrollBehavior = scrollBehavior,
-                )
-            }
+            val overlap = rememberTopBarOverlap(listState, scrollBehavior)
+            GlassTopAppBar(
+                contentModifier = Modifier.miuixPageTopBarInsets(),
+                defaultWindowInsetsPadding = false,
+                expandable = !shouldShowSplitPane(),
+                titleAlpha = LocalRailTitleAlpha.current,
+                centerObstructionStart = LocalRailCenterObstructionStart.current(),
+                backdrop = backdrop,
+                progressiveBlur = true,
+                title = module.name,
+                navigationIcon = {
+                    GlassIconButton(onClick = onBack) {
+                        Icon(
+                            modifier = Modifier.size(28.dp),
+                            imageVector = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                            tint = colorScheme.onSurface,
+                            contentDescription = "返回模块列表",
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+                isContentScrolled = overlap.value,
+                backgroundAlpha = { if (overlap.value) 1f else 0f },
+            )
         },
-        popupHost = { },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Horizontal),
+        popupHost = {},
+        contentWindowInsets = miuixPageHorizontalInsets(),
     ) { innerPadding ->
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                    .padding(horizontal = 12.dp),
-                contentPadding = PaddingValues(
-                    top = innerPadding.calculateTopPadding() + 12.dp,
-                    bottom = 24.dp,
-                ),
+                    .overScrollTopAppBar(scrollBehavior)
+                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                contentPadding = innerPadding.verticalOnly().withContentPadding(extraTop = 6.dp, bottom = 24.dp),
                 overscrollEffect = null,
             ) {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ModuleIcon()
-                                Column(modifier = Modifier.padding(start = 12.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = module.name,
-                                            fontSize = 20.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colorScheme.onSurface,
-                                        )
-                                        if (module.updatePending) {
-                                            Spacer(Modifier.size(6.dp))
-                                            StatusTag(
-                                                label = "有更新",
-                                                backgroundColor = colorScheme.tertiaryContainer,
-                                                contentColor = colorScheme.onTertiaryContainer,
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "版本 ${module.version}（code ${module.versionCode}）· ${module.author}",
-                                        fontSize = 13.sp,
-                                        color = colorScheme.onSurfaceVariantSummary,
-                                    )
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ModuleIcon(size = 48.dp)
+                            Column(modifier = Modifier.padding(start = 12.dp)) {
+                                Text(
+                                    text = module.name,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "版本 ${module.version}（code ${module.versionCode}）· ${module.author}",
+                                    fontSize = 13.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = if (module.enabled) "已启用" else "已禁用",
                                         fontSize = 13.sp,
                                         color = if (module.enabled) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
                                     )
+                                    if (module.updatePending) {
+                                        Spacer(Modifier.size(6.dp))
+                                        StatusTag(
+                                            label = "待重启",
+                                            backgroundColor = colorScheme.tertiaryContainer,
+                                            contentColor = colorScheme.onTertiaryContainer,
+                                        )
+                                    }
                                 }
                             }
-                            if (module.description.isNotBlank()) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = module.description,
-                                    fontSize = 14.sp,
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                )
-                            }
+                        }
+                        if (module.description.isNotBlank()) {
+                            Text(
+                                text = module.description,
+                                fontSize = 14.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                            )
                         }
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
                         SwitchPreference(
                             title = "启用模块",
                             summary = "启用/禁用由 AP 用户态处理，通常在下次重启后生效",
                             checked = module.enabled,
                             onCheckedChange = onToggle,
+                            enabled = enabled,
                         )
                         ArrowPreference(
                             title = "卸载模块",
                             summary = "移除模块目录并标记 remove_pending，重启后生效",
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Delete,
+                                    imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
                                     contentDescription = null,
                                     tint = colorScheme.error,
                                     modifier = Modifier
@@ -843,12 +989,16 @@ private fun ModuleDetailPager(
                                 )
                             },
                             onClick = { if (enabled) onUninstall() },
+                            enabled = enabled,
                         )
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
                                 text = "模块信息",
@@ -877,6 +1027,26 @@ private fun ModuleDetailPager(
     }
 }
 
+// ---------------------------------------------------------------- 小组件
+
+/** 模块图标：后端暂无图标字段，用统一 Symbol 图标占位。 */
+@Composable
+private fun ModuleIcon(size: Dp = 44.dp) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .background(colorScheme.secondaryContainer.copy(alpha = 0.8f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = MiuixIcons.Symbol.OuterScreenApps.toImageVector(),
+            contentDescription = null,
+            tint = colorScheme.onSecondaryContainer,
+            modifier = Modifier.size(size * 0.55f),
+        )
+    }
+}
+
 @Composable
 private fun InfoLine(label: String, value: String, monospace: Boolean = false) {
     Column(modifier = Modifier.padding(vertical = 3.dp)) {
@@ -894,8 +1064,6 @@ private fun InfoLine(label: String, value: String, monospace: Boolean = false) {
     }
 }
 
-// ---------------------------------------------------------------- 安装/结果/空态
-
 @Composable
 private fun InstallResultCard(
     installing: Boolean,
@@ -903,11 +1071,10 @@ private fun InstallResultCard(
     error: String?,
     raw: String?,
     onCopyRaw: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 12.dp),
+        modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.defaultColors(
             color = colorScheme.surfaceContainer,
             contentColor = colorScheme.onSurface,
@@ -916,7 +1083,7 @@ private fun InstallResultCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = MiuixIcons.UploadCloud,
+                    imageVector = MiuixIcons.Symbol.SystemUpdate.toImageVector(),
                     contentDescription = null,
                     tint = colorScheme.onSurface,
                     modifier = Modifier
@@ -941,7 +1108,7 @@ private fun InstallResultCard(
                     color = colorScheme.onSurfaceVariantSummary,
                 )
             }
-            installing.takeIf { it }?.let {
+            if (installing) {
                 Text(
                     text = "请保持 App 在前台；失败会保留原始输出。",
                     fontSize = 12.sp,
@@ -972,23 +1139,7 @@ private fun InstallResultCard(
     }
 }
 
-@Composable
-private fun LoadingRow() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "正在加载模块列表…",
-            fontSize = 14.sp,
-            color = colorScheme.onSurfaceVariantSummary,
-        )
-    }
-}
-
-/** 空态：大图标 + 文案（搜索无结果与"没有安装模块"用不同文案）。 */
+/** 空态：大图标 + 文案（搜索无结果与「没有安装模块」用不同文案）。 */
 @Composable
 private fun EmptyState(searchEmpty: Boolean) {
     Column(
@@ -1005,7 +1156,7 @@ private fun EmptyState(searchEmpty: Boolean) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = MiuixIcons.Layers,
+                imageVector = MiuixIcons.Symbol.OuterScreenApps.toImageVector(),
                 contentDescription = null,
                 tint = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.size(40.dp),
@@ -1031,7 +1182,7 @@ private fun EmptyState(searchEmpty: Boolean) {
 
 // ---------------------------------------------------------------- 工具
 
-/** 搜索过滤 + 排序（对应 KSU 的搜索/排序菜单能力，纯客户端计算）。 */
+/** 搜索过滤 + 排序（纯客户端计算）。 */
 private fun filterAndSort(
     modules: List<ModuleInfo>,
     query: String,
@@ -1049,12 +1200,12 @@ private fun filterAndSort(
         }
     }
     return when (sort) {
-        ModuleSort.GROUPED -> filtered.sortedWith(
+        ModuleSort.ENABLED_FIRST -> filtered.sortedWith(
             compareByDescending<ModuleInfo> { it.enabled }.thenBy { it.name.lowercase() },
         )
 
         ModuleSort.NAME -> filtered.sortedBy { it.name.lowercase() }
-        ModuleSort.UPDATE -> filtered.sortedWith(
+        ModuleSort.UPDATE_FIRST -> filtered.sortedWith(
             compareByDescending<ModuleInfo> { it.updatePending }.thenBy { it.name.lowercase() },
         )
     }
@@ -1065,6 +1216,8 @@ private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching 
         if (cursor.moveToFirst()) {
             val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (index >= 0) cursor.getString(index) else null
-        } else null
+        } else {
+            null
+        }
     }
 }.getOrNull()

@@ -2,123 +2,140 @@ package com.sproot.manager.ui.pages
 
 import android.graphics.drawable.Drawable
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.add
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sproot.manager.core.ApdClient
-import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.AuthApp
 import com.sproot.manager.core.AuthLogEntry
 import com.sproot.manager.core.AuthRepository
 import com.sproot.manager.core.AuthState
+import com.sproot.manager.core.ApdClient
+import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.SecretStore
-import com.sproot.manager.ui.components.BlurredBar
+import com.sproot.manager.ui.component.ScrollToTopOnChange
+import com.sproot.manager.ui.component.SearchStatus
+import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
+import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
+import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
+import com.sproot.manager.ui.component.bottombar.miuixPageTopBarInsets
+import com.sproot.manager.ui.component.miuix.GlassMenuButton
+import com.sproot.manager.ui.component.miuix.GlassSearchButton
+import com.sproot.manager.ui.component.miuix.SearchPager
+import com.sproot.manager.ui.component.miuix.searchPageModifier
 import com.sproot.manager.ui.components.ConfirmDialog
 import com.sproot.manager.ui.components.StatusTag
 import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
-import com.sproot.manager.ui.components.rememberBlurBackdrop
 import com.sproot.manager.ui.theme.LocalEnableBlur
+import com.sproot.manager.ui.theme.isInDarkTheme
+import com.sproot.manager.ui.util.horizontalOnly
+import com.sproot.manager.ui.util.overScrollTopAppBar
+import com.sproot.manager.ui.util.rememberBlurBackdrop
+import com.sproot.manager.ui.util.rememberTopBarOverlap
+import com.sproot.manager.ui.util.shouldShowSplitPane
+import com.sproot.manager.ui.util.verticalOnly
+import com.sproot.manager.ui.util.withContentPadding
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.DropdownImpl
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
+import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.glassSearchBarTransition
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Search
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Filter
-import top.yukonga.miuix.kmp.icon.extended.Lock
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.overlay.OverlayListPopup
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Error1
+import top.yukonga.miuix.kmp.icon.symbol.Lock
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Notes
+import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-/** 筛选：全部应用 / 已授权 / 未授权（未授权含 deny/ask/none）。 */
-private enum class AuthFilter(val label: String) {
-    ALL("全部应用"),
-    ALLOWED("已授权"),
-    UNAUTHORIZED("未授权"),
-}
-
 /**
- * 授权管理页（D，人类 2026-11-10 重做要求）—— 照 KernelSU `SuperUserMiuix.kt` 版式：
+ * 授权管理页 —— 版式逐层照抄 KernelSU `ui/screen/superuser/SuperUserMiuix.kt`：
  *
  * ```
- * Scaffold(BlurredBar(TopAppBar("授权" + 审计日志 + 筛选 + 刷新)))
- *  └─ LazyColumn(12dp 横距)
- *      ├─ Notice：默认所有应用未授权；已授权/未授权含义
- *      ├─ 搜索栏（应用名 / 包名 / uid）
- *      ├─ 应用行（图标 + 名称 + 包名 + 右侧 root 授权开关；点行进详情）
- *      ├─ 空态
- *      └─ 详情页（二级页）：应用信息 + 三态单选（允许/拒绝/待询问·Phase1 不可交互）+ 撤销 + 权限详情
+ * Box
+ *  ├─ Scaffold(GlassTopAppBar ← 左：审计日志；右：搜索 / 排序 / 更多)
+ *  │   └─ PullToRefresh
+ *  │       └─ LazyColumn
+ *  │           ├─ GroupItem 卡             ← 图标 48dp + 分组名 + 标识 + 右侧标签 + Chevron
+ *  │           └─ AnimatedVisibility       ← 同 uid 多包展开后的 SimpleAppItem 列表
+ *  └─ searchStatus.SearchPager             ← GlassScreenSearch 搜索层（下拉刷新之上）
  * ```
  *
- * ## 主数据源（人类指令 D）
- * **PackageManager 枚举手机上所有已安装用户应用**（默认未授权）；授权状态来自
- * `apd auth list --json`，按 uid/package 合并。apd 里有但 PM 枚举不到的行会追加展示（避免不可见）。
- * `ask` Phase 1 不可交互（当前等同拒绝），详情页显示但禁用并标注，不做假弹窗。
- *
- * ## 不做的事
- * 「卸载模块 / umount modules」（KSU 的 UMOUNT 能力）是**内核能力**，我们引擎尚未实现，
- * 按 lead 裁决**不画开关、不做灰态占位**，等 engine-dev 评估结论。
+ * 相对 KernelSU 的映射：
+ *  - KSU `SuperUserViewModel` + `uiState.groupedApps` → SPRoot 用 [AuthRepository.unifiedList]
+ *    一次性拉全量（PM 枚举 + apd 授权态合并），页面内按 uid 分组、按 [AuthSortType] 排序；
+ *  - KSU 的 `AppSortType.{NAME, PACKAGE_NAME, INSTALL_TIME, UPDATE_TIME}` → SPRoot 没有安装时间
+ *    字段，改为 `NAME / STATE / UID` 三种（行为等价，只是维度换成实际有的数据）；
+ *  - KSU 的 `showSystemApps` / `showOnlyPrimaryUserApps` 两个菜单项 → SPRoot 的
+ *    `unifiedList` 只枚举用户应用（系统应用本来就不在列表里），改成「授权态筛选」菜单；
+ *  - KSU 的 `actions.onOpenSulog`（独立 SU 日志页）→ SPRoot 用同文件内的 [AuthLogPager]
+ *    二级页承接（`apd auth log --json`），不额外造路由。
  */
 @Composable
 fun AuthPager(
@@ -126,15 +143,14 @@ fun AuthPager(
     isCurrentPage: Boolean = true,
 ) {
     val context = LocalContext.current
+
     // 分层铁律（NEW-DOC-01 §3.1）：组合期不碰 Keystore、不起进程。
     // getOrCreateRootKey() 会进 Keystore（首次可能生成/迁移密钥），ApdClient.status() 会做 ELF 探测，
-    // 两者都不能在组合期同步执行（与 SettingsPage 的「密钥读取…绝不在主线程做」一致）。
-    // probed 标记「两者都已就绪」：驱动首次 load()，同时抑制加载/告警卡的一帧闪烁。
+    // 两者都不能在组合期同步执行。
     var key by remember { mutableStateOf<String?>(null) }
     var apdReady by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        // 与本文件其它加载逻辑一致：后台线程取 key / 做 ELF 探测，主线程零阻塞。
         Thread {
             val loadedKey = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
             val ready = runCatching { ApdClient.status(context).ok }.getOrDefault(false)
@@ -146,17 +162,20 @@ fun AuthPager(
 
     var snapshot by remember { mutableStateOf<AuthRepository.UnifiedResult?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var searchStatus by remember { mutableStateOf(SearchStatus(label = "搜索应用")) }
+    var sortType by remember { mutableStateOf(AuthSortType.NAME) }
+    var sortReversed by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(AuthFilter.ALL) }
-    var showFilterPopup by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<AuthApp?>(null) }
     var showLog by remember { mutableStateOf(false) }
     var actionMsg by remember { mutableStateOf<String?>(null) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
 
     val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    val lazyListState = rememberLazyListState()
+    val enableBlur = LocalEnableBlur.current
+    val backdrop = rememberBlurBackdrop(enableBlur)
 
     fun load() {
         if (loading) return
@@ -176,9 +195,9 @@ fun AuthPager(
         }.start()
     }
 
-    // key 仍在 IO 线程解析时不拉列表：否则会带着 null key 白跑一次 apd（与改动前行为不一致）。
-    LaunchedEffect(isCurrentPage, probed) {
-        if (isCurrentPage && probed && snapshot == null) load()
+    // key 仍在 IO 线程解析时不拉列表：否则会带着 null key 白跑一次 apd。
+    LaunchedEffect(isCurrentPage, probed, refreshTick.intValue) {
+        if (isCurrentPage && probed && (snapshot == null || refreshTick.intValue > 0)) load()
     }
 
     /** 本地更新某 uid 的状态（乐观更新，失败时 load() 回滚）。 */
@@ -191,17 +210,23 @@ fun AuthPager(
 
     fun toggle(app: AuthApp, allow: Boolean) {
         val target = if (allow) AuthState.ALLOW else AuthState.DENY
-        applyState(app.uid, target)
+        // 同一 uid 下的所有包一起改：apd 是按 uid 授权的，只改一个会立刻被下一轮 load 纠正。
+        val uid = app.uid
+        snapshot = snapshot?.let { current ->
+            current.copy(
+                apps = current.apps.map {
+                    if (it.uid == uid) it.copy(state = target) else it
+                },
+            )
+        }
         Thread {
             val r = if (allow) {
-                AuthRepository.setState(context, key, app.uid, AuthState.ALLOW)
+                AuthRepository.setState(context, key, uid, AuthState.ALLOW)
             } else {
-                AuthRepository.revoke(context, key, app.uid)
+                AuthRepository.revoke(context, key, uid)
             }
             actionMsg = r.message
-            if (!r.ok) {
-                load()
-            }
+            if (!r.ok) load()
         }.start()
     }
 
@@ -227,7 +252,6 @@ fun AuthPager(
                     if (!r.ok) load()
                 }.start()
             },
-            onRevoke = { showRevokeConfirm = true },
             onOpenLog = { showLog = true },
         )
         ConfirmDialog(
@@ -250,263 +274,581 @@ fun AuthPager(
     }
 
     val apps = snapshot?.apps.orEmpty()
-    val filtered = remember(apps, query, filter) {
+    val query = searchStatus.searchText
+
+    // 筛选 + 搜索 → 按 uid 分组 → 排序。全部走 remember，避免每帧重算。
+    val visibleGroups = remember(apps, query, filter, sortType, sortReversed) {
         val q = query.trim().lowercase()
-        apps.asSequence()
-            .filter { app ->
-                when (filter) {
-                    AuthFilter.ALL -> true
-                    AuthFilter.ALLOWED -> app.state == AuthState.ALLOW
-                    AuthFilter.UNAUTHORIZED -> app.state != AuthState.ALLOW
-                }
-            }
-            .filter { app ->
-                q.isEmpty() ||
-                    app.label.lowercase().contains(q) ||
-                    app.packageName.lowercase().contains(q) ||
-                    app.uid.toString() == q
-            }
-            .toList()
+        sortGroups(
+            groups = groupApps(
+                apps.asSequence()
+                    .filter { app ->
+                        when (filter) {
+                            AuthFilter.ALL -> true
+                            AuthFilter.ALLOWED -> app.state == AuthState.ALLOW
+                            AuthFilter.UNAUTHORIZED -> app.state != AuthState.ALLOW
+                        }
+                    }
+                    .filter { app ->
+                        q.isEmpty() ||
+                            app.label.lowercase().contains(q) ||
+                            app.packageName.lowercase().contains(q) ||
+                            app.uid.toString() == q
+                    }
+                    .toList(),
+            ),
+            type = sortType,
+            reversed = sortReversed,
+        )
     }
 
-    Scaffold(
-        topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    color = barColor,
+    // 搜索层用的结果：同样的分组，但不套 filter（搜索时按全量找）。
+    val searchGroups = remember(apps, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            sortGroups(
+                groups = groupApps(
+                    apps.filter { app ->
+                        app.label.lowercase().contains(q) ||
+                            app.packageName.lowercase().contains(q) ||
+                            app.uid.toString() == q
+                    },
+                ),
+                type = sortType,
+                reversed = sortReversed,
+            )
+        }
+    }
+
+    val expandedUids = remember { mutableStateOf(setOf<Int>()) }
+    val searchExpandedUids = remember { mutableStateOf(setOf<Int>()) }
+    LaunchedEffect(searchGroups) {
+        searchExpandedUids.value = searchGroups.filter { it.apps.size > 1 }.map { it.uid }.toSet()
+    }
+
+    val latestGroups = rememberUpdatedState(visibleGroups)
+    val latestRefreshing = rememberUpdatedState(loading)
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = searchStatus.searchPageModifier(),
+            topBar = {
+                val overlap = rememberTopBarOverlap(lazyListState, scrollBehavior)
+                GlassTopAppBar(
+                    contentModifier = Modifier
+                        .glassSearchBarTransition(searchStatus.shouldExpand(), enableBlur) { 1f }
+                        .miuixPageTopBarInsets(),
+                    defaultWindowInsetsPadding = false,
+                    expandable = !shouldShowSplitPane(),
+                    titleAlpha = LocalRailTitleAlpha.current,
+                    centerObstructionStart = LocalRailCenterObstructionStart.current(),
+                    backdrop = backdrop,
+                    progressiveBlur = true,
                     title = "授权",
-                    actions = {
-                        IconButton(onClick = { showLog = true }) {
+                    navigationIcon = {
+                        GlassIconButton(onClick = { showLog = true }) {
                             Icon(
-                                imageVector = MiuixIcons.Notes,
+                                modifier = Modifier.size(28.dp),
+                                imageVector = MiuixIcons.Symbol.Notes.toImageVector(),
+                                tint = colorScheme.onSurface,
                                 contentDescription = "审计日志",
-                                tint = colorScheme.onSurface,
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showFilterPopup = true }) {
-                                Icon(
-                                    imageVector = MiuixIcons.Filter,
-                                    contentDescription = "筛选",
-                                    tint = colorScheme.onSurface,
-                                )
-                            }
-                            OverlayListPopup(
-                                show = showFilterPopup,
-                                popupPositionProvider = top.yukonga.miuix.kmp.basic.ListPopupDefaults.ContextMenuPositionProvider,
-                                alignment = PopupPositionProvider.Align.TopEnd,
-                                onDismissRequest = { showFilterPopup = false },
-                                content = {
-                                    ListPopupColumn {
-                                        AuthFilter.entries.forEachIndexed { index, option ->
-                                            DropdownImpl(
-                                                text = option.label,
-                                                optionSize = AuthFilter.entries.size,
-                                                isSelected = filter == option,
-                                                onSelectedIndexChange = {
-                                                    filter = option
-                                                    showFilterPopup = false
-                                                },
-                                                index = index,
-                                            )
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        IconButton(onClick = { load() }) {
-                            Icon(
-                                imageVector = MiuixIcons.Refresh,
-                                contentDescription = "刷新",
-                                tint = colorScheme.onSurface,
                             )
                         }
                     },
+                    actions = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlassSearchButton(searchStatus.label) {
+                                searchStatus = searchStatus.copy(current = SearchStatus.Status.EXPANDED)
+                            }
+                            GlassMenuButton(
+                                icon = MiuixIcons.Symbol.Sort1.toImageVector(),
+                                contentDescription = "排序",
+                            ) { dismiss ->
+                                AuthSortType.entries.forEach { type ->
+                                    GlassPopupItem(
+                                        text = type.label,
+                                        selected = sortType == type,
+                                        onClick = {
+                                            sortType = type
+                                            dismiss()
+                                        },
+                                    )
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                                    thickness = 1.5.dp,
+                                )
+                                GlassPopupItem(
+                                    text = "反向排序",
+                                    selected = sortReversed,
+                                    onClick = {
+                                        sortReversed = !sortReversed
+                                        dismiss()
+                                    },
+                                )
+                            }
+                            GlassMenuButton(
+                                icon = MiuixIcons.Symbol.MoreCircle.toImageVector(),
+                                contentDescription = "更多",
+                            ) { dismiss ->
+                                AuthFilter.entries.forEach { option ->
+                                    GlassPopupItem(
+                                        text = option.label,
+                                        selected = filter == option,
+                                        onClick = {
+                                            filter = option
+                                            dismiss()
+                                        },
+                                    )
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                                    thickness = 1.5.dp,
+                                )
+                                GlassPopupItem(
+                                    text = "重新读取",
+                                    onClick = {
+                                        refreshTick.intValue++
+                                        dismiss()
+                                    },
+                                )
+                            }
+                        }
+                    },
                     scrollBehavior = scrollBehavior,
+                    isContentScrolled = overlap.value,
+                    backgroundAlpha = { if (overlap.value) 1f else 0f },
                 )
-            }
-        },
-        popupHost = { },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Horizontal),
-    ) { innerPadding ->
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .scrollEndHaptic()
-                    .overScrollVertical()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                    .padding(horizontal = 12.dp),
-                contentPadding = PaddingValues(
-                    top = innerPadding.calculateTopPadding() + 8.dp,
-                    bottom = bottomInnerPadding + 16.dp,
-                ),
-                overscrollEffect = null,
+            },
+            popupHost = {},
+            contentWindowInsets = miuixPageHorizontalInsets(),
+        ) { innerPadding ->
+            val contentPadding = innerPadding.verticalOnly().withContentPadding(extraTop = 6.dp)
+            ScrollToTopOnChange(
+                lazyListState,
+                sortType,
+                sortReversed,
+                filter,
+                query,
+                refreshTick.intValue,
+                isBusy = { latestRefreshing.value },
+            ) { latestGroups.value }
+
+            val pullToRefreshState = rememberPullToRefreshState()
+            val refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
+
+            PullToRefresh(
+                modifier = (if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+                    .padding(innerPadding.horizontalOnly()),
+                isRefreshing = loading,
+                pullToRefreshState = pullToRefreshState,
+                onRefresh = {
+                    refreshTick.intValue++
+                    load()
+                },
+                refreshTexts = refreshTexts,
+                contentPadding = contentPadding,
             ) {
-                item {
-                    WarningCard(
-                        message = "默认不授予任何应用 root；打开右侧开关即授予，关闭即撤销",
-                        level = WarningLevel.Notice,
-                    )
-                }
-                item {
-                    // probed 前不画这张卡：apd 探测在 IO 线程、组合期结果尚未就绪，
-                    // 否则会先闪一下「尚未部署」再消失（伪装成状态变化）。
-                    if (probed && !apdReady) {
-                        WarningCard(
-                            message = "尚未部署 AP 守护（需先刷入修补后的镜像）：授权命令走 apd root-exec，" +
-                                "部署完成前开关只更新界面、不会真正生效",
-                            level = WarningLevel.Notice,
-                        )
+                LazyColumn(
+                    state = lazyListState,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .scrollEndHaptic()
+                        .overScrollTopAppBar(scrollBehavior)
+                        .nestedScroll(scrollBehavior.nestedScrollConnection),
+                    contentPadding = contentPadding,
+                    overscrollEffect = null,
+                ) {
+                    // 顶部提示（KSU 无对应卡片，SPRoot 必须告知默认授权语义）
+                    if (snapshot == null || !probed) {
+                        item { TopNotice("正在读取已安装应用…") }
+                    } else {
+                        snapshot?.takeIf { !it.authOk }?.let { failed ->
+                            item {
+                                TopNotice("授权状态读取失败（列表按全部未授权展示）：${failed.message}", error = true)
+                            }
+                        }
+                        if (!apdReady) {
+                            item {
+                                TopNotice(
+                                    "尚未部署 AP 守护（需先刷入修补后的镜像）：授权命令走 apd root-exec，" +
+                                        "部署完成前开关只更新界面、不会真正生效",
+                                )
+                            }
+                        }
+                        item { TopNotice(AuthRepository.DEFAULT_STATE_NOTICE) }
                     }
-                }
-                snapshot?.takeIf { !it.authOk }?.let { failed ->
-                    item {
-                        WarningCard(
-                            message = "授权状态读取失败（列表按全部未授权展示）：${failed.message}",
-                            level = WarningLevel.Error,
-                        )
-                    }
-                }
-                item {
-                    Spacer(Modifier.height(12.dp))
-                    SearchCard(query = query, onQueryChange = { query = it })
-                }
-                actionMsg?.let { message ->
-                    item {
-                        Text(
-                            text = message,
-                            fontSize = 12.sp,
-                            color = colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                when {
-                    // probed 前也按「加载中」展示：否则会先闪一帧
-                    // 「没有已安装的用户应用」再变成加载态（改动前是组合期同步取 key，没有这一帧）。
-                    (!probed || loading) && apps.isEmpty() -> {
-                        item { LoadingText("正在读取已安装应用…") }
+                    actionMsg?.let { message ->
+                        item {
+                            Text(
+                                text = message,
+                                fontSize = 12.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                            )
+                        }
                     }
 
-                    filtered.isEmpty() -> {
+                    if (!probed || (loading && apps.isEmpty())) {
+                        item { CenterText("正在读取已安装应用…") }
+                    } else if (visibleGroups.isEmpty()) {
                         item {
                             EmptyAuthState(
                                 searchEmpty = query.isNotBlank() || filter != AuthFilter.ALL,
                             )
                         }
+                    } else {
+                        items(visibleGroups, key = { it.uid }, contentType = { "group" }) { group ->
+                            val expanded = expandedUids.value.contains(group.uid)
+                            Column {
+                                GroupItem(
+                                    group = group,
+                                    onToggleExpand = {
+                                        if (group.apps.size > 1) {
+                                            expandedUids.value = if (expanded) {
+                                                expandedUids.value - group.uid
+                                            } else {
+                                                expandedUids.value + group.uid
+                                            }
+                                        }
+                                    },
+                                    onToggleAllow = { allow -> toggle(group.primary, allow) },
+                                    onOpenDetail = { detail = group.primary },
+                                )
+                                AnimatedVisibility(
+                                    visible = expanded && group.apps.size > 1,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut(),
+                                ) {
+                                    Column {
+                                        group.apps.forEach { app ->
+                                            SimpleAppItem(app = app)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
+                    item { Spacer(Modifier.height(bottomInnerPadding)) }
+                }
+            }
+        }
 
-                    else -> {
-                        items(filtered, key = { it.uid }) { app ->
-                            AuthAppRow(
-                                app = app,
-                                onOpenDetail = { detail = app },
-                                onToggle = { allow -> toggle(app, allow) },
+        // ---------------- 搜索层 ----------------
+        searchStatus.SearchPager(
+            onSearchStatusChange = { searchStatus = it },
+            defaultResult = { searchListState, searchPadding ->
+                if (searchGroups.isEmpty() && query.isBlank()) {
+                    LazyColumn(
+                        state = searchListState,
+                        contentPadding = searchPadding,
+                        overscrollEffect = null,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        item {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "已授权应用",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                             )
+                        }
+                        items(
+                            visibleGroups.filter { it.anyAllow },
+                            key = { "recent-${it.uid}" },
+                            contentType = { "recent-group" },
+                        ) { group ->
+                            Column {
+                                GroupItem(
+                                    group = group,
+                                    onToggleExpand = {},
+                                    onToggleAllow = { allow -> toggle(group.primary, allow) },
+                                    onOpenDetail = { detail = group.primary },
+                                )
+                                AnimatedVisibility(
+                                    visible = group.apps.size > 1,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut(),
+                                ) {
+                                    Column {
+                                        group.apps.forEach { app ->
+                                            SimpleAppItem(app = app)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                item { Spacer(Modifier.height(8.dp)) }
+            },
+        ) { searchListState, searchPadding ->
+            LazyColumn(
+                state = searchListState,
+                contentPadding = searchPadding,
+                overscrollEffect = null,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                item { Spacer(Modifier.height(6.dp)) }
+                if (searchGroups.isEmpty() && query.isNotBlank()) {
+                    item { CenterText("没有匹配的应用") }
+                }
+                items(searchGroups, key = { "search-${it.uid}" }, contentType = { "group" }) { group ->
+                    val expanded = searchExpandedUids.value.contains(group.uid)
+                    Column {
+                        GroupItem(
+                            group = group,
+                            onToggleExpand = {
+                                if (group.apps.size > 1) {
+                                    searchExpandedUids.value = if (expanded) {
+                                        searchExpandedUids.value - group.uid
+                                    } else {
+                                        searchExpandedUids.value + group.uid
+                                    }
+                                }
+                            },
+                            onToggleAllow = { allow -> toggle(group.primary, allow) },
+                            onOpenDetail = { detail = group.primary },
+                        )
+                        AnimatedVisibility(
+                            visible = expanded && group.apps.size > 1,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Column {
+                                group.apps.forEach { app ->
+                                    SimpleAppItem(app = app)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- 数据整形
+
+/** 授权态筛选（KSU 用 `showSystemApps` 两个开关，SPRoot 改用三态筛选）。 */
+private enum class AuthFilter(val label: String) {
+    ALL("全部应用"),
+    ALLOWED("已授权"),
+    UNAUTHORIZED("未授权"),
+}
+
+/** 排序维度。KSU 有 `INSTALL_TIME` / `UPDATE_TIME`，SPRoot 的 [AuthApp] 没有这两个字段。 */
+private enum class AuthSortType(val label: String) {
+    NAME("按名称"),
+    STATE("按授权状态"),
+    UID("按 UID"),
+}
+
+/** 同 uid 的多包归一组（apd 按 uid 授权，UI 也必须按 uid 聚合）。 */
+private data class AuthGroup(val uid: Int, val apps: List<AuthApp>) {
+    val primary: AuthApp get() = apps.first()
+    val label: String get() = primary.label
+    val anyAllow: Boolean get() = apps.any { it.state == AuthState.ALLOW }
+    val anyAsk: Boolean get() = apps.any { it.state == AuthState.ASK }
+    val anyCustom: Boolean get() = apps.any { it.state == AuthState.DENY }
+    val userId: Int get() = uid / 100000
+}
+
+private fun groupApps(apps: List<AuthApp>): List<AuthGroup> =
+    apps.groupBy { it.uid }.map { (uid, list) -> AuthGroup(uid, list) }
+
+private fun sortGroups(
+    groups: List<AuthGroup>,
+    type: AuthSortType,
+    reversed: Boolean,
+): List<AuthGroup> {
+    val base = when (type) {
+        AuthSortType.NAME -> groups.sortedBy { it.label.lowercase() }
+        AuthSortType.STATE -> groups.sortedWith(
+            compareByDescending<AuthGroup> { it.anyAllow }.thenBy { it.label.lowercase() },
+        )
+        AuthSortType.UID -> groups.sortedBy { it.uid }
+    }
+    return if (reversed) base.reversed() else base
 }
 
 // ---------------------------------------------------------------- 列表项
 
 /**
- * 应用行（KSU SuperUser 版式）：图标 + 名称 + 包名 + 右侧 **root 授权开关**；
- * 点行进详情。开关 ON = 允许（allow），OFF = 撤销（revoke→deny）。
+ * 应用分组行（KSU `GroupItem` 版式）：图标 48dp + 名称/标识 + 右侧状态标签 + 右侧授权开关 + Chevron。
+ *
+ * KSU 在行尾只放 Chevron（授权开关在 AppProfile 详情里）；SPRoot 的授权粒度更粗（没有 AppProfile
+ * 一层），因此把 root 开关放进行内，避免每次都要跳详情才能授权。
  */
 @Composable
-private fun AuthAppRow(
-    app: AuthApp,
+private fun GroupItem(
+    group: AuthGroup,
+    onToggleExpand: () -> Unit,
+    onToggleAllow: (Boolean) -> Unit,
     onOpenDetail: () -> Unit,
-    onToggle: (Boolean) -> Unit,
 ) {
+    val isInDark = isInDarkTheme()
+    val allowBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
+    val denyBg = colorScheme.secondaryContainer.copy(alpha = 0.8f)
+    val askBg = if (isInDark) Color.White.copy(alpha = 0.4f) else Color.Black.copy(alpha = 0.3f)
+    val allowFg = colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+    val denyFg = colorScheme.onSecondaryContainer
+    val askFg = if (isInDark) Color.Black.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.8f)
+
+    val tags = remember(group.anyAllow, group.anyAsk, group.anyCustom, group.userId) {
+        buildList {
+            if (group.anyAllow) add(StatusMeta("ROOT", allowBg, allowFg))
+            if (group.anyAsk) add(StatusMeta("ASK", askBg, askFg))
+            if (group.userId != 0) add(StatusMeta("USER ${group.userId}", denyBg, denyFg))
+        }
+    }
+
     Card(
         modifier = Modifier
-            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
             .padding(bottom = 12.dp),
-        insideMargin = PaddingValues(16.dp),
         onClick = onOpenDetail,
+        onLongPress = if (group.apps.size > 1) onToggleExpand else null,
+        showIndication = true,
+        insideMargin = PaddingValues(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AppIcon(app = app)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 12.dp, end = 8.dp),
-            ) {
+            AppIconImage(app = group.primary, size = 48.dp, modifier = Modifier.padding(end = 10.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = app.label,
-                    fontSize = 17.sp,
+                    text = if (group.apps.size > 1) "uid ${group.uid}" else group.primary.label,
+                    modifier = Modifier.basicMarquee(),
                     fontWeight = FontWeight(550),
                     color = colorScheme.onSurface,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                 )
                 Text(
-                    text = app.packageName,
+                    text = if (group.apps.size > 1) {
+                        "共 ${group.apps.size} 个包"
+                    } else {
+                        group.primary.packageName
+                    },
+                    modifier = Modifier.basicMarquee(),
                     fontSize = 12.sp,
+                    fontWeight = FontWeight(550),
                     color = colorScheme.onSurfaceVariantSummary,
-                    fontFamily = FontFamily.Monospace,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                 )
             }
-            if (app.state == AuthState.ASK) {
-                StatusTag(
-                    label = "待询问",
-                    backgroundColor = colorScheme.tertiaryContainer,
-                    contentColor = colorScheme.onTertiaryContainer,
-                )
-                Spacer(Modifier.size(8.dp))
+            if (tags.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.padding(start = 10.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    tags.forEach { tag ->
+                        StatusTag(
+                            label = tag.label,
+                            backgroundColor = tag.bg,
+                            contentColor = tag.fg,
+                        )
+                    }
+                }
             }
             Switch(
-                checked = app.state == AuthState.ALLOW,
-                onCheckedChange = onToggle,
+                checked = group.anyAllow,
+                onCheckedChange = onToggleAllow,
+                modifier = Modifier.padding(start = 10.dp),
+            )
+            val layoutDirection = LocalLayoutDirection.current
+            Image(
+                modifier = Modifier
+                    .graphicsLayer {
+                        if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
+                    }
+                    .padding(start = 6.dp)
+                    .size(width = 10.dp, height = 16.dp),
+                imageVector = MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colorScheme.onSurfaceVariantActions),
             )
         }
     }
 }
 
-/** 应用图标：PM 解析结果 → 自绘 Painter；解析不到回退首字母圆底。 */
+private data class StatusMeta(val label: String, val bg: Color, val fg: Color)
+
+/** 同 uid 展开后的单包行（KSU `SimpleAppItem`）：左侧 6dp 色条 + 卡内 BasicComponent。 */
 @Composable
-private fun AppIcon(app: AuthApp, size: Dp = 44.dp) {
-    val icon = app.icon
-    if (icon != null) {
-        val painter = remember(icon) { DrawablePainter(icon) }
-        Image(
-            painter = painter,
-            contentDescription = null,
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape),
-        )
-    } else {
+private fun SimpleAppItem(app: AuthApp) {
+    val matched = app.state == AuthState.ALLOW
+    Row {
         Box(
             modifier = Modifier
-                .size(size)
-                .background(colorScheme.secondaryContainer, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = app.label.take(1).uppercase().ifBlank { "?" },
-                fontSize = 20.sp,
-                fontWeight = FontWeight(600),
-                color = colorScheme.onSecondaryContainer,
+                .padding(start = 12.dp)
+                .width(6.dp)
+                .height(24.dp)
+                .align(Alignment.CenterVertically)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (matched) colorScheme.primary else colorScheme.primaryContainer),
+        )
+        Card(modifier = Modifier.padding(start = 6.dp, end = 12.dp, bottom = 6.dp)) {
+            BasicComponent(
+                title = app.label,
+                summary = app.packageName,
+                startAction = {
+                    AppIconImage(
+                        app = app,
+                        size = 40.dp,
+                        modifier = Modifier.padding(end = 2.dp),
+                    )
+                },
+                insideMargin = PaddingValues(horizontal = 9.dp),
             )
         }
     }
 }
 
-/** android Drawable → Compose Painter（不引 core-ktx/Coil；直接画 native canvas）。 */
+/** 应用图标（KSU `AppIconImage` 版式）：自绘 Drawable → 解析不到回退首字母圆底。 */
+@Composable
+private fun AppIconImage(
+    app: AuthApp,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val icon = app.icon
+    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+        if (icon != null) {
+            Image(
+                painter = remember(icon) { DrawablePainter(icon) },
+                contentDescription = app.label,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colorScheme.secondaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = app.label.take(1).uppercase().ifBlank { "?" },
+                    fontSize = (size.value * 0.42f).sp,
+                    fontWeight = FontWeight(600),
+                    color = colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+    }
+}
+
+/** android Drawable → Compose Painter（不引 core-ktx / Coil；直接画 native canvas）。 */
 private class DrawablePainter(private val drawable: Drawable) : Painter() {
-    override val intrinsicSize: Size
-        get() = Size(
+    override val intrinsicSize: androidx.compose.ui.geometry.Size
+        get() = androidx.compose.ui.geometry.Size(
             drawable.intrinsicWidth.coerceAtLeast(1).toFloat(),
             drawable.intrinsicHeight.coerceAtLeast(1).toFloat(),
         )
@@ -519,93 +861,95 @@ private class DrawablePainter(private val drawable: Drawable) : Painter() {
 
 // ---------------------------------------------------------------- 详情页
 
+/**
+ * 授权详情（二级页，KSU `AppProfileMiuix` 的简化版）：
+ * 应用信息卡 → 三态单选框卡 → 动作卡（审计日志 / 撤销）→ 契约字段卡。
+ */
 @Composable
 private fun AuthDetailPager(
     app: AuthApp,
     onBack: () -> Unit,
     onSetState: (AuthState) -> Unit,
-    onRevoke: () -> Unit,
     onOpenLog: () -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    val lazyListState = rememberLazyListState()
+    val enableBlur = LocalEnableBlur.current
+    val backdrop = rememberBlurBackdrop(enableBlur)
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    color = barColor,
-                    title = app.label,
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = MiuixIcons.Back,
-                                contentDescription = "返回授权列表",
-                                tint = colorScheme.onSurface,
-                            )
-                        }
-                    },
-                    scrollBehavior = scrollBehavior,
-                )
-            }
+            val overlap = rememberTopBarOverlap(lazyListState, scrollBehavior)
+            GlassTopAppBar(
+                contentModifier = Modifier.miuixPageTopBarInsets(),
+                defaultWindowInsetsPadding = false,
+                expandable = !shouldShowSplitPane(),
+                titleAlpha = LocalRailTitleAlpha.current,
+                centerObstructionStart = LocalRailCenterObstructionStart.current(),
+                backdrop = backdrop,
+                progressiveBlur = true,
+                title = app.label,
+                navigationIcon = {
+                    GlassIconButton(onClick = onBack) {
+                        Icon(
+                            modifier = Modifier.size(28.dp),
+                            imageVector = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                            tint = colorScheme.onSurface,
+                            contentDescription = "返回",
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+                isContentScrolled = overlap.value,
+                backgroundAlpha = { if (overlap.value) 1f else 0f },
+            )
         },
-        popupHost = { },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Horizontal),
+        popupHost = {},
+        contentWindowInsets = miuixPageHorizontalInsets(),
     ) { innerPadding ->
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
+                state = lazyListState,
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                    .padding(horizontal = 12.dp),
-                contentPadding = PaddingValues(
-                    top = innerPadding.calculateTopPadding() + 12.dp,
-                    bottom = 24.dp,
-                ),
+                    .overScrollTopAppBar(scrollBehavior)
+                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                contentPadding = innerPadding.verticalOnly().withContentPadding(extraTop = 6.dp),
                 overscrollEffect = null,
             ) {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                AppIcon(app = app, size = 56.dp)
-                                Column(modifier = Modifier.padding(start = 12.dp)) {
-                                    Text(
-                                        text = app.label,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = app.packageName,
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = colorScheme.onSurfaceVariantSummary,
-                                    )
-                                    Text(
-                                        text = "uid ${app.uid}",
-                                        fontSize = 12.sp,
-                                        color = colorScheme.onSurfaceVariantSummary,
-                                    )
-                                }
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AppIconImage(app = app, size = 56.dp)
+                            Column(modifier = Modifier.padding(start = 12.dp)) {
+                                Text(
+                                    text = app.label,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = app.packageName,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                )
+                                Text(
+                                    text = "uid ${app.uid} · to_uid ${app.toUid}",
+                                    fontSize = 12.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                )
                             }
                         }
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = "授权状态",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colorScheme.onSurface,
-                            )
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
                             AuthStateRow(
                                 state = AuthState.ALLOW,
                                 selected = app.state == AuthState.ALLOW,
@@ -614,51 +958,40 @@ private fun AuthDetailPager(
                             )
                             AuthStateRow(
                                 state = AuthState.DENY,
-                                selected = app.state == AuthState.DENY ||
-                                    app.state == AuthState.NONE,
+                                selected = app.state == AuthState.DENY || app.state == AuthState.NONE,
                                 hint = "拒绝提权请求（不弹窗，直接失败）",
                                 onClick = { onSetState(AuthState.DENY) },
                             )
                             AuthStateRow(
                                 state = AuthState.ASK,
                                 selected = app.state == AuthState.ASK,
-                                hint = "Phase 1 不可交互：daemon 挂起请求/弹窗回传未实现，当前等同「拒绝」；" +
-                                    "请改为允许或拒绝",
+                                hint = "Phase 1 不可交互：daemon 挂起请求/弹窗回传未实现，当前等同「拒绝」；请改为允许或拒绝",
                                 enabled = false,
                                 onClick = { onSetState(AuthState.ASK) },
                             )
                         }
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                         ArrowPreference(
                             title = "审计日志",
                             summary = "查看 request / set_state / revoke 等事件（apd 只提供脱敏信息）",
                             onClick = onOpenLog,
                         )
-                        ArrowPreference(
-                            title = "撤销授权",
-                            summary = "等价于置为「拒绝」；不会卸载应用",
-                            onClick = onRevoke,
-                        )
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "权限详情",
+                                text = "契约字段",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colorScheme.onSurface,
                             )
                             InfoLine("state", app.state.wire)
                             InfoLine("package", app.packageName, monospace = true)
-                            InfoLine("uid", app.uid.toString())
-                            InfoLine("to_uid", app.toUid.toString())
                             InfoLine("sctx", app.sctx.ifBlank { "—" })
                             InfoLine("exclude", app.exclude.toString())
                             InfoLine(
@@ -673,6 +1006,7 @@ private fun AuthDetailPager(
                         }
                     }
                 }
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }
@@ -689,7 +1023,7 @@ private fun AuthStateRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(
@@ -729,8 +1063,9 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
     var result by remember { mutableStateOf<AuthRepository.LogResult?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    val lazyListState = rememberLazyListState()
+    val enableBlur = LocalEnableBlur.current
+    val backdrop = rememberBlurBackdrop(enableBlur)
 
     LaunchedEffect(Unit) {
         if (loading || result != null) return@LaunchedEffect
@@ -749,39 +1084,43 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    color = barColor,
-                    title = "审计日志",
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = MiuixIcons.Back,
-                                contentDescription = "返回",
-                                tint = colorScheme.onSurface,
-                            )
-                        }
-                    },
-                    scrollBehavior = scrollBehavior,
-                )
-            }
+            val overlap = rememberTopBarOverlap(lazyListState, scrollBehavior)
+            GlassTopAppBar(
+                contentModifier = Modifier.miuixPageTopBarInsets(),
+                defaultWindowInsetsPadding = false,
+                expandable = !shouldShowSplitPane(),
+                titleAlpha = LocalRailTitleAlpha.current,
+                centerObstructionStart = LocalRailCenterObstructionStart.current(),
+                backdrop = backdrop,
+                progressiveBlur = true,
+                title = "审计日志",
+                navigationIcon = {
+                    GlassIconButton(onClick = onBack) {
+                        Icon(
+                            modifier = Modifier.size(28.dp),
+                            imageVector = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                            tint = colorScheme.onSurface,
+                            contentDescription = "返回",
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+                isContentScrolled = overlap.value,
+                backgroundAlpha = { if (overlap.value) 1f else 0f },
+            )
         },
-        popupHost = { },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Horizontal),
+        popupHost = {},
+        contentWindowInsets = miuixPageHorizontalInsets(),
     ) { innerPadding ->
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
+                state = lazyListState,
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                    .padding(horizontal = 12.dp),
-                contentPadding = PaddingValues(
-                    top = innerPadding.calculateTopPadding() + 12.dp,
-                    bottom = 24.dp,
-                ),
+                    .overScrollTopAppBar(scrollBehavior)
+                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                contentPadding = innerPadding.verticalOnly().withContentPadding(extraTop = 6.dp),
                 overscrollEffect = null,
             ) {
                 item {
@@ -789,6 +1128,7 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
                         message = "日志只含 apd 提供的脱敏信息（无完整命令、无密钥）；" +
                             "cmd_name 是命令名，不展示完整参数",
                         level = WarningLevel.Notice,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
                 result?.takeIf { !it.ok }?.let { failed ->
@@ -796,18 +1136,19 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
                         WarningCard(
                             message = "审计日志读取失败：${failed.message}",
                             level = WarningLevel.Error,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
                 }
-                result?.entries?.let { entries ->
-                    if (entries.isEmpty() && !loading) {
-                        item { LoadingText("暂无审计记录") }
-                    }
-                    items(entries) { entry -> AuthLogCard(entry = entry) }
+                val entries = result?.entries.orEmpty()
+                if (entries.isEmpty() && !loading) {
+                    item { CenterText("暂无审计记录") }
                 }
+                items(entries) { entry -> AuthLogCard(entry = entry) }
                 if (loading) {
-                    item { LoadingText("正在读取审计日志…") }
+                    item { CenterText("正在读取审计日志…") }
                 }
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }
@@ -818,7 +1159,7 @@ private fun AuthLogCard(entry: AuthLogEntry) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         insideMargin = PaddingValues(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -829,18 +1170,11 @@ private fun AuthLogCard(entry: AuthLogEntry) {
             )
             entry.decision?.let { decision ->
                 Spacer(Modifier.size(6.dp))
+                val denied = decision == "deny" || decision == "ask_pending"
                 StatusTag(
                     label = decisionLabel(decision),
-                    backgroundColor = if (decision == "deny" || decision == "ask_pending") {
-                        colorScheme.errorContainer
-                    } else {
-                        colorScheme.primaryContainer
-                    },
-                    contentColor = if (decision == "deny" || decision == "ask_pending") {
-                        colorScheme.onErrorContainer
-                    } else {
-                        colorScheme.onPrimaryContainer
-                    },
+                    backgroundColor = if (denied) colorScheme.errorContainer else colorScheme.primaryContainer,
+                    contentColor = if (denied) colorScheme.onErrorContainer else colorScheme.onPrimaryContainer,
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -892,48 +1226,16 @@ private fun decisionLabel(decision: String): String = when (decision) {
 // ---------------------------------------------------------------- 复用小组件
 
 @Composable
-private fun SearchCard(query: String, onQueryChange: (String) -> Unit) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 12.dp),
-        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = MiuixIcons.Basic.Search,
-                contentDescription = null,
-                tint = colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(20.dp),
-            )
-            Box(modifier = Modifier.weight(1f)) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "搜索应用（名称 / 包名 / uid）",
-                        fontSize = 15.sp,
-                        color = colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 15.sp, color = colorScheme.onSurface),
-                    cursorBrush = SolidColor(colorScheme.primary),
-                )
-            }
-            if (query.isNotEmpty()) {
-                TextButton(text = "清空", onClick = { onQueryChange("") })
-            }
-        }
-    }
+private fun TopNotice(message: String, error: Boolean = false) {
+    WarningCard(
+        message = message,
+        level = if (error) WarningLevel.Error else WarningLevel.Notice,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    )
 }
 
 @Composable
-private fun LoadingText(text: String) {
+private fun CenterText(text: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -981,7 +1283,7 @@ private fun EmptyAuthState(searchEmpty: Boolean) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = MiuixIcons.Lock,
+                imageVector = MiuixIcons.Symbol.Lock.toImageVector(),
                 contentDescription = null,
                 tint = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.size(40.dp),
