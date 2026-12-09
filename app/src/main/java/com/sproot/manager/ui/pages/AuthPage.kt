@@ -116,6 +116,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.Error1
+import top.yukonga.miuix.kmp.icon.symbol.Filter
 import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.Notes
@@ -1158,6 +1159,8 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
     // 点卡片看完整字段（KSU SulogDetailDialog 的对应物）。卡片里已经展示 event/decision/
     // uid/cmd_name/detail 摘要，但 detail 可能很长、iso 时间也常被省略号截断，故留整屏对话框。
     var selectedLog by remember { mutableStateOf<AuthLogEntry?>(null) }
+    // 按事件类型筛选（空集 = 不过滤）。apd 的 auth log 不支持服务端过滤，故在客户端筛。
+    var selectedEvents by remember { mutableStateOf(emptySet<String>()) }
     val scrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
     val enableBlur = LocalEnableBlur.current
@@ -1176,6 +1179,12 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
             }
             loading = false
         }.start()
+    }
+
+    val allEntries = result?.entries.orEmpty()
+    val shownEntries = remember(allEntries, selectedEvents) {
+        if (selectedEvents.isEmpty()) allEntries
+        else allEntries.filter { it.event in selectedEvents }
     }
 
     Scaffold(
@@ -1198,6 +1207,43 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
                             tint = colorScheme.onSurface,
                             contentDescription = "返回",
                         )
+                    }
+                },
+                // 事件筛选（照 KSU `SulogMiuix` 顶栏的 `GlassMenuButton(Filter, …)`）。
+                // apd `auth log` 只有 `--limit`、没有按事件过滤的参数，所以筛选只能放客户端做：
+                // 一次最多取 100 条、全在内存里，过滤不产生额外 IPC。
+                actions = {
+                    GlassMenuButton(
+                        icon = MiuixIcons.Symbol.Filter.toImageVector(),
+                        contentDescription = "按事件筛选",
+                    ) { dismiss ->
+                        AuthEventFilter.entries.forEach { option ->
+                            GlassPopupItem(
+                                text = eventLabel(option.wire),
+                                selected = option.wire in selectedEvents,
+                                onClick = {
+                                    selectedEvents = if (option.wire in selectedEvents) {
+                                        selectedEvents - option.wire
+                                    } else {
+                                        selectedEvents + option.wire
+                                    }
+                                    dismiss()
+                                },
+                            )
+                        }
+                        if (selectedEvents.isNotEmpty()) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                                thickness = 1.5.dp,
+                            )
+                            GlassPopupItem(
+                                text = "显示全部事件",
+                                onClick = {
+                                    selectedEvents = emptySet()
+                                    dismiss()
+                                },
+                            )
+                        }
                     }
                 },
                 scrollBehavior = scrollBehavior,
@@ -1237,10 +1283,14 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
                     }
                 }
                 val entries = result?.entries.orEmpty()
-                if (entries.isEmpty() && !loading) {
-                    item { CenterText("暂无审计记录") }
+                if (shownEntries.isEmpty() && !loading) {
+                    item {
+                        CenterText(
+                            if (selectedEvents.isEmpty()) "暂无审计记录" else "当前筛选下没有记录",
+                        )
+                    }
                 }
-                items(entries) { entry ->
+                items(shownEntries) { entry ->
                     AuthLogCard(entry = entry, onClick = { selectedLog = entry })
                 }
                 if (loading) {
@@ -1369,6 +1419,22 @@ private fun AuthLogCard(entry: AuthLogEntry, onClick: () -> Unit) {
             color = colorScheme.onSurfaceVariantSummary,
         )
     }
+}
+
+/**
+ * 审计日志的事件类型（对齐 `apd/src/auth_list.rs` 里实际写入的 `event` 值）。
+ *
+ * 对照 KSU 的 `SulogEventFilter`：KSU 是四个内核事件类型（root_execve / su_compat /
+ * ioctl_grant_root / daemon_event），SPRoot 的事件来自 apd 的授权决策链，语义不同，故按
+ * apd 真实取值重新定义。**新增事件类型时这里必须同步**，否则新事件在筛选里不可见
+ * （未在枚举里的事件只能靠「显示全部事件」看到）。
+ */
+private enum class AuthEventFilter(val wire: String) {
+    REQUEST("request"),
+    SET_STATE("set_state"),
+    REVOKE("revoke"),
+    GRANT("grant"),
+    MIGRATE("migrate"),
 }
 
 private fun eventLabel(event: String): String = when (event) {
