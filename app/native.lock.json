@@ -1,6 +1,6 @@
 {
   "_comment": "SPRoot Manager 原生二进制锁定表（可复现构建）。CI 只按本文件精确下载并校验 sha256，不在 latest artifact 上浮动。任何升级须显式修改本文件并单独 commit。",
-  "_updated": "2026-11-10",
+  "_updated": "2026-12-09",
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
@@ -35,7 +35,7 @@
   "magiskboot": {
     "description": "Magisk v31.1 magiskboot（aarch64 静态可执行 ELF，保持 lib*.so 命名以便解压到 nativeLibraryDir 后执行）",
     "artifact": "magiskboot-arm64",
-    "run_id": 42488321400,
+    "run_id": 43539470760,
     "file": "magiskboot",
     "target": "libmagiskboot.so",
     "sha256": "97e9ec75731103d31c9e1effca7a50c6444309ce8f78c2ec27e9fe721da4bb54",
