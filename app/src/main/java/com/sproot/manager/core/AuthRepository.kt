@@ -227,6 +227,39 @@ object AuthRepository {
         return opResult(context, result, AuthState.DENY)
     }
 
+    /**
+     * 设置「排除模块影响」标记（apd `auth set --uid N --exclude true|false`）。
+     *
+     * 与三态授权是两个独立维度：`exclude=1` 表示该 uid 不挂载任何模块（等价 Zygisk 的
+     * exclude 语义），授权状态不变。apd 的 `--exclude` 是 `num_args=0..=1` 的可选值，
+     * 必须显式写成 `--exclude true` / `--exclude false`，裸 `--exclude` 只能表示 true，
+     * 清不了标记，所以这里两种情况都带值。
+     */
+    fun setExclude(context: Context, superKey: String?, uid: Int, exclude: Boolean): AuthOpResult {
+        if (superKey.isNullOrBlank()) {
+            return AuthOpResult(false, false, "Root 密钥不可用：请到设置页重新生成")
+        }
+        val result = exec(
+            context,
+            superKey,
+            listOf("auth", "set", "--uid", uid.toString(), "--exclude", exclude.toString(), "--json"),
+            60,
+        )
+        if (!result.ok) {
+            return AuthOpResult(false, result.exitCode != 2, explain(context, result), rawOf(result))
+        }
+        val fields = MiniJson.objectOf(result.stdout)
+        val jsonOk = fields["ok"]?.equals("true", ignoreCase = true) == true
+        val changed = fields["changed"]?.equals("true", ignoreCase = true) == true
+        val message = buildString {
+            append(if (jsonOk) (if (exclude) "已排除模块影响" else "已恢复模块影响") else "apd 返回 ok=false")
+            if (!jsonOk) append("：").append(result.stdout.take(400))
+            if (jsonOk && !changed) append(" · 状态未变化")
+        }
+        AppLog.info(TAG, "auth set exclude → uid=$uid exclude=$exclude ok=$jsonOk changed=$changed")
+        return AuthOpResult(jsonOk, true, message, rawOf(result))
+    }
+
     private fun opResult(context: Context, result: ApdClient.Result, target: AuthState): AuthOpResult {
         if (!result.ok) {
             return AuthOpResult(false, result.exitCode != 2, explain(context, result), rawOf(result))

@@ -113,6 +113,7 @@ import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.Notes
 import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -249,6 +250,20 @@ fun AuthPager(
         }.start()
     }
 
+    /** 切换「排除模块影响」。与三态授权正交：只改 exclude 列，不动 state。 */
+    fun setExclude(app: AuthApp, exclude: Boolean) {
+        val uid = app.uid
+        snapshot = snapshot?.let { current ->
+            current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(exclude = exclude) else it })
+        }
+        detail = detail?.takeIf { it.uid == uid }?.copy(exclude = exclude) ?: detail
+        Thread {
+            val r = AuthRepository.setExclude(context, key, uid, exclude)
+            actionMsg = r.message
+            if (!r.ok) load()
+        }.start()
+    }
+
     // ---------------- 审计日志页（二级页） ----------------
     if (showLog) {
         BackHandler(enabled = true) { showLog = false }
@@ -272,6 +287,7 @@ fun AuthPager(
                 }.start()
             },
             onOpenLog = { showLog = true },
+            onSetExclude = { setExclude(currentDetail, it) },
         )
         ConfirmDialog(
             show = showRevokeConfirm,
@@ -890,6 +906,7 @@ private fun AuthDetailPager(
     onBack: () -> Unit,
     onSetState: (AuthState) -> Unit,
     onOpenLog: () -> Unit,
+    onSetExclude: (Boolean) -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
@@ -989,6 +1006,20 @@ private fun AuthDetailPager(
                                 onClick = { onSetState(AuthState.ASK) },
                             )
                         }
+                    }
+                }
+                item {
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        SwitchPreference(
+                            checked = app.exclude,
+                            onCheckedChange = onSetExclude,
+                            title = "排除模块影响",
+                            summary = if (app.exclude) {
+                                "该应用不挂载任何模块（Zygisk exclude 语义）；授权状态不受影响"
+                            } else {
+                                "当前会挂载已启用模块；打开后该应用看不到任何模块改动"
+                            },
+                        )
                     }
                 }
                 item {
