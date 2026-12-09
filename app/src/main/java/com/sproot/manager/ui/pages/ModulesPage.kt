@@ -152,10 +152,10 @@ private enum class ModuleSort(val label: String) {
  *
  * 与 KernelSU 的差异（后端能力决定，非版式差异）：
  *  - KSU 顶栏左侧是「模块仓库」（`Symbol.Download`），SPRoot 无网络权限 → 换成手动刷新；
- *  - KSU 的 `action.sh` 按钮 / WebUI 按钮 / 更新按钮 / 长按建快捷方式 → SPRoot 后端无对应字段，
- *    整块不渲染（不留禁用假按钮）；
- *  - KSU 的 `metamodule` 徽章 → SPRoot 的 `apd module list` 不返回该字段，保留代码但永不触发
- *    （`ModuleInfo` 里没有 metamodule，故此处不渲染）；
+ *  - KSU 的 WebUI 按钮 / 检查更新按钮 / 长按建快捷方式 → SPRoot 后端无对应字段（清单里没有
+ *    `webui` 与 `update_url`），整块不渲染（不留禁用假按钮）；
+ *  - `metamodule` / `remove` / `action` 三键是 apd v1.1 增补的（`docs/NEW-DOC-05` §3.1.1），
+ *    由 `quality/static/check_module_json_schema.py` 锁定三方键集，故徽章与动作按钮可用；
  *  - KSU 的 `magiskInstalled` 冲突分支 → SPRoot 用 apd 单后端，无 Magisk 共存场景，删除。
  */
 @Composable
