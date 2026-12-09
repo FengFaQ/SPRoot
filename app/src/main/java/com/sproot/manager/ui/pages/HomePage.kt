@@ -1,7 +1,7 @@
 package com.sproot.manager.ui.pages
 
 import android.os.Build
-import androidx.compose.foundation.focusRestorer
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column

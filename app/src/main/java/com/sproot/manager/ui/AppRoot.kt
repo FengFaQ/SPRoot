@@ -47,7 +47,7 @@ import com.sproot.manager.ui.theme.ThemePrefs
 import com.sproot.manager.ui.util.LocalPageBackdrop
 import com.sproot.manager.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -274,7 +274,7 @@ private fun MainPagerPage(
  * 开关只影响页面顶栏/底栏是否叠加玻璃材质。
  */
 @Composable
-private fun rememberPageBackdrop(): Backdrop {
+private fun rememberPageBackdrop(): LayerBackdrop {
     val surface = MiuixTheme.colorScheme.surface
     return rememberLayerBackdrop(backgroundColor = surface) {
         drawRect(surface)

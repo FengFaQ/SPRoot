@@ -3,6 +3,7 @@ package com.sproot.manager.ui.component.miuix
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.sproot.manager.ui.component.ResultStatus
 import com.sproot.manager.ui.component.SearchStatus
+import com.sproot.manager.ui.component.Status
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
 import com.sproot.manager.ui.component.bottombar.miuixSafeInsets
 import top.yukonga.miuix.kmp.basic.Icon
@@ -168,7 +170,7 @@ internal fun SearchStatus.SearchPager(
             },
             onDismiss = {
                 resetAfterExit = true
-                onSearchStatusChange(status.copy(current = SearchStatus.Status.COLLAPSED))
+                onSearchStatusChange(status.copy(current = Status.COLLAPSED))
             },
             onExitFinished = {
                 if (resetAfterExit) {

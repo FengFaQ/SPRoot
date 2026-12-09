@@ -15,6 +15,7 @@
 | `kt_audit.py` | 三项硬检查：禁用符号 / 工程内 import 可解析 / miuix Symbol 图标存在 | 每次改完 UI 代码 |
 | `miuix_params.py` | 从 miuix AAR 的 Kotlin metadata 提取**真实形参名**，校验具名参数 | 每次调用 miuix composable 后 |
 | `kt_missing_imports.py` | 近似 `Unresolved reference` 检查 | 新增/删除 import 后 |
+| `kt_fix.py` | **机械修复器**：`.intValue` 残留 / 嵌套类型写成 `Outer.Inner.X` / 缺 `layout.*` import / import 包路径写错 | CI 报出低级错误后，一次批量改完 |
 | `kt_api_args.py` | KSU ↔ SPRoot 同名函数具名参数差集 | 移植新页面时 |
 | `check.py` | 一键跑上面全部（`--fast` 跳过 miuix_params） | **提交前必跑** |
 
@@ -45,6 +46,15 @@ python tools/native_lock.py repin --dry-run
 
 # 只查单个 miuix 函数的真实形参
 python tools/miuix_params.py --fn GlassTopAppBar
+
+# CI 报错后批量机械修复（先 --dry-run 看要改什么）
+python tools/kt_fix.py int-value --dry-run
+python tools/kt_fix.py enum-ref --outer SearchStatus --member Status
+python tools/kt_fix.py layout-imports --files app/src/main/java/.../AuthPage.kt
+python tools/kt_fix.py fix-import --old androidx.compose.foundation.focusRestorer \
+                                 --new androidx.compose.ui.focus.focusRestorer
+python tools/kt_fix.py add-import --symbol com.sproot.manager.ui.util.shouldShowSplitPane \
+                                 --files app/src/main/java/.../BottomBar.kt
 
 # 网络出问题时定位到层
 python tools/net_probe.py --port-scan
@@ -80,6 +90,21 @@ token，既不交互，也不把 token 写进 `.git/config`。
 同名未过期 artifact，下载后比对 sha256/size；`repin` 在 sha 一致时自动改写 `run_id`，
 `--dry-run` 只报告不动文件。**sha 不一致时它不会自动改**——那意味着上游重建了二进制，
 必须人工确认后再更新 lock。
+
+## 为什么需要 `kt_fix.py`
+
+禁编译环境下，CI 一轮反馈要几分钟，而它报的错误里有大半是**纯机械**的：
+`var x by remember { mutableIntStateOf(0) }` 之后还写 `x.intValue`（委托后已是 `Int`）、
+把顶层枚举写成 `SearchStatus.Status.EXPANDED`（`Status` 是顶层类型）、漏
+`androidx.compose.foundation.layout.fillMaxWidth`、把 `focusRestorer` 记成
+`androidx.compose.foundation.focusRestorer`（实际在 `androidx.compose.ui.focus`）。
+这些改动一行判定一个，不需要看上下文，所以交给脚本一次改完，避免改一处推一次。
+
+脚本**只做可判定的机械变换**，判不了就跳过并报告：`layout-imports` 对
+`offset/size/width/height/padding` 这类极易与局部变量重名的名字，要求同时满足
+「无同名 `val/var/fun` 声明」且「以 `.xxx(` 扩展形式出现」才补；对
+`only/union/exclude` 则完全不自动补（`app.exclude` 是属性不是 WindowInsets 运算符，
+自动补会误伤）。所有子命令都支持 `--dry-run`。
 
 ## 环境
 

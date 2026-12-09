@@ -35,6 +35,9 @@ from pathlib import Path
 
 REPO_SLUG = "FengFaQ/SPRoot"
 PUSH_URL = f"https://github.com/{REPO_SLUG}.git"
+# github.com 的 443 在本机会间歇性 TCP 超时（api.github.com 却正常），故留一条代理回退路径。
+# 两条都走 http.extraheader 注入 token，不需要任何交互式凭据。
+PUSH_URL_FALLBACK = f"https://gh-proxy.org/https://github.com/{REPO_SLUG}.git"
 ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.github.com"
 
@@ -75,26 +78,47 @@ def auth_git(token: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------- 子命令
+def _push_once(url: str, branch: str, token: str, extra: list[str]) -> subprocess.CompletedProcess:
+    cmd = ["git", *auth_git(token), *extra, "push", url, branch]
+    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900)
+
+
 def cmd_push(args) -> int:
     token = get_token()
     if not token:
         print("FAIL 取不到 github.com 凭据")
         return 1
-    cmd = ["git", *auth_git(token), "push", PUSH_URL, args.branch]
+
+    urls = [args.url or PUSH_URL]
+    if args.url is None and not args.no_fallback:
+        urls.append(PUSH_URL_FALLBACK)
+
     if args.dry_run:
-        print("将执行：git <auth> push " + PUSH_URL + " " + args.branch)
+        for u in urls:
+            print("将执行：git <auth> push " + u + " " + args.branch)
         return 0
-    p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900)
-    print((p.stdout + p.stderr).strip())
-    if p.returncode != 0:
-        print(f"FAIL push 退出码 {p.returncode}")
-        return 1
-    # 推送成功后把 origin/<branch> 跟着更新，避免 "领先 N 个提交" 误报
-    head = sh(["git", "rev-parse", "HEAD"]).stdout.strip()
-    if head:
-        sh(["git", "update-ref", f"refs/remotes/origin/{args.branch}", head])
-    print(f"OK 已推送 {head[:7]} 到 {REPO_SLUG}:{args.branch}")
-    return 0
+
+    last = None
+    for attempt in range(1, args.retries + 1):
+        for u in urls:
+            host = "github.com" if "gh-proxy" not in u else "gh-proxy.org"
+            print(f"[{attempt}/{args.retries}] 推到 {host} …")
+            p = _push_once(u, args.branch, token, [])
+            out = (p.stdout + p.stderr).strip()
+            if p.returncode == 0:
+                print(out)
+                head = sh(["git", "rev-parse", "HEAD"]).stdout.strip()
+                if head:
+                    sh(["git", "update-ref", f"refs/remotes/origin/{args.branch}", head])
+                print(f"OK 已推送 {head[:7]} 到 {REPO_SLUG}:{args.branch}（经 {host}）")
+                return 0
+            last = out
+            print("  " + out.splitlines()[-1] if out else "  （无输出）")
+        if attempt < args.retries:
+            time.sleep(args.delay)
+
+    print(f"FAIL 推送在 {args.retries} 轮内都失败，最后一次输出：\n{last}")
+    return 1
 
 
 def cmd_fetch(args) -> int:
@@ -214,6 +238,108 @@ def cmd_logs(args) -> int:
     return 0
 
 
+def _strip_log_prefix(line: str) -> tuple[str, str]:
+    """GitHub 日志每行形如 `2026-12-09T05:47:13.3314792Z <内容>`，剥掉时间戳与 ANSI 转义。"""
+    import re
+    m = re.match(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?(.*)$", line)
+    body = m.group(1) if m else line
+    body = re.sub(r"\x1b\[[0-9;]*m", "", body)
+    return body.rstrip(), (m.group(1) if m else line)
+
+
+# Kotlin 编译器诊断：`e: file:///…/X.kt:12:34 message` / `w: file://…`
+_KT_DIAG = None
+
+
+def _extract_diagnostics(lines: list[str]) -> tuple[list[tuple[str, int, int, str, str]], dict[str, str]]:
+    """从日志行里抽出 Kotlin 诊断，返回 ([(级别, 路径, 行, 列, 消息)], {路径: 相对路径})。"""
+    import re
+    global _KT_DIAG
+    if _KT_DIAG is None:
+        _KT_DIAG = re.compile(
+            r"^([ew]): (?:file://)?(?P<path>/\S+?\.kt):(?P<line>\d+):(?P<col>\d+) (?P<msg>.+)$"
+        )
+    out, rels = [], {}
+    for raw in lines:
+        body, _ = _strip_log_prefix(raw)
+        m = _KT_DIAG.match(body)
+        if not m:
+            continue
+        path = m.group("path")
+        # 归一化到仓库相对路径，方便直接点开
+        idx = path.find("/app/src/")
+        rel = path[idx + 1:] if idx >= 0 else path
+        rels[path] = rel
+        out.append((m.group(1), path, int(m.group("line")), int(m.group("col")), m.group("msg")))
+    return out, rels
+
+
+def cmd_errors(args) -> int:
+    """只看「编译错误」：把 CI 日志里的 Kotlin 诊断抽出来按文件归组去重。
+
+    `logs` 给的是原始上下文（含 shell 脚本回显，噪声大）；本命令专治「到底哪些
+    文件哪一行报什么错」，输出可直接照着改。
+    """
+    import io
+    import zipfile
+
+    token = get_token()
+    if not token:
+        print("FAIL 取不到 github.com 凭据")
+        return 1
+
+    run_id = args.run_id
+    if run_id is None:
+        runs = api(f"/repos/{REPO_SLUG}/actions/runs?per_page=10", token)
+        failed = [r for r in runs["workflow_runs"]
+                  if r.get("conclusion") not in (None, "success", "skipped", "neutral")]
+        if not failed:
+            print("最近 10 个运行没有失败")
+            return 0
+        run_id = failed[0]["id"]
+        print(f"运行 {run_id}（{failed[0]['name']}，{failed[0]['head_sha'][:7]}）")
+
+    zf = zipfile.ZipFile(io.BytesIO(_download_log_zip(run_id, token)))
+    all_diags: list[tuple[str, str, int, int, str]] = []
+    rels: dict[str, str] = {}
+    for name in sorted(zf.namelist()):
+        if not name.endswith(".txt"):
+            continue
+        lines = zf.read(name).decode("utf-8", errors="replace").splitlines()
+        diags, r = _extract_diagnostics(lines)
+        all_diags.extend(diags)
+        rels.update(r)
+
+    if not all_diags:
+        print("日志里没有 Kotlin 诊断（可能是脚本/配置类失败，用 `gh.py logs` 看原始输出）")
+        return 0
+
+    # 去重：同一 (文件,行,列,消息) 只留一条
+    seen, uniq = set(), []
+    for d in all_diags:
+        key = (d[1], d[2], d[3], d[4])
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(d)
+
+    errors = [d for d in uniq if d[0] == "e"]
+    warns = [d for d in uniq if d[0] == "w"]
+    by_file: dict[str, list[tuple[str, str, int, int, str]]] = {}
+    for d in uniq:
+        by_file.setdefault(rels.get(d[1], d[1]), []).append(d)
+
+    print(f"\n共 {len(uniq)} 条诊断（e={len(errors)} w={len(warns)}），涉及 {len(by_file)} 个文件\n")
+    for rel in sorted(by_file):
+        items = sorted(by_file[rel], key=lambda d: d[2])
+        print(f"{rel}")
+        for lvl, _p, ln, col, msg in items:
+            flag = "错误" if lvl == "e" else "警告"
+            print(f"  {ln}:{col}  {flag}  {msg}")
+        print()
+    return 0 if not errors else 1
+
+
 def cmd_watch(args) -> int:
     token = get_token()
     deadline = time.time() + args.timeout
@@ -249,6 +375,10 @@ def main() -> int:
 
     p = sub.add_parser("push")
     p.add_argument("--branch", default="main")
+    p.add_argument("--url", default=None, help="自定义远端地址（默认 github.com，失败回退 gh-proxy）")
+    p.add_argument("--no-fallback", action="store_true", help="只试直连，不回退代理")
+    p.add_argument("--retries", type=int, default=4)
+    p.add_argument("--delay", type=int, default=8, help="轮次间等待秒数")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_push)
 
@@ -273,6 +403,10 @@ def main() -> int:
     p.add_argument("--all", action="store_true", help="即使没有失败 job 也打印日志")
     p.add_argument("--max-hits", type=int, default=20)
     p.set_defaults(func=cmd_logs)
+
+    p = sub.add_parser("errors")
+    p.add_argument("run_id", nargs="?", type=int, default=None)
+    p.set_defaults(func=cmd_errors)
 
     args = ap.parse_args()
     return args.func(args)

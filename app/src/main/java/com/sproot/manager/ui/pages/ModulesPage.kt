@@ -58,7 +58,6 @@ import androidx.compose.ui.unit.Constraints as LayoutConstraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import com.sproot.manager.core.ApdClient
 import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.Capabilities
@@ -68,6 +67,7 @@ import com.sproot.manager.core.ModulesResult
 import com.sproot.manager.core.SecretStore
 import com.sproot.manager.ui.component.ScrollToTopOnChange
 import com.sproot.manager.ui.component.SearchStatus
+import com.sproot.manager.ui.component.Status
 import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
 import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
@@ -91,6 +91,7 @@ import com.sproot.manager.ui.util.rememberTopBarOverlap
 import com.sproot.manager.ui.util.shouldShowSplitPane
 import com.sproot.manager.ui.util.verticalOnly
 import com.sproot.manager.ui.util.withContentPadding
+import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -103,8 +104,6 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassFloatingActionButton
 import top.yukonga.miuix.kmp.glass.GlassFloatingActionButtonDefaults
@@ -122,6 +121,8 @@ import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
 import top.yukonga.miuix.kmp.icon.symbol.Undo
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -264,8 +265,8 @@ fun ModulePager(
         installFromUri(uri)
     }
 
-    LaunchedEffect(isCurrentPage, probed, refreshTick.intValue) {
-        if (isCurrentPage && probed && apdReady && key != null && (result == null || refreshTick.intValue > 0) && !loading) {
+    LaunchedEffect(isCurrentPage, probed, refreshTick) {
+        if (isCurrentPage && probed && apdReady && key != null && (result == null || refreshTick > 0) && !loading) {
             refresh()
         }
     }
@@ -370,7 +371,7 @@ fun ModulePager(
                     actions = {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GlassSearchButton(searchStatus.label) {
-                                searchStatus = searchStatus.copy(current = SearchStatus.Status.EXPANDED)
+                                searchStatus = searchStatus.copy(current = Status.EXPANDED)
                             }
                             GlassMenuButton(
                                 icon = MiuixIcons.Symbol.Sort1.toImageVector(),
@@ -393,7 +394,7 @@ fun ModulePager(
                                 GlassPopupItem(
                                     text = "重新读取",
                                     onClick = {
-                                        refreshTick.intValue++
+                                        refreshTick++
                                         dismiss()
                                     },
                                 )
@@ -437,7 +438,7 @@ fun ModulePager(
                 isRefreshing = loading,
                 pullToRefreshState = pullToRefreshState,
                 onRefresh = {
-                    refreshTick.intValue++
+                    refreshTick++
                     refresh()
                 },
                 refreshTexts = refreshTexts,
@@ -463,7 +464,7 @@ fun ModulePager(
                     ScrollToTopOnChange(
                         listState,
                         sort,
-                        refreshTick.intValue,
+                        refreshTick,
                         isBusy = { latestRefreshing.value },
                     ) { latestModules.value }
 

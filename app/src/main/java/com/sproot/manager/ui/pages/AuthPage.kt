@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,15 +56,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sproot.manager.core.ApdClient
+import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.AuthApp
 import com.sproot.manager.core.AuthLogEntry
 import com.sproot.manager.core.AuthRepository
 import com.sproot.manager.core.AuthState
-import com.sproot.manager.core.ApdClient
-import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.SecretStore
 import com.sproot.manager.ui.component.ScrollToTopOnChange
 import com.sproot.manager.ui.component.SearchStatus
+import com.sproot.manager.ui.component.Status
 import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
 import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
@@ -196,8 +198,8 @@ fun AuthPager(
     }
 
     // key 仍在 IO 线程解析时不拉列表：否则会带着 null key 白跑一次 apd。
-    LaunchedEffect(isCurrentPage, probed, refreshTick.intValue) {
-        if (isCurrentPage && probed && (snapshot == null || refreshTick.intValue > 0)) load()
+    LaunchedEffect(isCurrentPage, probed, refreshTick) {
+        if (isCurrentPage && probed && (snapshot == null || refreshTick > 0)) load()
     }
 
     /** 本地更新某 uid 的状态（乐观更新，失败时 load() 回滚）。 */
@@ -360,7 +362,7 @@ fun AuthPager(
                     actions = {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GlassSearchButton(searchStatus.label) {
-                                searchStatus = searchStatus.copy(current = SearchStatus.Status.EXPANDED)
+                                searchStatus = searchStatus.copy(current = Status.EXPANDED)
                             }
                             GlassMenuButton(
                                 icon = MiuixIcons.Symbol.Sort1.toImageVector(),
@@ -410,7 +412,7 @@ fun AuthPager(
                                 GlassPopupItem(
                                     text = "重新读取",
                                     onClick = {
-                                        refreshTick.intValue++
+                                        refreshTick++
                                         dismiss()
                                     },
                                 )
@@ -432,7 +434,7 @@ fun AuthPager(
                 sortReversed,
                 filter,
                 query,
-                refreshTick.intValue,
+                refreshTick,
                 isBusy = { latestRefreshing.value },
             ) { latestGroups.value }
 
@@ -445,7 +447,7 @@ fun AuthPager(
                 isRefreshing = loading,
                 pullToRefreshState = pullToRefreshState,
                 onRefresh = {
-                    refreshTick.intValue++
+                    refreshTick++
                     load()
                 },
                 refreshTexts = refreshTexts,
