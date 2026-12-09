@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -577,6 +578,7 @@ fun ModulePager(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
+                            .focusRestorer()
                             .fillMaxHeight()
                             .scrollEndHaptic()
                             .overScrollTopAppBar(scrollBehavior)

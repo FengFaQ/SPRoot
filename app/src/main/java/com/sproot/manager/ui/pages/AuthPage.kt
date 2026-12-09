@@ -26,8 +26,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +84,7 @@ import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
 import com.sproot.manager.ui.theme.LocalEnableBlur
 import com.sproot.manager.ui.theme.isInDarkTheme
+import com.sproot.manager.ui.util.LocalPageBackdrop
 import com.sproot.manager.ui.util.UiPrefs
 import com.sproot.manager.ui.util.horizontalOnly
 import com.sproot.manager.ui.util.overScrollTopAppBar
@@ -101,6 +105,9 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassDialogButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
@@ -116,6 +123,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
@@ -1147,6 +1155,9 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
     val context = LocalContext.current
     var result by remember { mutableStateOf<AuthRepository.LogResult?>(null) }
     var loading by remember { mutableStateOf(false) }
+    // 点卡片看完整字段（KSU SulogDetailDialog 的对应物）。卡片里已经展示 event/decision/
+    // uid/cmd_name/detail 摘要，但 detail 可能很长、iso 时间也常被省略号截断，故留整屏对话框。
+    var selectedLog by remember { mutableStateOf<AuthLogEntry?>(null) }
     val scrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
     val enableBlur = LocalEnableBlur.current
@@ -1229,7 +1240,9 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
                 if (entries.isEmpty() && !loading) {
                     item { CenterText("暂无审计记录") }
                 }
-                items(entries) { entry -> AuthLogCard(entry = entry) }
+                items(entries) { entry ->
+                    AuthLogCard(entry = entry, onClick = { selectedLog = entry })
+                }
                 if (loading) {
                     item { CenterText("正在读取审计日志…") }
                 }
@@ -1237,14 +1250,80 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
             }
         }
     }
+
+    AuthLogDetailDialog(
+        show = selectedLog != null,
+        entry = selectedLog,
+        onDismiss = { selectedLog = null },
+    )
+}
+
+/**
+ * 单条审计日志的详情对话框（对照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog`）。
+ *
+ * `lastEntry` 兜底是照抄 KSU 的必要动作：`GlassDialog` 关闭动画期间 `show` 已变 false、
+ * `entry` 已被上层置 null，若不缓存最后一次值，对话框会在滑出过程中整块内容闪空。
+ *
+ * 内容包在 [SelectionContainer] 里，让用户能长按选中复制 `uid` / `cmd_name` 等字段 ——
+ * 这些是排查授权问题时唯一要贴进 issue 的东西。
+ */
+@Composable
+private fun AuthLogDetailDialog(show: Boolean, entry: AuthLogEntry?, onDismiss: () -> Unit) {
+    var lastEntry by remember { mutableStateOf(entry) }
+    if (entry != null) lastEntry = entry
+    val display = lastEntry ?: return
+    GlassDialog(
+        backdrop = LocalPageBackdrop.current,
+        show = show,
+        title = display.iso.ifBlank { formatUnix(display.ts) },
+        onDismissRequest = onDismiss,
+        content = {
+            Column {
+                SelectionContainer(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = authLogDetailText(display),
+                        fontSize = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = colorScheme.onSurface,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                GlassDialogButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                    role = GlassDialogButtonRole.Primary,
+                ) {
+                    Text("知道了", style = MiuixTheme.textStyles.button)
+                }
+            }
+        },
+    )
+}
+
+/** 把一条日志拍平成 `键: 值` 多行文本；空字段显示 `—` 以免用户以为是漏渲染。 */
+private fun authLogDetailText(entry: AuthLogEntry): String = buildString {
+    append("事件：").append(eventLabel(entry.event)).append("（").append(entry.event).append("）\n")
+    entry.decision?.let { append("判定：").append(decisionLabel(it)).append("（").append(it).append("）\n") }
+    append("uid：").append(entry.uid).append('\n')
+    entry.packageName?.let { append("包名：").append(it).append('\n') }
+    append("状态：").append(entry.state ?: "—").append('\n')
+    append("命令：").append(entry.cmdName ?: "—").append('\n')
+    append("时间：").append(entry.iso.ifBlank { formatUnix(entry.ts) }).append('\n')
+    append("详情：").append(entry.detail ?: "—").append('\n')
 }
 
 @Composable
-private fun AuthLogCard(entry: AuthLogEntry) {
+private fun AuthLogCard(entry: AuthLogEntry, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp),
+        onClick = onClick,
+        showIndication = true,
         insideMargin = PaddingValues(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
