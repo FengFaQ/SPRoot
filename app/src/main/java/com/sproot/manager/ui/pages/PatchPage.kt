@@ -6,16 +6,25 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -78,14 +88,23 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * 修补页（主页触发的二级页）—— 人类指令 2026-11-10 C「大幅精简」后的形态：
  *
  * ```
- * Scaffold(BlurredBar(TopAppBar("修补内核" + 返回)))
- *  └─ LazyColumn(12dp 横距, 12dp 卡距)
- *      ├─ 选择 boot.img（必选）/ init_boot.img（可选·高级）
- *      ├─ 进度（百分比 + 进度条 + 当前阶段 + 引擎阶段 + 开始修补）
- *      ├─ 错误卡（失败时常驻，可展开详情/复制）
- *      ├─ 结果卡（本次产物路径/sha256/等长/AVB/密钥）
- *      └─ 底部一行小字：点击导出 TXT 日志到 Downloads/SPRoot/
+ * Scaffold(GlassTopAppBar("修补内核" + 返回，滚动才显底色))
+ *  └─ LazyColumn(focusRestorer, 12dp 横距, 顶部 12dp)
+ *      ├─ 选择 boot.img（必选）/ init_boot.img（可选·高级）/ 重置
+ *      ├─ 进度（百分比 + 进度条 + 当前阶段 + 引擎阶段）
+ *      ├─ AnimatedVisibility → 错误卡（失败时展开，可收起详情/复制）
+ *      ├─ AnimatedVisibility → 结果卡（完成时展开：产物路径/sha256/等长/AVB/密钥）
+ *      ├─ 一行小字：点导出 TXT 日志到 Downloads/SPRoot/
+ *      └─ 全宽主操作 TextButton（开始修补 / 修补中… / 重新修补）
  * ```
+ *
+ * 版式对齐 KernelSU `ui/screen/install/InstallMiuix.kt`：
+ *  - 条件卡一律 `AnimatedVisibility(expandVertically + fadeIn)`，不做 if 直接插入/删除，
+ *    否则出错或出结果时列表会「突然长出一块」把下面的按钮顶走；
+ *  - 主操作是列表末尾一条全宽 `TextButton(fillMaxWidth().padding(top = 12.dp))`，
+ *    而不是塞进进度卡内部（同 `InstallMiuix.kt:278`）；
+ *  - 收尾 `Spacer(navigationBars + captionBar + bottomInnerPadding)`，把最后一项从手势条上推开；
+ *  - `LazyColumn` 带 `focusRestorer()`，键盘/手柄焦点在列表重建后能落回原处。
  *
  * 已删除：所有说明性小字、修补模式选择（导出并给出刷入指引）、日志面板、
  * 已修补产物区块、刷入指引、两级状态标记（刷入状态改由主页「未安装/已安装」表达）。
@@ -93,7 +112,6 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 @Composable
 fun PatchPager(
     bottomInnerPadding: Dp = 0.dp,
-    isCurrentPage: Boolean = true,
     onBack: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -183,27 +201,32 @@ fun PatchPager(
             LazyColumn(
                 state = listState,
                 modifier = Modifier
+                    .focusRestorer()
                     .fillMaxHeight()
                     .scrollEndHaptic()
                     .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection)
+                    .padding(top = 12.dp)
                     .padding(horizontal = 12.dp),
                 contentPadding = innerPadding,
                 overscrollEffect = null,
             ) {
                 item {
-                    Column(
-                        modifier = Modifier.padding(top = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+                    Column {
                         SelectImageCard(
                             state = state,
                             onPick = { picker.launch(arrayOf("*/*")) },
                             onPickInitBoot = { initBootPicker.launch(arrayOf("*/*")) },
                             onReset = { showResetConfirm = true },
                         )
-                        ProgressCard(state = state, onStart = { PatchPipeline.start(context) })
-                        if (state.hasError) {
+                        ProgressCard(state = state)
+                        // KSU InstallMiuix 的条件卡一律用 AnimatedVisibility 展开，
+                        // 避免出错/出结果时列表「突然长出一块」把按钮顶走。
+                        AnimatedVisibility(
+                            visible = state.hasError,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
                             ErrorCard(
                                 state = state,
                                 showDetail = showErrorDetail,
@@ -216,7 +239,11 @@ fun PatchPager(
                                 },
                             )
                         }
-                        if (state.stage == PatchStage.DONE && state.outputPath != null) {
+                        AnimatedVisibility(
+                            visible = state.stage == PatchStage.DONE && state.outputPath != null,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
                             SuccessCard(
                                 state = state,
                                 showKey = showKey,
@@ -225,7 +252,28 @@ fun PatchPager(
                             )
                         }
                         LogExportLine()
-                        Spacer(Modifier.height(bottomInnerPadding))
+                        // KSU `InstallMiuix.kt:278` 的形态：主操作是列表末尾一条**全宽** TextButton，
+                        // 不塞在进度卡里 —— 卡片会随状态换色/伸缩，按钮留在固定的相对位置更稳。
+                        TextButton(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            text = when {
+                                state.running -> "修补中…"
+                                state.stage == PatchStage.DONE -> "重新修补"
+                                else -> "开始修补"
+                            },
+                            onClick = { PatchPipeline.start(context) },
+                            enabled = !state.running && state.sourceUri != null,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                        )
+                        Spacer(
+                            Modifier.height(
+                                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+                                    WindowInsets.captionBar.asPaddingValues().calculateBottomPadding() +
+                                    bottomInnerPadding,
+                            ),
+                        )
                     }
                 }
             }
@@ -280,8 +328,8 @@ private fun SelectImageCard(
 // ---------------------------------------------------------------- 进度
 
 @Composable
-private fun ProgressCard(state: PatchUiState, onStart: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+private fun ProgressCard(state: PatchUiState) {
+    Card(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -319,13 +367,6 @@ private fun ProgressCard(state: PatchUiState, onStart: () -> Unit) {
                     color = colorScheme.onSurfaceVariantSummary,
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            TextButton(
-                text = if (state.running) "修补中…" else "开始修补",
-                onClick = onStart,
-                enabled = !state.running && state.sourceUri != null,
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-            )
         }
     }
 }
@@ -340,7 +381,7 @@ private fun ErrorCard(
     onCopyAll: () -> Unit,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
         colors = CardDefaults.defaultColors(
             color = colorScheme.errorContainer,
             contentColor = colorScheme.onErrorContainer,
@@ -404,7 +445,7 @@ private fun SuccessCard(
     onToggleKey: () -> Unit,
     onCopyKey: (String) -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = "完成（产物已导出）",
