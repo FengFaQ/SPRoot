@@ -117,14 +117,27 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 @Composable fun ModulePager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true)
 @Composable fun SettingsPager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true, onOpenAbout: () -> Unit = {}, onOpenColorPalette: () -> Unit = {})
 @Composable fun ColorPalettePager(appSettings: AppSettings, onSettingsChange: (AppSettings) -> Unit, moduleDescriptionMaxLines: Int, onModuleDescriptionMaxLinesChange: (Int) -> Unit, pageScale: Float, onPageScaleChange: (Float) -> Unit, onBack: () -> Unit = {})
-@Composable fun PatchPager(onBack: () -> Unit)
-@Composable fun AboutPager(onBack: () -> Unit)
+@Composable fun PatchPager(bottomInnerPadding: Dp = 0.dp, isCurrentPage: Boolean = true, onBack: () -> Unit = {})
+@Composable fun AboutPager(onBack: () -> Unit = {})
 ```
+
+**三级页（压在二级页之上，不进底栏分页）**：
+
+```kotlin
+@Composable fun ModuleActionLogPager(
+    title: String, text: String, isRunning: Boolean, failed: Boolean,
+    onBack: () -> Unit, onClose: () -> Unit,
+)
+```
+
+`ModuleActionLogPager` 由 `ModulesPage.kt` 内部状态驱动（`actionLogTitle != null` 即打开），
+复刻 KSU `executemoduleaction/ExecuteModuleActionMiuix.kt`：整屏 monospace 滚动 + 运行中吞返回键
++ 结束态 FAB 关闭；顶栏右侧是「复制全部输出」而非 KSU 的「保存到 Downloads」（避开 Android 8~9 存储权限）。
 
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
-**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章）、`PatchPage.kt`（已迁 `GlassTopAppBar`）。
+**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章）、`PatchPage.kt`（已迁 `GlassTopAppBar`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）
 
 ## 6. 页面骨架模板（KSU 范式，必须遵守）

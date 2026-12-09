@@ -192,10 +192,15 @@ fun ModulePager(
     var sort by remember { mutableStateOf(ModuleSort.ENABLED_FIRST) }
     var detailModule by remember { mutableStateOf<ModuleInfo?>(null) }
     var confirmUninstall by remember { mutableStateOf<ModuleInfo?>(null) }
-    // action 脚本是「跑完才知道结果」的动作：不弹进度框，把 exit code + 输出落到列表顶部一行。
+    // 撤销卸载结果：一行卡片即可（输出只有一个布尔结论），留在列表顶部直到下次操作。
     var actionMsg by remember { mutableStateOf<String?>(null) }
     var actionFailed by remember { mutableStateOf(false) }
-    var runningAction by remember { mutableStateOf<String?>(null) }
+    // action 脚本输出可能上千行、不保证 JSON → 进整屏日志页（见 ModuleActionPage.kt），
+    // 不再塞进列表卡片截断显示。四个状态非空即表示日志页处于打开状态。
+    var actionLogTitle by remember { mutableStateOf<String?>(null) }
+    var actionLogText by remember { mutableStateOf("") }
+    var actionLogRunning by remember { mutableStateOf(false) }
+    var actionLogFailed by remember { mutableStateOf(false) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -304,28 +309,63 @@ fun ModulePager(
     }
 
     /**
-     * 运行模块 action 脚本。脚本输出是任意文本（不保证 JSON），故只展示 exit code 与截断原文；
-     * `runningAction` 记录正在跑的模块 id，用来禁用按钮避免并发重复触发。
-     * 同样必须声明在详情页分支之前。
+     * 运行模块 action 脚本，并把「打开整屏日志页」与「开始跑」原子地做完。
+     *
+     * 为什么不在列表里显示输出：脚本输出是任意文本（不保证 JSON、可能上千行），卡片里只能
+     * 截断，用户看不到后半段就无法判断失败原因 → 复刻 KSU 的整屏日志页（ModuleActionPage.kt）。
+     * `actionLogRunning` 兼作并发闸门：为真时详情页与列表行的 action 按钮都禁用。
+     * 同样必须声明在详情页分支之前（Kotlin 局部函数不能后置使用）。
      */
     fun runModuleAction(module: ModuleInfo) {
         val k = key ?: return
-        if (runningAction != null) return
-        runningAction = module.id
-        actionMsg = "正在运行「${module.name}」的 action…"
+        if (actionLogRunning) return
+        actionLogTitle = "「${module.name}」action"
+        actionLogText = "正在运行「${module.name}」的 action 脚本…\n最多等待 180s；请不要切走。"
+        actionLogFailed = false
+        actionLogRunning = true
         Thread {
-            val r = ModuleRepository.runAction(context, k, module.id)
-            actionFailed = !r.ok
-            actionMsg = buildString {
-                append("action「").append(module.name).append("」exit=").append(r.exitCode)
-                val out = r.rawStdout.trim()
-                if (out.isNotEmpty()) append("\n").append(out.take(500))
-                val err = r.rawStderr.trim()
-                if (err.isNotEmpty()) append("\n[stderr] ").append(err.take(300))
+            val r = runCatching { ModuleRepository.runAction(context, k, module.id) }
+            actionLogText = r.fold(
+                onSuccess = { result ->
+                    buildActionOutputText(
+                        moduleName = module.name,
+                        exitCode = result.exitCode,
+                        stdout = result.rawStdout,
+                        stderr = result.rawStderr,
+                        message = result.message,
+                    )
+                },
+                onFailure = { error ->
+                    buildActionOutputText(
+                        moduleName = module.name,
+                        exitCode = -1,
+                        stdout = null,
+                        stderr = null,
+                        message = "调用 AP 失败：${error.message ?: error.javaClass.simpleName}",
+                    )
+                },
+            )
+            actionLogFailed = r.fold(onSuccess = { !it.ok }, onFailure = { true })
+            if (actionLogFailed) {
+                AppLog.error("Modules", "action 失败：${r.getOrNull()?.message ?: "异常"}")
             }
-            if (!r.ok) AppLog.error("Modules", r.message)
-            runningAction = null
+            actionLogRunning = false
         }.start()
+    }
+
+    // ---------------- action 输出整屏页（三级页，压在详情页之上） ----------------
+    // 输出可能上千行，列表卡片截断后用户无法判断失败原因 → 复刻 KSU 的整屏日志页。
+    val logTitle = actionLogTitle
+    if (logTitle != null) {
+        ModuleActionLogPager(
+            title = logTitle,
+            text = actionLogText,
+            isRunning = actionLogRunning,
+            failed = actionLogFailed,
+            onBack = { if (!actionLogRunning) actionLogTitle = null },
+            onClose = { actionLogTitle = null },
+        )
+        return
     }
 
     // ---------------- 详情页（二级页） ----------------
@@ -574,24 +614,18 @@ fun ModulePager(
                                 )
                             }
                         }
-                        // action / 撤销卸载的结果行：脚本输出只有此时能看到，故常驻直到下次操作。
+                        // 撤销卸载的结果行（只有一句结论，不需要整屏日志页）：常驻到下次操作。
                         actionMsg?.let { message ->
                             item {
                                 InstallResultCard(
-                                    installing = runningAction != null,
+                                    installing = false,
                                     zipName = null,
                                     error = if (actionFailed) message else null,
                                     raw = if (actionFailed) null else message,
-                                    onCopyRaw = { context.copyToClipboard("action 输出", message) },
+                                    onCopyRaw = { context.copyToClipboard("撤销卸载结果", message) },
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    title = if (runningAction != null) {
-                                        "正在运行 action…（最多 180s）"
-                                    } else if (actionFailed) {
-                                        "action 失败"
-                                    } else {
-                                        "action 输出"
-                                    },
-                                    icon = MiuixIcons.Symbol.Play.toImageVector(),
+                                    title = if (actionFailed) "撤销卸载失败" else "撤销卸载",
+                                    icon = MiuixIcons.Symbol.Undo.toImageVector(),
                                 )
                             }
                         }
