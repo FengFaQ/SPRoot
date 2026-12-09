@@ -1,6 +1,7 @@
 package com.sproot.manager.ui.pages
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -66,7 +67,13 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * 列表行全部用 miuix `*Preference`，**零图标、无分区标题、无 Column spacedBy**。
  *
  * 设置项全部是 SPRoot 自己的（KSU 的检查更新 / UI 模式 / 授权配置一个不留）：
- * 外观 → 模块简介 → Root 密钥 → 日志 → 原镜像备份 → AP 部署 → 引擎自检 → 工作目录 → 卸载 AP → 关于
+ * 外观 → 模块简介 → Root 密钥 → 日志 → 原镜像备份 → AP 部署 → Zygisk 组件 → 引擎自检 →
+ * 工作目录 → 卸载 AP → 关于
+ *
+ * 「Zygisk 组件」卡是**只读**的：数据全部来自 `apd selftest --json` 的 `zygisk` 检查项
+ * （apd 侧已实现 zygiskd 进程扫描、`module.prop` 版本读取、`package_config` 权限判定）。
+ * 内置组件的安装流程（ARCHIVE-2026-11-10 §6 的 B 步）尚未实现，按 §8「不假装能用」的纪律，
+ * 这里不画任何开关 —— 用户要装 Zygisk 只能到模块页手动装 zip。
  *
  * 「卸载 AP」是本页唯一的破坏性操作（KSU 对应 LKM 模式的卸载卡，标红并配二次确认）。
  * **注意 miuix 的 `titleColor` 形参类型是 `BasicComponentColors` 而不是 `Color`**，标红要写
@@ -417,6 +424,75 @@ fun SettingsPager(
                         }
                     }
 
+                    // Zygisk 组件（只读展示 apd 自检的 zygisk check）
+                    //
+                    // 数据源是 `apd selftest --json` 的 zygisk 检查项
+                    // （apd/src/selftest.rs:725-747），不是另起一套探测：apd 已经查了
+                    //   · 有没有 zygiskd 进程（NeoZygisk / OnyxZygisk 都用这个进程名）；
+                    //   · /data/adb/modules/*zygisk*/module.prop 的 version=；
+                    //   · /data/adb/ap/package_config 的存在性与权限位（0644 = 非 root 助手可读、仅 root 可写）。
+                    //
+                    // ⚠️ 纪律（ARCHIVE-2026-11-10 §8「不假装能用」）：本卡**只展示 apd 报的事实**，
+                    // 不放任何开关 —— 内置 Zygisk 的安装流程（B 步）尚未实现，
+                    // 画一个点不动的开关等于骗用户。
+                    Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
+                        val zygiskCheck = selfTest?.check("zygisk")
+                        if (zygiskCheck == null) {
+                            BasicComponent(
+                                title = "Zygisk 组件",
+                                summary = selfTest?.let {
+                                    "本次自检未提供 zygisk 检查项（apd 版本较旧）"
+                                } ?: "尚未运行 AP 自检；点上方「重跑 AP 自检」后再看这里",
+                            )
+                        } else {
+                            val kv = remember(zygiskCheck) { parseKeyValueDetail(zygiskCheck.detail) }
+                            val running = kv["running"] == "true"
+                            val pending = zygiskCheck.status == "pending"
+                            val unreadable = kv["readable"] == "false"
+                            // pending（stage=undeployed）是正常初始态：既不是通过也不是失败，必须中性色。
+                            val bad = !zygiskCheck.ok && !pending
+                            BasicComponent(
+                                title = "Zygisk 组件",
+                                titleColor = if (bad) {
+                                    BasicComponentDefaults.titleColor(colorScheme.error)
+                                } else {
+                                    BasicComponentDefaults.titleColor()
+                                },
+                                summary = when {
+                                    pending -> "待部署：先刷入修补后的镜像并部署 AP，之后这里才有意义"
+                                    zygiskCheck.ok -> "运行中 · ${kv["module"] ?: "-"} · ${kv["version"] ?: "-"}"
+                                    running && unreadable -> "zygiskd 已运行，但 package_config 权限不对（助手读不到排除列表）"
+                                    else -> "未运行：没有检测到 zygiskd 进程或 zygisk 模块"
+                                },
+                            )
+                            ZygiskKeyValueRow("检查结果", "${zygiskCheck.statusLabel}${if (zygiskCheck.critical) "（关键项）" else ""}")
+                            // apd 用 `{:?}` 打印 Option<u32> → 有进程时是 `Some(1234)`，没有时是 `None`
+                            ZygiskKeyValueRow(
+                                label = "zygiskd PID",
+                                value = kv["zygiskd_pid"]?.let { raw ->
+                                    raw.removePrefix("Some(").removeSuffix(")").takeIf { it != "None" } ?: "-"
+                                } ?: "-",
+                            )
+                            ZygiskKeyValueRow("模块", kv["module"] ?: "-", monospace = true)
+                            ZygiskKeyValueRow("版本", kv["version"] ?: "-")
+                            ZygiskKeyValueRow(
+                                label = "package_config",
+                                value = "${kv["package_config"] ?: "-"}（存在=${kv["exists"] ?: "-"} · " +
+                                    "权限=${kv["mode"] ?: "-"} · 可读=${kv["readable"] ?: "-"}）",
+                                monospace = true,
+                            )
+                            ZygiskKeyValueRow("APatch 兼容版本", kv["apatch_compat_version"] ?: "-")
+                            if (bad) {
+                                WarningCard(
+                                    message = "Zygisk 助手不可用：以内置组件提供 Zygisk 的安装入口尚未实现（见待办），" +
+                                        "当前可到「模块」页手动安装 NeoZygisk 的 zip。",
+                                    level = WarningLevel.Notice,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+
                     // 引擎自检
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         ArrowPreference(
@@ -509,3 +585,36 @@ fun SettingsPager(
 
 private fun dirSize(dir: java.io.File): Long =
     if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+// ---------------------------------------------------------------- Zygisk 组件卡
+
+/**
+ * 把 apd 自检 detail 里的单行 `key=value` 串拆成 map。
+ *
+ * apd `selftest.rs:735` 的 zygisk detail 形如
+ * `apatch_compat_version=10762 zygiskd_pid=Some(1234) running=true module=- version=- …`。
+ *
+ * ⚠️ 这里**故意按空白切**而不是写死字段顺序：apd 侧只要在 detail 里加一个键，
+ * 顺序就变；按 `key=value` 解析能自动适应。代价是值里不能有空格 ——
+ * 当前 9 个值全是路径/数字/布尔，没有空格（module.prop 路径带空格的情况 apd 会
+ * 原样塞进来，此时该字段被拆断，UI 退化成显示第一段，可接受）。
+ */
+private fun parseKeyValueDetail(detail: String): Map<String, String> =
+    detail.split(' ').mapNotNull { token ->
+        val idx = token.indexOf('=')
+        if (idx <= 0) null else token.substring(0, idx) to token.substring(idx + 1)
+    }.toMap()
+
+/** Zygisk 卡里的「标签 + 值」两行式，与 AuthPage 的 InfoLine 同构（跨文件 private 不可见，故本地复制） */
+@Composable
+private fun ZygiskKeyValueRow(label: String, value: String, monospace: Boolean = false) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
+        Text(text = label, fontSize = 12.sp, color = colorScheme.onSurfaceVariantSummary)
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            color = colorScheme.onSurface,
+            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+        )
+    }
+}

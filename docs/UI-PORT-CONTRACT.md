@@ -153,7 +153,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
-**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
+**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标；含「卸载 AP」破坏性入口与**只读**的「Zygisk 组件」卡 —— 数据取自 `apd selftest --json` 的 `zygisk` check，按 §8「不假装能用」不放任何开关）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）
 
 ## 6. 页面骨架模板（KSU 范式，必须遵守）
@@ -245,6 +245,15 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
   **密钥一删，旧修补镜像永久失配** → UI 必须二次确认且文案写全恢复途径（重新修补 + 刷入）。
   设置页的「卸载 AP」卡即此入口，`titleColor = colorScheme.error`，默认 `keepModules = true`。
 - **没有** `feature` 子命令 → KSU 设置页那 12 个内核 feature 开关一律不移植。
+- `apd selftest --json` → `{ok, stage, summary, checks:[{name, ok, critical, status, detail}]}`，
+  `status` 四态 `ok|fail|unknown|pending`（`pending` 在 `stage=undeployed` 时出现，`ok=true` 但**不是通过**，
+  必须显示成「待部署」且中性色）。客户端 `ApdSelfTest.Result` 已解析 `checks[]`：
+  `Result.checks: List<Check>`（惰性，`by lazy`）+ `Result.check(name): Check?`。
+  ⚠️ **不要用 `MiniJson.objectOf(stdout)["checks"]`** —— `MiniJson.parseFlatObject` 会跳过嵌套值
+  （`MiniJson.kt:172`），数组拿不到；`ApdSelfTest.extractChecksArray(stdout)` 先按括号配平切出原文，
+  再交给 `MiniJson.arrayOfObjects`。checks 原文单独存 `checksRaw`（`raw` 被截断到 4000 字符装不下 21 条）。
+  设置页「Zygisk 组件」卡读的就是其中的 `zygisk` 项（detail 是单行 `key=value`，
+  由 `parseKeyValueDetail` 按空白切成 map；`zygiskd_pid` 是 Rust `{:?}` 形态 `Some(1234)`/`None`，要剥壳）。
 - **没有**分区（slot_a/slot_b）/ 安装方式 / LKM 概念 → 修补页只处理用户显式选择的单个 boot.img。
 
 ## 8. 交付要求

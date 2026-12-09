@@ -19,6 +19,33 @@ object ApdSelfTest {
     private const val PREFS = "sproot_apd_selftest"
     private const val TAG = "ApdSelfTest"
 
+    /**
+     * 单条自检项（`apd selftest --json` 的 `checks[]` 元素）。
+     *
+     * `status` 是 apd 给的**四态**（见 `apd/src/selftest.rs` 顶部注释）：
+     *  - `ok`      通过；
+     *  - `fail`    未通过；
+     *  - `unknown` 无法判定 —— **不是通过**（"could not be determined — not a pass"）；
+     *  - `pending` 尚未适用（`stage=undeployed` 时），此时 `ok=true` 但要显示成"待部署"，
+     *              不能画成绿色对勾，否则用户以为组件已经在工作。
+     */
+    data class Check(
+        val name: String,
+        val ok: Boolean,
+        val critical: Boolean,
+        val status: String,
+        val detail: String,
+    ) {
+        val statusLabel: String
+            get() = when (status) {
+                "ok" -> "通过"
+                "fail" -> "未通过"
+                "unknown" -> "无法判定"
+                "pending" -> "待部署"
+                else -> if (ok) "通过" else "未通过"
+            }
+    }
+
     data class Result(
         val stage: String,
         val exitCode: Int,
@@ -26,6 +53,14 @@ object ApdSelfTest {
         val summary: String,
         val raw: String,
         val at: Long,
+        /**
+         * `checks[]` 的原始 JSON 数组子串。
+         *
+         * 为什么不从 [raw] 里解析：`raw` 被截断到 4000 字符（含 stderr），而 apd 一次自检
+         * 有 21 条检查项、detail 里带完整路径，装不下。这里单独留一份原文，
+         * [checks] 再惰性解析，两处互不干扰。
+         */
+        val checksRaw: String = "",
     ) {
         val stageLabel: String
             get() = when (stage) {
@@ -46,6 +81,17 @@ object ApdSelfTest {
         /** 正常初始态：AP 未部署（exit 0）或内核未刷补丁导致提权被拒（exit 125） */
         val isNormalInitialState: Boolean
             get() = stage == "undeployed" || stage == "escalation_failed"
+
+        /**
+         * 解析后的检查项列表。
+         *
+         * 惰性：设置页只在展开「Zygisk 组件」时读它，且 [load] 从 SharedPreferences
+         * 反序列化时不该付解析成本。[checksRaw] 为空（旧记录 / 非 JSON 输出）→ 空列表。
+         */
+        val checks: List<Check> by lazy { ApdSelfTest.parseChecks(checksRaw) }
+
+        /** 按名字取一条检查项，找不到返回 null（apd 版本不同会有增删，调用方必须容忍） */
+        fun check(name: String): Check? = checks.firstOrNull { it.name == name }
 
         fun describe(): String = buildString {
             append("stage=").append(stage).append("（").append(stageLabel).append("），exit=")
@@ -71,6 +117,7 @@ object ApdSelfTest {
             summary = prefs.getString("summary", "") ?: "",
             raw = prefs.getString("raw", "") ?: "",
             at = prefs.getLong("at", 0L),
+            checksRaw = prefs.getString("checks", "") ?: "",
         )
     }
 
@@ -82,6 +129,7 @@ object ApdSelfTest {
             .putString("summary", result.summary)
             .putString("raw", result.raw)
             .putLong("at", result.at)
+            .putString("checks", result.checksRaw)
             .apply()
     }
 
@@ -141,6 +189,54 @@ object ApdSelfTest {
             summary = summary.take(500),
             raw = (stdout + if (result.stderr.isNotBlank()) "\n[stderr]\n" + result.stderr else "").take(4000),
             at = System.currentTimeMillis(),
+            checksRaw = extractChecksArray(stdout),
         )
     }
+
+    /**
+     * 从 `selftest --json` 输出里截出 `"checks": [ … ]` 的数组子串。
+     *
+     * 不能直接 `MiniJson.objectOf(stdout)["checks"]`：`parseFlatObject` 会**跳过嵌套**，
+     * 见 `MiniJson.kt:172`（`if (rawValue.startsWith("{") || rawValue.startsWith("[")) return@forEach`）。
+     * 所以先按括号配平手工切出来，再交给 `MiniJson.arrayOfObjects`。
+     *
+     * 找不到 `checks` 键（apd 版本旧了、或输出根本不是 JSON）→ 返回空串，UI 走"未提供检查项"分支。
+     */
+    internal fun extractChecksArray(stdout: String): String {
+        val key = stdout.indexOf("\"checks\"")
+        if (key < 0) return ""
+        val open = stdout.indexOf('[', key)
+        if (open < 0) return ""
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in open until stdout.length) {
+            val c = stdout[i]
+            when {
+                escaped -> escaped = false
+                inString && c == '\\' -> escaped = true
+                c == '"' -> inString = !inString
+                inString -> Unit
+                c == '[' -> depth++
+                c == ']' -> {
+                    depth--
+                    if (depth == 0) return stdout.substring(open, i + 1)
+                }
+            }
+        }
+        // 没配平（输出被截断）→ 宁可返回空，也不要把半截数组塞给解析器
+        return ""
+    }
+
+    private fun parseChecks(checksRaw: String): List<Check> =
+        MiniJson.arrayOfObjects(checksRaw).map { row ->
+            Check(
+                name = row["name"] ?: "",
+                // apd 用 serde 写布尔，MiniJson 的 parseFlatObject 只按标量取 → 得到的是 "true"/"false"
+                ok = row["ok"].equals("true", ignoreCase = true),
+                critical = row["critical"].equals("true", ignoreCase = true),
+                status = row["status"] ?: "",
+                detail = row["detail"] ?: "",
+            )
+        }.filter { it.name.isNotBlank() }
 }
