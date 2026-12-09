@@ -227,6 +227,38 @@ object ApdClient {
         timeoutSec = 120,
     )
 
+    /**
+     * 卸载 AP：删除部署链（`apd undeploy [--keep-modules]`）。
+     *
+     * ## 为什么用引导器执行，而不是已部署的 `/data/adb/apd`
+     * `apd/src/deploy.rs` 的 `undeploy()` 最后一步是删掉 `DAEMON_PATH`（= `/data/adb/apd`）
+     * 本身。若拿它当执行体，就是「运行中的二进制 unlink 自己」——Linux 上可行（inode
+     * 存活到退出），但一旦中途失败，剩下的就是半删状态。改用 `nativeLibraryDir/libapd.so`
+     * 当执行体，`/data/adb/apd` 就只是纯删除目标，语义干净。
+     *
+     * ## 破坏性（KDoc 必须写清，UI 也必须二次确认）
+     * 按 `undeploy()` 的实现顺序，它会删：`bin/su` 符号链接 → `/data/<key前16位>` 隐藏目录
+     * → **`/data/adb/sproot/key`（唯一的内核密钥，删掉后旧修补镜像永久失配）** →
+     * `/data/adb/sproot/` 整目录 → `bin/{busybox,resetprop,magiskpolicy}` 与模块脚本用的
+     * `apd` 符号链接 → `[--keep-modules 不给时]` modules / modules_update / metamodule →
+     * 工作目录 `/data/adb/ap/` → 最后 `/data/adb/apd`。
+     *
+     * 因此本方法**仅供用户显式确认后调用**，恢复唯一途径是重新修补 boot 镜像并刷入。
+     *
+     * @param keepModules 真（推荐 / UI 默认）：保留 `/data/adb/modules*` 与 metamodule 目录，
+     *   即用户装过的模块数据不丢；假则连模块一起清空。
+     */
+    fun undeployApd(context: Context, superKey: String, keepModules: Boolean): Result = rootExec(
+        context = context,
+        superKey = superKey,
+        command = buildList {
+            add(apdBootstrap(context).absolutePath)
+            add("undeploy")
+            if (keepModules) add("--keep-modules")
+        },
+        timeoutSec = 120,
+    )
+
     /** 便捷：root-exec 包裹 `apd <subcommand...>`（命令路径部署后优先 /data/adb/apd，由 root 执行） */
     fun apd(
         context: Context,

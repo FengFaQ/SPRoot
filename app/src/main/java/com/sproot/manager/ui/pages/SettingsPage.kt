@@ -65,7 +65,12 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * 列表行全部用 miuix `*Preference`，**零图标、无分区标题、无 Column spacedBy**。
  *
  * 设置项全部是 SPRoot 自己的（KSU 的检查更新 / UI 模式 / 授权配置一个不留）：
- * 外观 → 模块简介 → Root 密钥 → 日志 → 原镜像备份 → AP 部署 → 引擎自检 → 工作目录 → 关于
+ * 外观 → 模块简介 → Root 密钥 → 日志 → 原镜像备份 → AP 部署 → 引擎自检 → 工作目录 → 卸载 AP → 关于
+ *
+ * 「卸载 AP」是本页唯一的破坏性操作（KSU 对应 LKM 模式的卸载卡，用 `titleColor = error`
+ * 标红并配二次确认）。SPRoot 的 [ApdClient.undeployApd] 会按 `apd/src/deploy.rs` 的顺序
+ * 逐项删除部署物，其中 `/data/adb/sproot/key` 一删，旧修补镜像就永久失配 —— 确认框文案
+ * 必须把这条写全，不能只说「卸载」。
  */
 @Composable
 fun SettingsPager(
@@ -93,6 +98,10 @@ fun SettingsPager(
     var selfTestRunning by remember { mutableStateOf(false) }
     var patchDirBytes by remember { mutableStateOf(0L) }
     var execKeysBytes by remember { mutableStateOf(0L) }
+    // 卸载 AP：破坏性操作，只在用户二次确认后执行（见 ApdClient.undeployApd 的 KDoc）
+    var showUndeployConfirm by remember { mutableStateOf(false) }
+    var undeploying by remember { mutableStateOf(false) }
+    var undeployResult by remember { mutableStateOf<String?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
@@ -162,6 +171,47 @@ fun SettingsPager(
             }
         },
         onDismiss = { showDeleteBackup = null },
+    )
+
+    // 卸载 AP 的二次确认。文案必须把不可逆后果写全：apd undeploy() 会删掉内核密钥，
+    // 之后旧修补镜像再也提不了权，唯一恢复途径是重新修补并刷入。
+    ConfirmDialog(
+        show = showUndeployConfirm,
+        title = "卸载 AP",
+        message = "将删除 /data/adb/apd、bin/su、工作目录与 Root 密钥（/data/adb/sproot/key）。" +
+            "密钥删除后，已修补的 boot 镜像将永久无法提权，必须重新修补并刷入才能恢复。" +
+            "已安装模块的数据会保留（--keep-modules）。确定卸载？",
+        confirmText = "卸载",
+        onConfirm = {
+            showUndeployConfirm = false
+            if (undeploying) return@ConfirmDialog
+            undeploying = true
+            undeployResult = "卸载中…"
+            Thread {
+                val k = runCatching { store.getOrCreateRootKey() }.getOrNull()
+                if (k == null) {
+                    undeployResult = "失败：Root 密钥不可用"
+                    undeploying = false
+                    return@Thread
+                }
+                val r = ApdClient.undeployApd(context, k, keepModules = true)
+                undeployResult = buildString {
+                    append("exit=").append(r.exitCode).append("（").append(r.describe()).append("）")
+                    if (r.stdout.isNotBlank()) append("\n").append(r.stdout.trim())
+                    if (r.stderr.isNotBlank()) append("\nstderr: ").append(r.stderr.trim())
+                }
+                // 部署链已拆，AP 状态需要重探（可能已变成「仅内置引导器」）
+                apdStatus = runCatching { ApdClient.status(context) }.getOrNull()
+                apdMismatch = runCatching { ApdClient.versionMismatchHint(context) }.getOrNull()
+                if (r.ok) {
+                    AppLog.warn("Settings", "已卸载 AP（undeploy --keep-modules）：内核密钥已删除，旧修补镜像失效")
+                } else {
+                    AppLog.error("Settings", "卸载 AP 失败：exit=${r.exitCode}")
+                }
+                undeploying = false
+            }.start()
+        },
+        onDismiss = { showUndeployConfirm = false },
     )
 
     Scaffold(
@@ -410,6 +460,22 @@ fun SettingsPager(
                                     cleanMsg = "已清理 ${Capabilities.formatBytes(freed)}（cache/patch + files/exec-keys）"
                                     AppLog.info("Settings", "工作目录清理：释放 ${Capabilities.formatBytes(freed)}")
                                 }.start()
+                            },
+                        )
+                    }
+
+                    // 卸载 AP（破坏性；KSU 把「卸载」单独放一张卡并用红字，这里照抄该版式）
+                    Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
+                        ArrowPreference(
+                            title = if (undeploying) "卸载中…" else "卸载 AP",
+                            titleColor = colorScheme.error,
+                            summary = undeployResult
+                                ?: "删除 /data/adb/apd、bin/su、工作目录与 Root 密钥；模块数据保留。" +
+                                "卸载后旧修补镜像永久失效，需重新修补刷入。",
+                            enabled = !undeploying && !deploying,
+                            onClick = {
+                                if (undeploying || deploying) return@ArrowPreference
+                                showUndeployConfirm = true
                             },
                         )
                     }

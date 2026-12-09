@@ -223,7 +223,15 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
   **仍然没有** `install_status` / `webui` / `update_url`，`ModuleInfo.installStatus` 在真实数据里恒为空串。
   `module undo-uninstall <id>`（60s）与 `module action <id>`（180s，脚本输出即输出、不保证 JSON）
   已封装为 `ModuleRepository.undoUninstall` / `runAction`。
-- `apd deploy` / `undeploy` / `version --json` / `daemon`（`daemon` 仅 rc 可调，管理器不得拉起）。
+- `apd deploy` / `undeploy [--keep-modules]` / `version --json` / `daemon`（`daemon` 仅 rc 可调，管理器不得拉起）。
+  客户端封装：`ApdClient.deployApd(context, superKey, sourceDir)`（120s，**用 nativeLibraryDir 的引导器执行**，
+  因为此时 `/data/adb/apd` 还不存在）、`ApdClient.undeployApd(context, superKey, keepModules)`（120s，
+  同样用引导器执行 —— `undeploy()` 最后一步就删 `/data/adb/apd`，拿它当执行体等于「运行中删自己」）。
+  `undeploy()` 的删除顺序（`apd/src/deploy.rs`）：`bin/su` → `/data/<key 前 16 位>` 隐藏目录 →
+  **`/data/adb/sproot/key`** → `/data/adb/sproot/` → `bin/{busybox,resetprop,magiskpolicy}` 与模块脚本用的
+  `apd` 符号链接 → 模块目录（**仅在未给 `--keep-modules` 时**）→ 工作目录 `/data/adb/ap/` → `/data/adb/apd`。
+  **密钥一删，旧修补镜像永久失配** → UI 必须二次确认且文案写全恢复途径（重新修补 + 刷入）。
+  设置页的「卸载 AP」卡即此入口，`titleColor = colorScheme.error`，默认 `keepModules = true`。
 - **没有** `feature` 子命令 → KSU 设置页那 12 个内核 feature 开关一律不移植。
 - **没有**分区（slot_a/slot_b）/ 安装方式 / LKM 概念 → 修补页只处理用户显式选择的单个 boot.img。
 
