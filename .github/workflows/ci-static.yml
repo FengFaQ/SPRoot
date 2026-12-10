@@ -64,6 +64,11 @@ jobs:
             python3 "quality/static/$f"
             echo "$f PASS"
           done
+          # check_kt_syntax.py 自己出过一次假绿（2026-12-10，run 48479158002）：
+          # 进入块注释时没把 depth 置 1，于是 KDoc 里写一句 `扫 \`apd/**\` 零命中`
+          # 就再开一层、结尾 `*/` 只关内层，检查器认为干净而编译器报
+          # `Unclosed comment`。自检里的第一条用例钉的就是这个形态。
+          python3 quality/static/check_kt_syntax.py --self-test
 
       - name: 局部函数调用早于声明（kt_local_fn_order，Kotlin 硬错误）
         run: |

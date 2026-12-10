@@ -10,13 +10,18 @@
   1. 普通字符串 / 字符字面量 / 三引号字符串 是否闭合；
   2. `()` `[]` `{}` 是否配对（忽略字符串、注释内的括号）；
   3. 块注释是否闭合（**按 Kotlin 嵌套语义**：注释里的 `/*` 会再开一层——KDoc 里写
-     `/data/adb/*` 这类路径就会踩到，真实事故 run 42809437255）；
+     `/data/adb/*` 或 ``扫 `apd/**` `` 这类路径就会踩到，真实事故 run 42809437255 与
+     run 48479158002）。注意这条检查曾经**自己是坏的**：进入块注释时没有把深度置 1，
+     于是 KDoc 的 `/**` 只算"进入注释"，正文里的 `/**` 算第 1 层，结尾 `*/` 减到 0 →
+     检查器认为闭合，编译器却认为整个文件剩余部分都在注释里。已修，并补了自检用例
+     （见 `--self-test` 的第一条）。
   4. **字符串字面量后紧跟标识符/`$`**（= 极可能漏转义的嵌套双引号）：
      `"$A 与 "$B" 均在"` 在词法上被切成 3 个字符串，括号/引号都是平衡的，
      编译器才会报 "unexpected token"。本检查专门拦这一类（真实事故形态）。
 
 用法：
     python3 quality/static/check_kt_syntax.py [--root app/src/main/java]
+    python3 quality/static/check_kt_syntax.py --self-test
 退出码：0 = 通过；1 = 发现问题（逐条打印 file:line）。
 """
 import argparse
@@ -128,6 +133,14 @@ def check_file(path):
             continue
         if c == "/" and nxt == "*":
             in_block_comment = True
+            # 真实事故（2026-12-10，run 48479158002）：这里原本**没有**把深度置 1，
+            # 于是 KDoc 开头的 `/**` 只被当成"进入注释、深度 0"。KDoc 正文里写一句
+            # ``扫 `apd/**` 零命中`` 会再开一层（深度 1），结尾那个 `*/` 把深度减回 0
+            # —— 检查器认为注释正常收尾，而编译器认为 `/**` 还在开、`apd/**` 开到第 2
+            # 层、`*/` 只关到第 1 层，**整个文件的剩余部分都在注释里**，报
+            # `Syntax error: Unclosed comment.`。ci-static 当时是绿的，编译才红。
+            # 深度必须从 1 起步，才能与 Kotlin 的嵌套注释语义一致。
+            block_depth = 1
             i += 2
             continue
         if src.startswith('"""', i):
@@ -183,10 +196,95 @@ def check_file(path):
     return problems
 
 
+def _check_source(src):
+    """把一段源码字符串当作临时 .kt 文件交给 `check_file`，返回 problems。"""
+    import tempfile
+
+    fd, path = tempfile.mkstemp(suffix=".kt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(src)
+        return check_file(path)
+    finally:
+        os.unlink(path)
+
+
+# 自检用例：(名字, 源码, 期望是否有问题)
+SELF_TEST_CASES = [
+    (
+        "Kotlin 注释可嵌套：KDoc 里写 `apd/**` 会再开一层",
+        "package x\n\n/**\n * 扫 `apd/**` 零命中。\n */\nobject A\n",
+        True,
+    ),
+    (
+        "正常 KDoc 收尾",
+        "package x\n\n/**\n * 正常注释。\n */\nobject A\n",
+        False,
+    ),
+    (
+        "行注释里的 /* 不生效",
+        "package x\n\n// 扫 apd/** 零命中\nobject A\n",
+        False,
+    ),
+    (
+        "漏转义的嵌套双引号",
+        'package x\n\nval s = "$A 与 "$B" 均"\n',
+        True,
+    ),
+    (
+        "合法的 ${...} 模板里嵌字符串",
+        'package x\n\nval s = "${fields["uid"] ?: "?"}"\n',
+        False,
+    ),
+    (
+        "括号不配对",
+        "package x\n\nfun f() {\n    g(\n}\n",
+        True,
+    ),
+    (
+        "三引号未闭合",
+        'package x\n\nval s = """abc\n',
+        True,
+    ),
+]
+
+
+def self_test():
+    print("check_kt_syntax --self-test：%d 个用例" % len(SELF_TEST_CASES))
+    failed = 0
+    for name, src, want_bad in SELF_TEST_CASES:
+        problems = _check_source(src)
+        got_bad = bool(problems)
+        ok = got_bad == want_bad
+        if not ok:
+            failed += 1
+        print(
+            "  %-52s 期望%s  %s%s"
+            % (
+                name,
+                "有问题" if want_bad else "干净",
+                "OK" if ok else "**FAIL**",
+                "" if ok else "  实际=%r" % (problems,),
+            )
+        )
+    print(
+        "汇总：%d 个用例，%d 个不符合预期"
+        % (len(SELF_TEST_CASES), failed)
+    )
+    if failed:
+        print("RESULT: SELF-TEST FAIL")
+        return 1
+    print("RESULT: SELF-TEST PASS（正样本干净、坏样本各自被抓）")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Kotlin 字符串/括号配对自检")
     ap.add_argument("--root", default=DEFAULT_ROOT, help="扫描根目录（默认 app/src/main/java）")
+    ap.add_argument("--self-test", action="store_true", help="只跑内置用例（证明检查器会红也会绿）")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
     if not os.path.isdir(args.root):
         print("::error::扫描目录不存在：%s" % args.root)
         return 1

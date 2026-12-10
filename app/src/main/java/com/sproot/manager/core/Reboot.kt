@@ -8,7 +8,7 @@ import android.os.PowerManager
  * 与 `ui/util/KsuCli.kt::reboot(reason)` 的执行方式，但换成 SPRoot 的执行通道。
  *
  * 为什么不是 apd 子命令：`apd/src/cli.rs` 的 `enum Commands` 里没有 reboot，
- * 全仓 `apd/**` 扫 `soft-reboot|powerctl|svc power|/system/bin/reboot` 零命中。
+ * 整个 apd 目录源码扫 `soft-reboot|powerctl|svc power|/system/bin/reboot` 也是零命中。
  * 重启是 Android 自身的能力（`svc` / `reboot` 需要 `android.permission.REBOOT`，
  * 本 App 不申请该权限），所以只能借 root 通道执行系统二进制 —— 这正是
  * [ApdClient.rootExec] 的用途（argv 数组，不经 shell，不拼字符串）。
