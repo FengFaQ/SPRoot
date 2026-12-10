@@ -158,29 +158,62 @@ def main():
 
         # ── check_builtin_assets：manifest 哈希漂移 ─────────────────────
         # 参数名是 --root（该脚本按 root 拼 app/builtin-components.json）。
-        # must_contain 必须钉住**漂移**这条断言，否则"缺字段/文件不存在"也能让它退 1，
-        # 我们就会以为哈希比对是活的、其实它可能根本没跑。
-        d = os.path.join(tmp, "ba"); os.makedirs(d)
+        # 该门禁 2026-12-10 起自带 --self-test（9 个坏样本，含清单↔磁盘↔Kotlin 三方
+        # 比对），此处保留**外部调用形态**的用例：验证换个 --root 指向别处时门禁
+        # 照样能红/能绿，与内置自检不重复。
+        # 夹具必须随门禁的 REQUIRED_FIELDS 一起长：少一个字段就让它在 [field] 上
+        # 先红，本用例就会假失败（2026-12-10 实测踩到，属探针自身腐烂）。
+        d = os.path.join(tmp, "ba")
+        os.makedirs(d)
         os.makedirs(os.path.join(d, "app", "src", "main", "assets", "builtin"))
         open(os.path.join(d, "app", "src", "main", "assets", "builtin", "x.zip"),
              "wb").write(b"abc")
         manifest = os.path.join(d, "app", "builtin-components.json")
-        open(manifest, "w", encoding="utf-8").write(
-            '{"schema":1,"components":[{"id":"x","name":"X","version":"v1",'
-            '"file":"app/src/main/assets/builtin/x.zip","size":3,'
-            '"sha256":"0000000000000000000000000000000000000000000000000000000000000000",'
-            '"license":"MIT","source_url":"u","license_url":"u2"}]}\n')
+        kotlin_dir = os.path.join(d, "app", "src", "main", "java", "com", "sproot",
+                                  "manager", "core")
+        os.makedirs(kotlin_dir, exist_ok=True)
+
+        def _write_builtin_fixture(sha):
+            kotlin_src = (
+                "package com.sproot.manager.core\n"
+                "object BuiltinComponents {\n"
+                "    val COMPONENTS: List<Component> = listOf(\n"
+                "        Component(\n"
+                '            id = "x",\n'
+                '            name = "X",\n'
+                '            version = "v1",\n'
+                "            versionCode = 1,\n"
+                '            moduleId = "m",\n'
+                '            assetName = "x.zip",\n'
+                "            size = 3L,\n"
+                '            sha256 = "' + sha + '",\n'
+                '            license = "MIT",\n'
+                '            licenseUrl = "u2",\n'
+                '            sourceUrl = "u",\n'
+                '            notes = "n",\n'
+                "            injectMountDevice = false,\n"
+                "        ),\n"
+                "    )\n"
+                "}\n")
+            with open(os.path.join(kotlin_dir, "BuiltinComponents.kt"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(kotlin_src)
+            with open(manifest, "w", encoding="utf-8") as fh:
+                fh.write(
+                    '{"schema":1,"components":[{"id":"x","name":"X","version":"v1",'
+                    '"version_code":1,"module_id":"m",'
+                    '"file":"app/src/main/assets/builtin/x.zip","size":3,'
+                    '"sha256":"' + sha + '",'
+                    '"license":"MIT","license_url":"u2","source_url":"u",'
+                    '"notes":"n","inject_mount_device":false}]}\n')
+
+        _write_builtin_fixture("0" * 64)
         results.append(case("builtin_assets 负样本：sha256 漂移", "check_builtin_assets.py",
                             ["--root", d], True, must_contain="sha256 漂移"))
 
-        # 反向：把清单改成真实 sha256 就必须放行（证明它不是无脑拒）
+        # 反向：把清单与 Kotlin 都改成真实 sha256 就必须放行（证明它不是无脑拒）
         import hashlib
-        real = hashlib.sha256(b"abc").hexdigest()
-        open(manifest, "w", encoding="utf-8").write(
-            '{"schema":1,"components":[{"id":"x","name":"X","version":"v1",'
-            '"file":"app/src/main/assets/builtin/x.zip","size":3,'
-            '"sha256":"' + real + '",'
-            '"license":"MIT","source_url":"u","license_url":"u2"}]}\n')
+        _write_builtin_fixture(hashlib.sha256(b"abc").hexdigest())
         results.append(case("builtin_assets 正样本：sha256 与清单一致",
                             "check_builtin_assets.py", ["--root", d], False))
     finally:

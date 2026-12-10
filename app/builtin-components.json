@@ -16,7 +16,8 @@
       "upstream": "https://github.com/JingMatrix/NeoZygisk",
       "license": "GPL-3.0",
       "license_url": "https://www.gnu.org/licenses/gpl-3.0.html",
-      "notes": "原样分发官方 release（module.prop: id=zygisksu, versionCode=289）；不修改源码/脚本"
+      "notes": "官方 release 原样分发（module.prop: id=zygisksu, versionCode=289）；不修改源码/脚本",
+      "inject_mount_device": false
     },
     {
       "id": "mountify",
@@ -31,7 +32,8 @@
       "upstream": "https://github.com/backslashxx/mountify",
       "license": "Unlicense",
       "license_url": "https://unlicense.org/",
-      "notes": "公有领域（module.prop: id=mountify, versionCode=205）；原样分发，安装后由 App 注入 APatch 配置（B 步）"
+      "notes": "公有领域（module.prop: id=mountify, versionCode=205）；zip 原样分发，装完后由 App 注入 MOUNT_DEVICE_NAME=\"APatch\"",
+      "inject_mount_device": true
     }
   ]
 }
