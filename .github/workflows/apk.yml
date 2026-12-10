@@ -289,7 +289,9 @@ jobs:
             echo "::error::APK 内出现已作废的 libskpatchjni.so"; exit 1
           fi
           # NOTICE / 许可证断言：第三方声明与 GPL-3.0、AGPL-3.0 全文必须随包
-          for asset in assets/NOTICE assets/init.sproot.rc assets/licenses/NOTICE assets/licenses/LICENSE assets/licenses/GPL-3.0.txt assets/licenses/AGPL-3.0.txt assets/NOTICE-APK.md; do
+          # 内置组件 zip 也必须随包：设置页「内置组件」直接从 assets 读它们，
+          # 漏包的话运行期 assets.open() 当场抛异常（用户只看到安装失败）。
+          for asset in assets/NOTICE assets/init.sproot.rc assets/licenses/NOTICE assets/licenses/LICENSE assets/licenses/GPL-3.0.txt assets/licenses/AGPL-3.0.txt assets/NOTICE-APK.md assets/builtin/neozygisk-v2.4.zip assets/builtin/mountify-205.zip; do
             if unzip -l "$APK" | grep -q "$asset"; then
               echo "OK $asset present"
             else
@@ -319,7 +321,7 @@ jobs:
       # docs/NEW-DOC-06:290/291/306/343 一直把它当作已落地门禁引用，但该文件
       # 此前**从未存在** —— 文档承诺的门禁是空的。此处补实现并真正执行。
       # 断言：native 齐全 + 仅 arm64-v8a + AArch64/许可全文/随包 rc 结构/
-      #      版本一致性/作废旧名/sha256 锁定（见脚本 docstring）。
+      #      版本一致性/作废旧名/sha256 锁定/内置组件随包（见脚本 docstring）。
       # 先跑 --self-test 证明每条断言都能在合成坏 APK 上变红，再校验真 APK。
       - name: APK payload gate (check_apk_payload.py)
         run: |
@@ -335,10 +337,11 @@ jobs:
           fi
           if [ -n "$EXPECT" ]; then
             python3 "$GATE" "$APK" --expect-commit "$EXPECT" --lock app/native.lock.json \
-              | tee /tmp/apk-payload.log
+              --builtin app/builtin-components.json | tee /tmp/apk-payload.log
           else
             echo "::warning::APK 内无 assets/apd-version.txt → 跳过 commit 一致性断言"
-            python3 "$GATE" "$APK" --lock app/native.lock.json | tee /tmp/apk-payload.log
+            python3 "$GATE" "$APK" --lock app/native.lock.json \
+              --builtin app/builtin-components.json | tee /tmp/apk-payload.log
           fi
           grep -q "RESULT: ALL PASS" /tmp/apk-payload.log || {
             echo "::error::APK 载荷门禁未 ALL PASS"; exit 1; }

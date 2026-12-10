@@ -432,12 +432,19 @@ where
 }
 
 /// Get common environment variables for script execution
+///
+/// `APATCH_VER_CODE` deliberately reports [`defs::APATCH_SCRIPT_VER_CODE`], not
+/// `defs::VERSION_CODE`: module scripts gate on the manager's version code to
+/// decide whether host features exist, and packing SPRoot's own build number
+/// (`git rev-list --count HEAD`) there made every packaged module abort. See the
+/// constant's doc comment for the per-module thresholds and why 11170 is the
+/// chosen value.
 pub fn get_common_script_envs(module_id: Option<&str>) -> Vec<(&'static str, String)> {
     let mut envs = vec![
         ("ASH_STANDALONE", "1".to_string()),
         ("APATCH", "true".to_string()),
         ("APATCH_VER", defs::VERSION_NAME.to_string()),
-        ("APATCH_VER_CODE", defs::VERSION_CODE.to_string()),
+        ("APATCH_VER_CODE", defs::APATCH_SCRIPT_VER_CODE.to_string()),
         (
             "PATH",
             module_script_path(&env_var("PATH").unwrap_or_default()),
@@ -2331,6 +2338,34 @@ mod tests {
             envs.iter().any(|(k, v)| *k == "AP_MODULE" && v == "mymod"),
             "{envs:?}"
         );
+    }
+
+    /// `APATCH_VER_CODE` is what module scripts gate on, and both packaged
+    /// built-in modules abort below their own thresholds (NeoZygisk 10762,
+    /// Mountify 11170). Pin the value *and* prove it is decoupled from
+    /// `VERSION_CODE` — reporting the build number here was the bug that made
+    /// every built-in module install fail on device.
+    #[test]
+    fn script_env_reports_apatch_ver_code_not_build_number() {
+        let envs = get_common_script_envs(None);
+        let code = envs
+            .iter()
+            .find(|(k, _)| *k == "APATCH_VER_CODE")
+            .map(|(_, v)| v.as_str())
+            .expect("APATCH_VER_CODE must be exported to module scripts");
+        let parsed: i32 = code.parse().expect("APATCH_VER_CODE must be an integer");
+        assert!(
+            parsed >= 11170,
+            "APATCH_VER_CODE {parsed} < 11170: Mountify would abort or lose metamodule mode"
+        );
+        assert_eq!(code, defs::APATCH_SCRIPT_VER_CODE);
+        assert_ne!(
+            code,
+            defs::VERSION_CODE,
+            "APATCH_VER_CODE must not be the build number"
+        );
+        // The `-V` surface is a different contract and stays at 10762.
+        assert_eq!(defs::APATCH_COMPAT_VERSION.to_string(), "10762");
     }
 }
 

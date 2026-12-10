@@ -37,6 +37,11 @@ V  **版本一致性**：``assets/apd-version.txt`` 的 ``commit=`` 必须与调
 K  **作废旧名不出现**：``libskpatchjni.so``（旧命名）不得在 APK 内。
 S  **可选 sha256 锁定**：``--lock app/native.lock.json`` 时，APK 内 native 的
    sha256 必须与锁定表一致（可复现构建）。
+B  **内置组件随包（可选）**：``--builtin app/builtin-components.json`` 时，清单里
+   每个组件的 zip 必须在 ``assets/builtin/`` 下、且 sha256 与清单一致；反向再断言
+   ``assets/builtin/`` 里没有**清单未登记**的 .zip（防私货）。这是「设置 → 内置组件」
+   的数据源，zip 漏包会让安装入口在真机上直接失败。`builtin-components.json` 本身
+   在 ``app/`` 目录、**不在** assets 里，故只能由调用方把清单传进来。
 
 关键设计：**不调用 unzip / readelf 外部命令**——直接读 zip 中央目录 + 解析 ELF
 头。这样本地（Windows/Linux 都可）与 CI 行为一致，且不依赖工具版本差异。
@@ -45,7 +50,8 @@ S  **可选 sha256 锁定**：``--lock app/native.lock.json`` 时，APK 内 nati
 用法
 ═══════════════════════════════════════════════════════════════════════════
     python3 quality/static/check_apk_payload.py PATH/TO/app-release.apk \\
-        [--expect-commit SHA] [--lock app/native.lock.json] [--json]
+        [--expect-commit SHA] [--lock app/native.lock.json] \\
+        [--builtin app/builtin-components.json] [--json]
     python3 quality/static/check_apk_payload.py --self-test
 
 退出码：0 = ALL PASS；1 = 载荷不合格；2 = 用法/输入错误。
@@ -91,6 +97,10 @@ NOTICE_PHRASES = ["magiskboot", "SKRoot", "AGPL-3.0", "GPL-3.0"]
 
 OBSOLETE_ENTRIES = ["libskpatchjni.so"]
 
+# 内置模块组件在 APK 内的目录（`app/src/main/assets/builtin/` → `assets/builtin/`）。
+# 清单是 `app/builtin-components.json`，由 `--builtin` 传入；不传则跳过这一族断言。
+BUILTIN_PREFIX = "assets/builtin/"
+
 
 class ApkError(Exception):
     """用法/输入错误（非载荷问题）。"""
@@ -119,6 +129,7 @@ def check_apk(
     zf: zipfile.ZipFile,
     expect_commit: str | None = None,
     lock: dict | None = None,
+    builtin: list[dict] | None = None,
 ) -> list[tuple[str, bool, str]]:
     checks: list[tuple[str, bool, str]] = []
     names = set(zf.namelist())
@@ -243,6 +254,59 @@ def check_apk(
             ),
         )
 
+    # ── B. 内置模块组件随包（清单 ↔ APK 双向）──────────────────────────────
+    # 这两个 zip 是「设置 → 内置组件」的数据源：只入仓不进 APK 的话，运行时
+    # assets.open() 直接抛异常。故对清单里每个组件断言 APK 内有同名条目且
+    # sha256 与清单一致，再反向断言 assets/builtin/ 下没有未登记的 .zip。
+    if builtin is not None:
+        for comp in builtin:
+            cid = comp.get("id") or "<无 id>"
+            file_field = comp.get("file") or ""
+            want_sha = (comp.get("sha256") or "").lower()
+            entry = BUILTIN_PREFIX + Path(file_field).name if file_field else ""
+            if not entry or entry == BUILTIN_PREFIX:
+                add(f"builtin:{cid}", False, f"清单里 {cid} 的 file 字段为空")
+                continue
+            if entry not in names:
+                add(
+                    f"builtin:{cid}",
+                    False,
+                    f"APK 缺少 {entry}（内置组件未打包，设置页安装会当场失败）",
+                )
+                continue
+            data = read(entry)
+            got = sha256_of(data)
+            ok = (not want_sha) or got == want_sha
+            add(
+                f"builtin:{cid}",
+                ok,
+                (
+                    f"{entry} 随包，{len(data)} B，sha256={got[:16]}…"
+                    if ok
+                    else f"{entry} sha256 漂移：清单={want_sha[:16]}… 实际={got[:16]}…"
+                ),
+            )
+
+        listed = {
+            BUILTIN_PREFIX + Path(c.get("file") or "").name
+            for c in builtin
+            if c.get("file")
+        }
+        stray = sorted(
+            n
+            for n in names
+            if n.startswith(BUILTIN_PREFIX) and n.endswith(".zip") and n not in listed
+        )
+        add(
+            "builtin:unlisted",
+            not stray,
+            (
+                "assets/builtin/ 下的 zip 全部在清单里"
+                if not stray
+                else f"APK 里有清单未登记的 zip（防私货）：{stray}"
+            ),
+        )
+
     # ── R. 随包 rc 模板结构 ──────────────────────────────────────────────
     if "assets/init.sproot.rc" in names:
         rc_text = read("assets/init.sproot.rc").decode("utf-8", errors="replace")
@@ -290,6 +354,27 @@ def _lock_sha(lock: dict, lib: str) -> str | None:
         if entry.get("target") == lib:
             return entry.get("sha256")
     return None
+
+
+def load_builtin_manifest(path: Path) -> list[dict]:
+    """读 `app/builtin-components.json` 的 `components` 数组。
+
+    只做形状校验（顶层是对象、`components` 是数组、每项是对象）；字段完整性与
+    sha256/size 是否与**磁盘上的 zip** 一致由 `check_builtin_assets.py` 负责。
+    这里只关心「这些组件有没有真的进 APK」。
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ApkError(f"{path} 顶层不是 JSON 对象")
+    comps = data.get("components")
+    if not isinstance(comps, list) or not comps:
+        raise ApkError(f"{path} 的 components 不是非空数组")
+    out: list[dict] = []
+    for i, comp in enumerate(comps):
+        if not isinstance(comp, dict):
+            raise ApkError(f"{path} 的 components[{i}] 不是对象")
+        out.append(comp)
+    return out
 
 
 def _meta_value(text: str, key: str) -> str | None:
@@ -495,6 +580,47 @@ def self_test() -> int:
         apk_kwargs={"natives": {n: _elf() for n in REQUIRED_NATIVES if n != "libbusybox.so"}},
     )
 
+    # ── 内置组件随包（B 族）──────────────────────────────────────────────
+    # 先证明「配了清单的正样本」是绿的：否则下面两条坏样本的变红说明不了任何事。
+    builtin_zip = b"PK\x03\x04builtin-payload"
+    builtin_manifest = [
+        {"id": "mountify", "file": "app/src/main/assets/builtin/x.zip", "sha256": sha256_of(builtin_zip)}
+    ]
+    good_builtin = _build_apk(
+        tmp / "good-builtin.apk",
+        extra={"assets/builtin/x.zip": builtin_zip},
+    )
+    cs, failed = run(good_builtin, builtin=builtin_manifest)
+    if failed:
+        problems.append(f"带内置组件的正样本本应 ALL PASS，却失败: {failed}")
+    print(
+        f"[self-test] 正样本 APK（含内置组件）: {len(cs)} 条断言, 失败 {len(failed)}"
+    )
+
+    # 11. 清单里登记了，但 APK 没打进 zip
+    expect_fail(
+        "missing-builtin-zip",
+        "builtin:mountify",
+        apk_kwargs={},
+        builtin=builtin_manifest,
+    )
+
+    # 12. assets/builtin/ 下有清单未登记的 zip（私货）
+    stray_manifest = [
+        {"id": "x", "file": "app/src/main/assets/builtin/x.zip", "sha256": sha256_of(builtin_zip)}
+    ]
+    expect_fail(
+        "unlisted-builtin-zip",
+        "builtin:unlisted",
+        apk_kwargs={
+            "extra": {
+                "assets/builtin/x.zip": builtin_zip,
+                "assets/builtin/private.zip": b"PK\x03\x04sneaky",
+            }
+        },
+        builtin=stray_manifest,
+    )
+
     if problems:
         print()
         for p in problems:
@@ -502,7 +628,7 @@ def self_test() -> int:
         print("RESULT: SELF-TEST FAILED（存在永远 PASS 的断言）")
         return 1
     print()
-    print("RESULT: SELF-TEST PASS（正样本绿、10 个坏样本各自在预期断言上变红）")
+    print("RESULT: SELF-TEST PASS（正样本绿、12 个坏样本各自在预期断言上变红）")
     return 0
 
 
@@ -539,6 +665,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("apk", nargs="?", help="APK 路径")
     ap.add_argument("--expect-commit", help="期望的 apd commit（与 assets/apd-version.txt 比对）")
     ap.add_argument("--lock", help="app/native.lock.json 路径（校验 native sha256）")
+    ap.add_argument(
+        "--builtin",
+        help="app/builtin-components.json 路径（校验内置组件 zip 随包且 sha256 一致）",
+    )
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--self-test", action="store_true", help="用合成 APK 夹具验证断言真实性")
     args = ap.parse_args(argv)
@@ -569,9 +699,26 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::error::锁定表 JSON 解析失败: {exc}", file=sys.stderr)
             return 2
 
+    builtin = None
+    if args.builtin:
+        builtin_path = Path(args.builtin)
+        if not builtin_path.is_file():
+            print(f"::error::内置组件清单不存在: {builtin_path}", file=sys.stderr)
+            return 2
+        try:
+            builtin = load_builtin_manifest(builtin_path)
+        except json.JSONDecodeError as exc:
+            print(f"::error::内置组件清单 JSON 解析失败: {exc}", file=sys.stderr)
+            return 2
+        except ApkError as exc:
+            print(f"::error::{exc}", file=sys.stderr)
+            return 2
+
     try:
         with zipfile.ZipFile(apk) as zf:
-            checks = check_apk(zf, expect_commit=args.expect_commit, lock=lock)
+            checks = check_apk(
+                zf, expect_commit=args.expect_commit, lock=lock, builtin=builtin
+            )
     except zipfile.BadZipFile as exc:
         print(f"::error::APK 损坏: {exc}", file=sys.stderr)
         return 2

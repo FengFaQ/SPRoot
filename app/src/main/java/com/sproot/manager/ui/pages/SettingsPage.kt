@@ -31,6 +31,7 @@ import com.sproot.manager.core.ApdClient
 import com.sproot.manager.core.ApdSelfTest
 import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.BackupStore
+import com.sproot.manager.core.BuiltinComponents
 import com.sproot.manager.core.Capabilities
 import com.sproot.manager.core.CapabilityItem
 import com.sproot.manager.core.PatchEngine
@@ -67,13 +68,17 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * 列表行全部用 miuix `*Preference`，**零图标、无分区标题、无 Column spacedBy**。
  *
  * 设置项全部是 SPRoot 自己的（KSU 的检查更新 / UI 模式 / 授权配置一个不留）：
- * 外观 → 模块简介 → Root 密钥 → 日志 → 原镜像备份 → AP 部署 → Zygisk 组件 → 引擎自检 →
- * 工作目录 → 卸载 AP → 关于
+ * 外观 → 模块简介 → Root 密钥 → 日志 → 原镜像备份 → AP 部署 → 内置组件 → Zygisk 组件 →
+ * 引擎自检 → 工作目录 → 卸载 AP → 关于
+ *
+ * 「内置组件」卡是 ARCHIVE-2026-11-10 §6 的 B 步：把 `app/src/main/assets/builtin/` 里的
+ * 官方 release zip 经 `apd module install` 装成模块，Mountify 装完再注入
+ * `MOUNT_DEVICE_NAME="APatch"` 并回读确认（全部逻辑在 `core/BuiltinComponents.kt`）。
  *
  * 「Zygisk 组件」卡是**只读**的：数据全部来自 `apd selftest --json` 的 `zygisk` 检查项
  * （apd 侧已实现 zygiskd 进程扫描、`module.prop` 版本读取、`package_config` 权限判定）。
- * 内置组件的安装流程（ARCHIVE-2026-11-10 §6 的 B 步）尚未实现，按 §8「不假装能用」的纪律，
- * 这里不画任何开关 —— 用户要装 Zygisk 只能到模块页手动装 zip。
+ * 它只报事实、不放开关 —— 装/卸由上面的「内置组件」卡与模块页负责，这里再画一个开关
+ * 就是同一件事两处入口。
  *
  * 「卸载 AP」是本页唯一的破坏性操作（KSU 对应 LKM 模式的卸载卡，标红并配二次确认）。
  * **注意 miuix 的 `titleColor` 形参类型是 `BasicComponentColors` 而不是 `Color`**，标红要写
@@ -113,6 +118,10 @@ fun SettingsPager(
     var showUndeployConfirm by remember { mutableStateOf(false) }
     var undeploying by remember { mutableStateOf(false) }
     var undeployResult by remember { mutableStateOf<String?>(null) }
+    // 内置组件安装：同一时刻只允许一个（apd root-exec 本就串行，UI 也不该装作能并发）
+    var builtinBusy by remember { mutableStateOf<String?>(null) }
+    var builtinOutcome by remember { mutableStateOf<BuiltinComponents.Outcome?>(null) }
+    var builtinLog by remember { mutableStateOf<String?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
@@ -424,6 +433,103 @@ fun SettingsPager(
                         }
                     }
 
+                    // 内置组件（ARCHIVE-2026-11-10 §6 的 B 步）
+                    //
+                    // assets 里是官方 release 原样 zip（A 步入仓，check_builtin_assets.py 守 sha256），
+                    // 这里做的是「取出来 → 校验 → apd module install → 按需注入」：
+                    //   · NeoZygisk：装完即可，无额外配置；
+                    //   · Mountify：装完必须把 /data/adb/mountify/config.sh 的
+                    //     MOUNT_DEVICE_NAME 改成 "APatch" 并回读确认，否则 Zygisk 助手认不出
+                    //     SPRoot 的挂载点（细节见 core/BuiltinComponents.kt 的 KDoc）。
+                    //
+                    // 一切经 ApdClient.rootExec + busybox，argv 数组、不经 sh -c（项目铁律）。
+                    Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
+                        BasicComponent(
+                            title = "内置组件",
+                            summary = builtinOutcome?.let { outcome ->
+                                (if (outcome.ok) "已安装" else "失败") + "：" + outcome.message
+                            } ?: builtinBusy?.let { id ->
+                                "安装中：" + (BuiltinComponents.byId(id)?.name ?: id)
+                            } ?: "随 APK 分发的官方 release；安装走 apd，装完按需注入 Mountify 配置",
+                        )
+                        BuiltinComponents.COMPONENTS.forEach { component ->
+                            ArrowPreference(
+                                title = "${component.name} ${component.version}",
+                                summary = when {
+                                    builtinBusy == component.id -> "安装中…（apd module install 最长 300s）"
+                                    else -> "${component.license} · ${Capabilities.formatBytes(component.size)}" +
+                                        " · 模块 id=${component.moduleId}"
+                                },
+                                enabled = builtinBusy == null && !deploying,
+                                onClick = {
+                                    if (builtinBusy != null) return@ArrowPreference
+                                    builtinBusy = component.id
+                                    builtinOutcome = null
+                                    builtinLog = "准备中…"
+                                    Thread {
+                                        val k = runCatching { store.getOrCreateRootKey() }.getOrNull()
+                                        val outcome = if (k == null) {
+                                            BuiltinComponents.Outcome(
+                                                ok = false,
+                                                component = component,
+                                                message = "Root 密钥不可用：请到「设置 → Root 密钥」重新生成",
+                                                steps = listOf("未开始：缺少 Root 密钥"),
+                                            )
+                                        } else {
+                                            runCatching {
+                                                BuiltinComponents.install(context, k, component)
+                                            }.getOrElse { e ->
+                                                AppLog.error("Settings", "安装内置组件 ${component.id} 异常", e)
+                                                BuiltinComponents.Outcome(
+                                                    ok = false,
+                                                    component = component,
+                                                    message = "安装异常：${e.javaClass.simpleName}: ${e.message}",
+                                                    steps = listOf("未完成：发生异常"),
+                                                )
+                                            }
+                                        }
+                                        builtinOutcome = outcome
+                                        builtinLog = buildString {
+                                            append(if (outcome.ok) "成功" else "失败")
+                                            append("：").append(outcome.message)
+                                            outcome.steps.forEach { append('\n').append("· ").append(it) }
+                                        }
+                                        builtinBusy = null
+                                    }.start()
+                                },
+                            )
+                        }
+                        builtinLog?.let { log ->
+                            BasicComponent(
+                                title = "最近一次安装",
+                                bottomAction = {
+                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                        Text(
+                                            text = log,
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(160.dp)
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(12.dp),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        builtinOutcome?.let { outcome ->
+                            if (!outcome.ok) {
+                                WarningCard(
+                                    message = outcome.message,
+                                    level = WarningLevel.Notice,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+
                     // Zygisk 组件（只读展示 apd 自检的 zygisk check）
                     //
                     // 数据源是 `apd selftest --json` 的 zygisk 检查项
@@ -433,8 +539,8 @@ fun SettingsPager(
                     //   · /data/adb/ap/package_config 的存在性与权限位（0644 = 非 root 助手可读、仅 root 可写）。
                     //
                     // ⚠️ 纪律（ARCHIVE-2026-11-10 §8「不假装能用」）：本卡**只展示 apd 报的事实**，
-                    // 不放任何开关 —— 内置 Zygisk 的安装流程（B 步）尚未实现，
-                    // 画一个点不动的开关等于骗用户。
+                    // 不放任何开关 —— 装/卸由上面「内置组件」卡与模块页负责，这里再画一个开关
+                    // 就是同一件事两处入口，且会和模块页的真实启停状态打架。
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         val zygiskCheck = selfTest?.check("zygisk")
                         if (zygiskCheck == null) {
@@ -484,8 +590,7 @@ fun SettingsPager(
                             ZygiskKeyValueRow("APatch 兼容版本", kv["apatch_compat_version"] ?: "-")
                             if (bad) {
                                 WarningCard(
-                                    message = "Zygisk 助手不可用：以内置组件提供 Zygisk 的安装入口尚未实现（见待办），" +
-                                        "当前可到「模块」页手动安装 NeoZygisk 的 zip。",
+                                    message = "Zygisk 助手不可用：到上方「内置组件」安装 NeoZygisk，装完重启再看这里。",
                                     level = WarningLevel.Notice,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 )

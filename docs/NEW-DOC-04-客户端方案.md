@@ -566,6 +566,31 @@ CI 行为（硬失败）：
   已接入 ci-static（防"物料被悄悄替换"）；
 - 说明：仅入仓，**不构建**任何东西；安装流程（apd module install + Mountify config 注入 APatch）在 B 步。
 
+### 9.0C 内置模块组件（B 步：安装 + 注入，2026-12-10 已完成）
+
+- 新增 `app/src/main/java/com/sproot/manager/core/BuiltinComponents.kt`：组件表硬编码（与
+  `app/builtin-components.json` 逐字一致 —— 那份清单在 `app/` 下、**不进 APK**，运行时读不到），
+  流程 `assets.open` → `cacheDir/builtin-<id>.zip` → `validateZip` + size + sha256 三重校验 →
+  `ModuleRepository.install`（300s，失败保留缓存包便于重试）→ 按需注入。
+- 设置页新增「**内置组件**」卡（插在「AP 部署」与「Zygisk 组件」之间）：每个组件一行
+  `ArrowPreference`（标题 `name version`，副标题 `license · size · 模块 id`），点按即装；
+  同一时刻只允许一个（`builtinBusy`），下方 `BasicComponent(bottomAction = …)` 显示步骤流水。
+- Mountify 注入（ARCHIVE §6 的「注入并回读验证」）：装完执行
+  `busybox sed -i 's|^MOUNT_DEVICE_NAME=.*$|MOUNT_DEVICE_NAME="APatch"|' /data/adb/mountify/config.sh`
+  → `busybox cat` 回读 → 逐字比对 `MOUNT_DEVICE_NAME="APatch"` 才算成功。
+  **改的是运行期持久副本 `/data/adb/mountify/config.sh`**，zip 内原始文件不动；
+  `customize.sh` 只在文件缺失或 `mountify_versionCode < 166` 时才复制 config.sh，故重复安装幂等。
+  注入走 `ApdClient.rootExec` 的 **argv 数组**（`busybox sed/cat`），不经 `sh -c`（项目铁律）。
+- `apd` 侧配套修正（`defs::APATCH_SCRIPT_VER_CODE = "11170"`）：模块脚本环境变量
+  `APATCH_VER_CODE` 以前塞的是 `VERSION_CODE`（= `git rev-list --count HEAD`，当时 179），
+  而 NeoZygisk 要求 ≥10762、Mountify 要求 ≥11170（否则 abort 或退化成非元模块）→
+  **两个内置模块在真机上 100% 装不上**。`apd -V` 的 `APATCH_COMPAT_VERSION=10762` 是另一套
+  兼容面（外部 Zygisk 方案比对），保持不变。
+- 打包与门禁：`apk.yml` 断言 `assets/builtin/*.zip` 随包；`check_apk_payload.py` 新增
+  `--builtin app/builtin-components.json` 断言族（清单 → APK 存在性 + sha256 一致，反向断言
+  `assets/builtin/` 无未登记 zip），self-test 12 个坏样本各自在预期断言上变红。
+- 合规：`assets/NOTICE-APK.md` 新增 busybox（GPL-2.0）与内置组件（GPL-3.0 / Unlicense）章节。
+
 ### 9.0A UI 精简与 App 自引导（已完成，2026-11-10，人类指令 A–E）
 
 - **B 主页**：删除环境自检块与"查看产物/刷入指引"入口；刷入状态卡改「未安装/已安装 + 引擎 + GKI」。

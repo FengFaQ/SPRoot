@@ -153,7 +153,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
-**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标；含「卸载 AP」破坏性入口与**只读**的「Zygisk 组件」卡 —— 数据取自 `apd selftest --json` 的 `zygisk` check，按 §8「不假装能用」不放任何开关）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
+**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标；含「卸载 AP」破坏性入口、**可操作**的「内置组件」卡（把 `assets/builtin/` 的官方 release zip 经 `apd module install` 装成模块；Mountify 装完再注入 `MOUNT_DEVICE_NAME="APatch"` 并回读确认，逻辑在 `core/BuiltinComponents.kt`）与**只读**的「Zygisk 组件」卡 —— 数据取自 `apd selftest --json` 的 `zygisk` check，按 §8「不假装能用」不放任何开关）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）
 
 ## 6. 页面骨架模板（KSU 范式，必须遵守）
@@ -244,6 +244,18 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
   `apd` 符号链接 → 模块目录（**仅在未给 `--keep-modules` 时**）→ 工作目录 `/data/adb/ap/` → `/data/adb/apd`。
   **密钥一删，旧修补镜像永久失配** → UI 必须二次确认且文案写全恢复途径（重新修补 + 刷入）。
   设置页的「卸载 AP」卡即此入口，`titleColor = colorScheme.error`，默认 `keepModules = true`。
+- `apd module install <zip> --json` 会真的执行模块自带的 `customize.sh`（`apd/src/module.rs:207`
+  `Command::new(/data/adb/ap/bin/busybox)`），因此**依赖 `libbusybox.so` 已随 APK 部署**
+  （`deploy.rs` step 3）。脚本环境关键项：`APATCH=true`、`APATCH_VER=<VERSION_NAME>`、
+  **`APATCH_VER_CODE=defs::APATCH_SCRIPT_VER_CODE`（`"11170"`）—— 不是 `VERSION_CODE`**。
+  内置的 NeoZygisk 要求 ≥10762、Mountify 要求 ≥11170（否则 abort 或退化成非元模块）。
+  `apd -V` 另有一套兼容值 `APATCH_COMPAT_VERSION=10762`（外部 Zygisk 方案比对用），两者不可混。
+  内置组件安装（`core/BuiltinComponents.kt`）：`assets/builtin/*.zip` → `cacheDir`（`validateZip` +
+  size + sha256 三重校验，任何一步失败即删半成品）→ `ModuleRepository.install`（300s）→
+  Mountify 额外走 `busybox sed -i 's|^MOUNT_DEVICE_NAME=.*$|MOUNT_DEVICE_NAME="APatch"|' /data/adb/mountify/config.sh`
+  并 `busybox cat` 回读逐字比对。**改的是运行期持久副本，zip 内原始文件不动**
+  （`customize.sh` 只在文件缺失或 versionCode<166 时才搬 config.sh，所以重复安装幂等）。
+  注入必须用 argv 数组（`ApdClient.rootExec`），**不许 `sh -c`**。
 - **没有** `feature` 子命令 → KSU 设置页那 12 个内核 feature 开关一律不移植。
 - `apd selftest --json` → `{ok, stage, summary, checks:[{name, ok, critical, status, detail}]}`，
   `status` 四态 `ok|fail|unknown|pending`（`pending` 在 `stage=undeployed` 时出现，`ok=true` 但**不是通过**，

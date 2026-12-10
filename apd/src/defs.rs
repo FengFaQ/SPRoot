@@ -180,6 +180,35 @@ pub const AUTH_LOG_MAX_BYTES: u64 = 256 * 1024;
 pub const APATCH_COMPAT_VERSION: i32 = 10762;
 /// `-V` version string: clap prints `<name> <version>` → `apd 10762`.
 pub const APATCH_COMPAT_VERSION_STR: &str = "10762";
+/// APatch version code handed to **module install scripts** as `$APATCH_VER_CODE`.
+///
+/// This is deliberately **not** [`APATCH_COMPAT_VERSION`] (the `-V` value): the
+/// two are different compatibility surfaces with different thresholds, and
+/// conflating them is a real bug rather than tidiness.
+///
+/// Both built-in modules in `app/src/main/assets/builtin/` gate on this env var:
+///
+/// * `neozygisk-v2.4/customize.sh` → `MIN_APATCH_VERSION=10762`; below it it
+///   prints `APatch version is too old!` and `abort`s.
+/// * `mountify-205/customize.sh` → the sparse-backed-overlayfs guard requires
+///   `>= 11170` **unless** `$APATCH_BIND_MOUNT=true`, and the metamodule branch
+///   (`mv post-fs-data.sh metamount.sh`) requires `>= 11170` unconditionally.
+///   Mountify is SPRoot's chosen metamodule (ARCHIVE-2026-11-10 §3.5), so
+///   reporting anything below 11170 makes it install as a plain module — or
+///   abort outright.
+///
+/// Why `11170` and not something higher: it is the highest threshold the two
+/// packaged modules actually test for, so it buys their metamodule path without
+/// advertising APatch features SPRoot does not have. The `-V` value stays
+/// `10762` because that is what external Zygisk implementations compare against
+/// (`minAPatchVersion`), and raising it there would claim newer host behaviour
+/// (e.g. kernel-side umount) that this kernel patch does not implement.
+///
+/// Before this constant existed the scripts received `VERSION_CODE`, which is
+/// `git rev-list --count HEAD` (179 at the time of writing) — every install of
+/// either built-in module aborted on device.
+pub const APATCH_SCRIPT_VER_CODE: &str = "11170";
+
 /// Derived APatch-compatible signal file read by NeoZygisk/OnyxZygisk.
 pub const APATCH_PACKAGE_CONFIG: &str = concatcp!(WORKING_DIR, "package_config");
 pub const APATCH_PACKAGE_CONFIG_TMP: &str = concatcp!(WORKING_DIR, "package_config.tmp");
