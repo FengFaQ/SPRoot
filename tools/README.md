@@ -31,7 +31,7 @@
 | `gh.py` | `push` / `fetch` / `runs` / `watch` / `logs`。用凭据管理器里的 github.com token，避开 gh-proxy 的交互式凭据死锁 |
 | `native_lock.py` | `list` / `verify` / `repin`：核对 `app/native.lock.json` 的 artifact 是否还在、sha256 是否漂移、run_id 是否指错 |
 | `net_probe.py` | DNS → TCP → TLS → HTTP 四层连通性探测，区分链路故障层级 |
-| `license_crlf_probe.py` | 区分 `check_licenses` 报的「CRLF 检出差异」与「真实上游漂移」 |
+| `license_crlf_probe.py` | 区分 `check_licenses` 报的「CRLF 检出差异」与「真实上游漂移」（**门禁自身已内置 LF 归一化比对，此工具只在排查时用**） |
 
 ## 常用命令
 

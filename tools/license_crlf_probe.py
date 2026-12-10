@@ -2,15 +2,16 @@
 """诊断：LICENSES.md 记录的 sha256 与实际文件的差异是否**纯粹**来自 CRLF/LF 换行。
 
 背景：Windows 工作区 `core.autocrlf=true`，checkout 时 LF→CRLF；而 LICENSES.md 里
-记录的指纹是 Linux(CI) 上的 LF 字节流。于是本地跑 `quality/static/check_licenses.py`
-必然报漂移，CI 却全绿——这是**检出格式差异，不是上游文件被改**。
+记录的指纹是 Linux(CI) 上的 LF 字节流。本地跑 `quality/static/check_licenses.py`
+曾经必定报漂移，CI 却全绿——那是**检出格式差异，不是上游文件被改**。
 
-本工具把每个声明文件的 sha256 分别按「原样」「CRLF→LF 归一化」两种口径比对，
-从而把「换行差异」与「真实内容改动」区分开。
+2026-12-10 起 `check_licenses.py` 自身已内置 LF 归一化比对（`digests_of`），
+平台无关、也不再需要先跑本工具。保留它是为了在门禁**真的变红**时做归因：
+逐文件列出「原样 / 归一化 / 文档」三份指纹，一眼区分「换行」与「内容改动」。
 
 用法:
     python tools/license_crlf_probe.py
-退出码：0 = 全部差异都能用换行解释（本地误报）；1 = 存在真实内容漂移。
+退出码：0 = 全部差异都能用换行解释；1 = 存在真实内容漂移（必须复核 LICENSES.md）。
 """
 
 from __future__ import annotations

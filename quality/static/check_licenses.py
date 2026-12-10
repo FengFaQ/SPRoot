@@ -7,6 +7,10 @@
 
   1. 仓库根存在 ``LICENSE``（AGPL-3.0 全文）、``LICENSES.md``、``NOTICE``；
   2. ``LICENSES.md`` 声明的每个上游文件确实存在，且 **sha256 与文档记录一致**；
+     比对同时接受「原始字节」与「CRLF→LF 归一化字节」两种口径 —— 文档里的指纹来自
+     git blob（LF），Windows 检出（``core.autocrlf=true``、本仓无 ``.gitattributes``）
+     会把工作区换成 CRLF，若只比原始字节则本地永远 15 个假红而 CI 全绿。
+     归一化只在**纯换行差异**时放行；内容真改了两份摘要都不匹配，仍然失败。
   3. ``LICENSES.md`` 中包含「保留所有权利 / All Rights Reserved」与
      「AGPL-3.0 不适用于该部分」的明确表述；
   4. ``NOTICE`` 中包含 magiskboot 的 GPL-3.0 声明与 SKRoot 上游声明。
@@ -54,12 +58,23 @@ REQUIRED_GROUPS_NOTICE = [
 ]
 
 
-def sha256_of(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def digests_of(path: Path) -> tuple[tuple[str, int], tuple[str, int]]:
+    """返回 (原始字节, LF 归一化字节) 的 (sha256, size) 两份指纹。
+
+    为什么需要两份：``LICENSES.md`` 记录的指纹来自 **git blob**，而 git 以 LF 存文本。
+    Windows 检出环境 ``core.autocrlf=true`` 会把工作区换成 CRLF（本仓无 ``.gitattributes``
+    强制），于是直接按原始字节算 sha256 得到的是另一份摘要 —— 15 个上游文件全部假红
+    （2026-12-10 实测：``patch_do_execve.h`` 工作区 1152 B / blob 1119 B）。
+    这里同时算 CRLF→LF 归一化后的指纹，两者任一命中即视为一致：CI（Linux/LF）走原始字节，
+    Windows 检出走归一化字节，判定结果与平台无关；真的改了内容则两份都不匹配，仍然变红。
+    文件都很小（最大 138 KB），整读比流式更安全（分块边界可能把 CRLF 拆开）。
+    """
+    raw = path.read_bytes()
+    normalized = raw.replace(b"\r\n", b"\n")
+    return (
+        (hashlib.sha256(raw).hexdigest(), len(raw)),
+        (hashlib.sha256(normalized).hexdigest(), len(normalized)),
+    )
 
 
 def main() -> int:
@@ -141,22 +156,36 @@ def main() -> int:
         if not target.is_file():
             check(f"upstream-file:{rel}", False, f"文件缺失: {target}")
             continue
-        actual = sha256_of(target)
-        actual_size = target.stat().st_size
-        ok = actual == expected
+        (raw_sha, raw_size), (lf_sha, lf_size) = digests_of(target)
+        # 两种字节流任一命中即可：CI（LF 检出）命中 raw，Windows（CRLF 检出）命中归一化。
+        # 归一化只在**仅差换行**时救命；内容真变了两份都不匹配 → 仍然红。
+        if raw_sha == expected:
+            actual_size = raw_size
+            matched_form = ""
+        elif lf_sha == expected:
+            actual_size = lf_size
+            matched_form = "（按 LF 归一化后命中：本机 core.autocrlf 把工作区换成了 CRLF）"
+        else:
+            actual_size = raw_size
+            matched_form = ""
+        ok = raw_sha == expected or lf_sha == expected
         detail = (
-            f"sha256 一致（{actual_size} B）"
+            f"sha256 一致（{actual_size} B）{matched_form}"
             if ok
-            else f"sha256 漂移: 文档={expected[:16]}… 实际={actual[:16]}… "
+            else f"sha256 漂移: 文档={expected[:16]}… 实际={raw_sha[:16]}… "
+            f"LF归一化={lf_sha[:16]}… "
             f"→ 上游文件已被修改，必须复核 LICENSES.md 标注并更新该行"
         )
         check(f"upstream-sha:{rel}", ok, detail)
         if size_doc:
             doc_size = int(size_doc.replace(",", ""))
+            # size 同样两个口径：LF 检出比 raw，Windows CRLF 检出比归一化后长度
+            size_ok = doc_size == raw_size or doc_size == lf_size
             check(
                 f"upstream-size:{rel}",
-                doc_size == actual_size,
-                f"文档记录 {doc_size} B / 实际 {actual_size} B",
+                size_ok,
+                f"文档记录 {doc_size} B / 实际 {raw_size} B"
+                + (f"（LF 归一化 {lf_size} B）" if lf_size != raw_size else ""),
             )
 
     return emit(checks, args.json)
