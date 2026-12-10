@@ -24,9 +24,11 @@ apd/src/*.rs  (26 个文件, ~450KB)
       │              → 产物 ~2.1MB（arm64 动态链接）
       │
       ├─ gh workflow apd.yml
-      │              cargo build --target aarch64-linux-android
+      │              cargo check（host 语法）+ cargo test（host 单测）
+      │              + tools/apd_test_audit.py（单测可跑性门禁）
+      │              + cargo build --target aarch64-linux-android
       │              + cargo check --no-default-features（许可干净路径）
-      │              + 15 项 capability marker 断言
+      │              + check_apd_capabilities.py（能力断言，替代 grep）
       │              → artifact: apd-aarch64-latest / apd-aarch64-<sha>
       │
       ├─ app/native.lock.json 锁定 run_id + sha256 + size
@@ -41,6 +43,37 @@ INTERP = `/system/bin/linker64`，NEEDED = `liblog.so / libdl.so / libm.so / lib
 → **不能在 qemu-user 下直接跑**（缺 Android linker）。本地验证只能：
 - `cargo build` 出 **host(x86-64) 版本**做连接性测试（不是交付物）
 - 或 `cargo test` 跑单测
+
+### 单测为什么必须在 CI 上跑（而不是"本地跑过就行"）
+
+`cargo check` 只类型检查 **lib 与 bin 目标**，`#[cfg(test)] mod tests` 与
+`apd/tests/*.rs` **不在其中**。本工作流在补上 `cargo test` 之前，138 条测试
+从未被 CI 编译过一次 —— 报告是绿的，但绿的是"没跑"和"跑了"同一个颜色，
+这正是本仓库最当坏的失败模式（静默假绿）。
+
+现在 `.github/workflows/apd.yml` 的步骤顺序是：
+
+| 步骤 | 命令 | 钉住什么 |
+|---|---|---|
+| `Host syntax check` | `cargo check --locked` | lib + bin 能编译 |
+| `Unit tests (host)` | `cargo test --locked` | 测试**真的能编译并执行** |
+| `Test split gate` | `python3 ../tools/apd_test_audit.py --self-test` 然后 `--gate --root ..` | 测试集合里"能跑"与"不能在 host 跑"的分界**双向**钉住 |
+
+`cargo test` 走 **Linux host**（不是 android target），因为 138 条里 137 条
+是纯逻辑（纯函数、`std::env::temp_dir()` 临时目录、内存 IO）。唯一例外
+`apd/src/deploy.rs::avb_probe_works_on_a_real_block_device` 依赖 `/dev/loop-control`
+或 `/dev/loop0`，CI 上没有时它打印 `SKIP … NOT covered` 后返回 —— 降级成
+"未覆盖"，而不是伪装成"通过"。
+
+`tools/apd_test_audit.py --gate` 存在的理由是：`cargo test` 绿只证明"套件里
+有的那些跑完了"。一条**被删掉**或**被降级成空壳**的测试会让报告更绿而覆盖
+更少。该门禁同时双向校验 —— 新增一条依赖设备的测试但没登记 → FAIL；登记的
+那条已经不再是设备依赖（或在扫描结果里消失）→ 也 FAIL。所以它不会腐化成
+"永远绿的白名单"。
+
+> 为什么门禁住在 `tools/` 而不是 `quality/static/`：`check_ci_wiring.py` 的
+> WIRE-1 只扫 `quality/static/*.py`，扫不到它，因此 `apd.yml` 的 `on.push.paths`
+> 必须**手工**列出 `tools/apd_test_audit.py`，否则改坏门禁本身不会触发重跑。
 
 ---
 

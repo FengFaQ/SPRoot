@@ -848,7 +848,11 @@ UI 兜底（推荐）：拿 `uid` 直接调 `PackageManager.getPackagesForUid(ui
 6. socket 响应新增**加法字段** `"decision": "allow"|"deny"|"ask_pending"`（老客户端忽略之）；
 7. 判定点仍只有一处：`auth_list::authorize()`（`apd.rs` 的 `su` 入口同源）。
 
-### 13.5 断言与负样本（`cargo test`，全仓 15 条）
+### 13.5 断言与负样本（`cargo test`，下表为授权/哈希族的代表项）
+
+> 全仓测试条数不再写死在本文件里 —— 写死的数字必然腐化（本节曾写「全仓 15 条」、
+> §14.5 曾写「21 条」，实际已是 138 条）。以 `python3 tools/apd_test_audit.py`
+> 的输出为准；该脚本同时是 CI 门禁，负责钉住「哪些测试能在 Linux host 上跑」。
 
 | 测试 | 钉住 |
 |---|---|
@@ -883,6 +887,34 @@ UI 兜底（推荐）：拿 `uid` 直接调 `PackageManager.getPackagesForUid(ui
 | 真实版本 | 走 **`apd version` / `apd version --json`**（`VERSION_NAME`/`VERSION_CODE`，由 `build.rs` 从 git 生成），不要期望 `-V` 反映它 |
 
 > ⚠️ 修改 `APATCH_COMPAT_VERSION` 必须同时评估上游 `minAPatchVersion`；把 `-V` 改回真实语义版本号会让所有 Zygisk 实现判定「不是 APatch / 太旧」。
+
+#### 14.1.1 脚本环境里的 `$APATCH_VER_CODE`（第二套兼容面，与 `-V` 无关）
+
+模块的 `customize.sh` 不看 `-V`，它读 `apd module install` 通过
+`get_common_script_envs()` 下发的 **`$APATCH_VER_CODE`**。这是**另一套**兼容面，
+两者的取值**必须分开**：
+
+| 兼容面 | 消费方 | 取值 | 常量 |
+|---|---|---|---|
+| `apd -V` | 外部 Zygisk 实现（`minAPatchVersion`） | `10762` | `defs::APATCH_COMPAT_VERSION_STR` |
+| `$APATCH_VER_CODE` | 模块 `customize.sh` | `11170` | `defs::APATCH_SCRIPT_VER_CODE` |
+
+为什么脚本环境要 `11170`（而不是 `10762`）：
+
+| 模块 | 门槛 | 不满足的后果 |
+|---|---|---|
+| NeoZygisk | `MIN_APATCH_VERSION=10762` | `abort "! APatch version is too old!"` |
+| Mountify（sparse-overlayfs 守卫） | `>= 11170`，除非 `$APATCH_BIND_MOUNT=true` | `abort "[!] Installation aborted!"` |
+| Mountify（元模块模式） | `>= 11170` | 不执行 `mv post-fs-data.sh metamount.sh` → **拿不到元模块路径**，模块挂载链断 |
+
+`$APATCH_BIND_MOUNT` **不需要下发**：它只在 `$APATCH_VER_CODE < 11170` 时才是豁免条件。
+
+> **曾经的 bug（2026-12-10 修）**：此处原本下发 `defs::VERSION_CODE`，而它是
+> `build.rs` 用 `git rev-list --count HEAD` 算出来的**构建号**（当时 179）。
+> 结果：两个内置模块在真机上 **100% 装不上**（NeoZygisk 与 Mountify 都在
+> `customize.sh` 阶段 abort）。单测
+> `module::tests::script_env_reports_apatch_ver_code_not_build_number`
+> 现在钉住 `>= 11170` 且 `!= VERSION_CODE` 两件事。
 
 ### 14.2 派生 `/data/adb/ap/package_config`
 
@@ -932,21 +964,24 @@ JSON 返回新增 `exclude` / `previous_exclude`（加法字段）：
 
 裸 `--exclude` 等价 `--exclude true`；`--exclude false` 清除。审计事件仍是单条 `set_state`（`detail` 记 `exclude=<bool>`）。
 
-### 14.4 `selftest --json` 的 `zygisk` 检查（Phase 1 占位）
+### 14.4 `selftest --json` 的 `zygisk` 检查
 
 新增 check `zygisk`（`critical=false`，不阻断）：
 
 - `zygiskd` 是否在运行（扫描 `/proc/*/cmdline` 中 basename 含 `zygiskd` 的进程）；
-- 内置组件版本（读 `/data/adb/modules/*zygisk*/module.prop` 的 `version=`；**本轮 SPRoot 尚未内置 Zygisk 组件 → 通常 `version=-`/installed=false**）；
+- 内置组件版本（读 `/data/adb/modules/*zygisk*/module.prop` 的 `version=`；装过 NeoZygisk 后才有值，未装时 `version=-`/installed=false）；
 - `/data/adb/ap/package_config` 是否存在、权限是否正确（0644 可读不可写）。
 
-detail 示例：`apatch_compat_version=10762 zygiskd_pid=None running=false module=- version=- package_config=/data/adb/ap/package_config exists=true mode=644 readable=true (Phase 1 placeholder: built-in Zygisk packaging pending)`。真正的 Zygisk 组件内置方案待 Lead 决定后再接，本轮只保证「未安装/未运行」可见。
+detail 示例：`apatch_compat_version=10762 zygiskd_pid=None running=false module=- version=- package_config=/data/adb/ap/package_config exists=true mode=644 readable=true (Phase 1 placeholder: built-in Zygisk packaging pending)`。该检查只报事实、不阻断；装/卸 NeoZygisk 的入口在客户端设置页「内置组件」卡（§14.6 待办 1 已收口）。
 
-### 14.5 断言（`cargo test`，全仓 21 条）
+### 14.5 断言（`cargo test`，下表为兼容层族的代表项）
+
+> 全仓测试条数以 `python3 tools/apd_test_audit.py` 的输出为准（同一理由见 §13.5）。
 
 | 测试 | 钉住 |
 |---|---|
 | `tests/version_flag.rs::version_flag_is_apatch_compatible` | **真实二进制**执行 `-V`，按 NeoZygisk 的 `split_whitespace().nth(1).parse::<i32>()` 解析且 ≥ 10762、首行为 `apd <int>` |
+| `module::tests::script_env_reports_apatch_ver_code_not_build_number` | 脚本环境的 `$APATCH_VER_CODE` ≥ 11170 且 **不等于** 构建号 `VERSION_CODE`（两者是两套不同兼容面，见 §14.1.1） |
 | `auth_list::tests::package_config_matches_auth_table` | 派生 csv 与 `auth_list.json` 双向一致（header 逐字节、列位置、allow/exclude 映射） |
 | `auth_list::tests::package_config_rejects_malformed_rows_externally` | 外部解析器负样本：少列/列错位/`exclude` 非 0-1/uid 非数字 → 拒绝；含逗号包名不破坏列 |
 | `auth_list::tests::require_any_change_rejects_empty_request` | `--state`/`--exclude` 至少给一个 |
@@ -955,9 +990,9 @@ detail 示例：`apatch_compat_version=10762 zygiskd_pid=None running=false modu
 
 ### 14.6 风险与待办
 
-1. **内置 Zygisk 组件方案**（zygiskd 二进制、`module.prop`、启动方式）由 Lead 后续决定；本轮只做信号源 + selftest 占位。
+1. ~~**内置 Zygisk 组件方案**（zygiskd 二进制、`module.prop`、启动方式）由 Lead 后续决定~~ → **已落地**：内置组件走「APK assets 里的官方 release zip + `apd module install`」，客户端在 `app/src/main/java/com/sproot/manager/core/BuiltinComponents.kt`，设置页「内置组件」卡是入口（详见 `docs/NEW-DOC-04-客户端方案.md` §9.0C）。剩余是**真机验证**：`CONFIG_OVERLAY_FS=y`、Mountify 的 `MOUNT_DEVICE_NAME="APatch"` 注入回读、NeoZygisk 的 `zygiskd` 真的起来。
 2. `package_config` 为 0644：任何 App 可读「已授权/排除的应用包名列表」。这是与生态兼容的**显式取舍**（APatch 生态自身也依赖该文件），不含密钥与命令；若后续收紧，需先确认 Zygisk helper 的 uid。
-3. 上游若提高 `minAPatchVersion`，只改 `defs::APATCH_COMPAT_VERSION` 一处即可（常量 + `-V` 输出 + selftest detail 共用）。
+3. 上游若提高 `minAPatchVersion`，改 `defs::APATCH_COMPAT_VERSION`（常量 + `-V` 输出 + selftest detail 共用）**之外**，还要单独看 `defs::APATCH_SCRIPT_VER_CODE` —— 模块 `customize.sh` 读的是后者，与 `-V` 是两套兼容面（§14.1.1）。
 
 ## 附录 A · 证据索引（本文所有结论的源码/文档出处）
 
@@ -967,6 +1002,7 @@ detail 示例：`apatch_compat_version=10762 zygiskd_pid=None running=false modu
 | **密钥 ABI 全链（AP 文件 47 / 内核 47+NUL / 引擎 48→47+NUL / execve 必须 47）** | **§12**；`apd/src/deploy.rs::{abi_key,key_material}`；`apd/src/secret.rs::read_key_file`；`apd/src/supercall.rs::escalation_token`；`engine/src/skroot_patch_main.cpp:61-64,105-107,434-447,618-623` |
 | **授权三态 + 日志（ABI/CLI/判定）** | **§13**；`apd/src/auth_list.rs`（`authorize/decide/set_auth/log_events/migrate_legacy`）；`apd/src/cli.rs::AuthCmd`；`apd/src/daemon.rs::handle_client`；`apd/src/defs.rs::{AUTH_LIST_FILE,AUTH_LOG_FILE}` |
 | **APatch/Zygisk 兼容层（`-V`=10762 + 派生 package_config + `--exclude` + `zygisk` selftest）** | **§14**；`apd/src/defs.rs::{APATCH_COMPAT_VERSION,APATCH_PACKAGE_CONFIG*}`；`apd/src/cli.rs`（version/clap `-V`、`auth set --exclude`）；`apd/src/auth_list.rs::package_config_csv`；`apd/src/selftest.rs::{zygiskd_pid,zygisk_module_prop}`；`apd/tests/version_flag.rs` |
+| **脚本环境兼容面 `$APATCH_VER_CODE`=11170（与 `-V` 的 10762 分开，模块 `customize.sh` 只看这个）** | **§14.1.1**；`apd/src/defs.rs::APATCH_SCRIPT_VER_CODE`；`apd/src/module.rs::get_common_script_envs`；`apd/src/module.rs::tests::script_env_reports_apatch_ver_code_not_build_number` |
 | 隐藏目录名=key[0:16]、filldir 双路隐藏 | `engine/src/patch_filldir64.cpp:52-62`；A1 §4.2/§4.4 |
 | AP 侧提权实现已就位 | `app/apd/src/supercall.rs:42-83` |
 | 授权表用户态化（flock/单写者/tmp+rename/保护 uid） | `app/apd/src/auth_list.rs:27-149`；`app/apd/src/package.rs:13-21,127-185,241-330` |

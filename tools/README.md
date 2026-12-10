@@ -23,6 +23,7 @@
 | `kt_refs.py` | 反查符号引用：`--summary` 出「声明 N / 引用 M」，`--ref-only` 只看调用点 | 删死代码或迁函数前确认没人用 |
 | `miuix_api.py` | `javap` 直查某个类/内部类的成员（枚举值、默认值常量、方法重载） | `miuix_params.py --fn` 查不到的场合 |
 | `check.py` | 一键跑上面全部（`--fast` 跳过 miuix_params） | **提交前必跑** |
+| `apd_test_audit.py` | 审计 apd 的 138 条 `#[test]`：137 条可在 Linux host 跑、1 条依赖真机；`--gate` 是 `apd.yml` 的硬门禁 | 改 `apd/src/**` 或 `apd/tests/**` 后 |
 
 ### 仓库 / CI（需要网络 + token）
 
@@ -48,6 +49,12 @@ python tools/gh.py logs --step Fetch    # 只看某一步
 # 原生二进制锁定表（CI 第一步就会校验它）
 python tools/native_lock.py verify
 python tools/native_lock.py repin --dry-run
+
+# apd 单测能否在 CI（Linux host）跑：汇总 / 逐条 / 门禁 / 自检
+python tools/apd_test_audit.py
+python tools/apd_test_audit.py --list device
+python tools/apd_test_audit.py --gate --root .     # 等价于 apd.yml 里的那步
+python tools/apd_test_audit.py --self-test
 
 # 只查单个 miuix 函数的真实形参（含全部重载变体）
 python tools/miuix_params.py --fn GlassTopAppBar
@@ -198,6 +205,50 @@ Compose 编译器写进 `Code` 的 `C(Foo)N(参数名,…)` 给出名字序列�
 修复后从 3 个 composable 提升到 **167 个 composable / 224 个重载签名**，全工程 66 个文件
 0 问题。缓存 `tools/.miuix_arg_types.json` 已 gitignore，用 `--extract` 重建（需 JDK）。
 **注意：CI 没有 gradle 缓存，所以这个检查只在本地跑，没有接进 `ci-static.yml`。**
+
+## 为什么需要 `apd_test_audit.py`
+
+`apd.yml` 原先只有 `cargo check` ×2 + `cargo build --release`，全仓 workflow 里
+`cargo test` **零命中**。而 `cargo check` 只类型检查 lib 与 bin 目标，
+`#[cfg(test)] mod tests` 与 `apd/tests/*.rs` **不在其中** —— 也就是说 apd 的
+138 条测试**从未在 CI 编译过一次**。测试全绿和测试从没跑过，在报告里长得一模一样。
+
+`cargo test` 现已进 CI（`Unit tests (host)` 步）。但「加了」不等于「绿」：它跑在
+Linux host 上，任何一条真碰硬件/root 的测试都会让它红，而这类测试最容易被无意中
+加进来。本脚本把这件事变成结构化契约，分三类：
+
+| 分类 | 含义 |
+| --- | --- |
+| `host` | 纯逻辑：纯函数、`std::env::temp_dir()` 临时目录、内存 IO、假 lookup 闭包 —— **CI 真正覆盖到的部分** |
+| `device` | 真碰硬件/root（`/dev/loop*`、`libc::`、`getprop(…)`、`setfattr`），CI 上会失败或不可靠，必须登记在 `EXPECTED_NON_HOST` |
+| `android-only` | 只在 `target_os = "android"` 下编译，host 上不存在 |
+
+`--gate` 做**双向**断言：新加一条碰真机的测试而没登记 → 红；把一条旧测试修成
+host 而忘了删登记 → 也红。单向白名单会腐化成「永远绿」。
+
+**分类器踩过的三个坑**（「剥字面量」之所以是必需的）：
+
+1. `/data/adb/sproot/key` 出现在字符串字面量里时只是**路径运算的输入**
+   （`Path::new(...)` 再比 `tmp_sibling` 的结果），根本不碰文件系统。第一版按整段
+   子串匹配，把 21 个纯逻辑测试误判成依赖真机。所以现在先剥字符串/字符字面量与
+   注释，再在**代码**里找真实环境调用。
+2. `Command::new(` 曾被当作设备标记，误伤了
+   `daemon.rs::killed_session_still_returns_collected_output`（跑 `/bin/sh -c
+   "echo; sleep 60"`）—— 它是唯一验证 drain/kill 的测试。**不是 `Command::new`
+   本身，而是被跑的目标程序**才决定是否碰设备。
+3. **生命周期 `&'static` 必须特判**，否则 `'` 会被当成字符字面量的开头，剥离器
+   从那里开始吃掉整段代码（表现为括号配平失败、分类全错）。
+
+唯一登记的 `device` 项是 `deploy.rs::avb_probe_works_on_a_real_block_device`：
+它用 loop device 挂合成 AVB 镜像，因为生产代码读的是 block device（`st_size=0`），
+只写普通文件永远测不到「`len < AVB_FOOTER_SIZE` 恒成立」这个曾把 `avb_ok`
+变成不可达的 bug。CI 无 `/dev/loop*` 时它 `eprintln!("SKIP … NOT covered")` 后
+返回 —— 是「未覆盖」，不是「通过」。
+
+> **它为什么住在 `tools/` 而不是 `quality/static/`**：`check_ci_wiring.py` 的
+> WIRE-1 只扫 `quality/static/*.py`。放进那里会被自动接线；放进 `tools/` 就必须
+> 在 `apd.yml` 的 `on.push.paths` 里**手工**列出（已列 `tools/apd_test_audit.py`），
+> 否则「改坏门禁本身不会重跑」—— WIRE-1 想消灭的静默失活，换个目录就会重现。
 
 ## 环境
 

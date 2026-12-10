@@ -307,11 +307,14 @@
 | `quality/static/check_apk_payload.py` | ✅ **已落地** | T1/T2/T6 静态 | APK 文件 + 依赖清单 | **纯 Python**（`zipfile` + 自解析 ELF 头），不依赖 `unzip`/`readelf`/`sha256sum`；可选 `--lock app/native.lock.json`、`--expect-commit`、`--json`、`--self-test` |
 | `quality/static/check_rc_template.py` | ✅ 已落地 | rc 模板结构化校验（替代 `apk.yml` 里四条子串 grep） | `apd/assets/init.sproot.rc` | 纯 Python（剥注释后按 service 块断言，注释不参与判定） |
 | `quality/static/check_apd_capabilities.py` | ✅ 已落地 | apd 能力门禁（替代 `apd.yml` 的 `grep -aq` 字符串搜索） | `libapd.so` | 纯 Python（符号/串级断言，能对「功能已删但字符串残留」变红） |
+| `tools/apd_test_audit.py` | ✅ 已落地（**住在 `tools/`，不在 `quality/static/`**） | apd 单测可跑性：138 条测试里「能在 Linux host 跑」与「依赖真机」的分界**双向**钉住 | `apd/src/**/*.rs`、`apd/tests/*.rs` | 纯 Python，自解析 Rust 测试体（剥字符串/字符字面量/注释，**必须特判生命周期 `&'static`**）；`--self-test` 五条判据；`--gate` 未登记即 FAIL、登记项过期也 FAIL |
 | ~~`rc_fidelity.sh`~~ | ⏳ **计划中，文件尚不存在** | T4 | 修补执行层 + 注入桩 | `bash`、引擎桩（返回指定 rc） |
 | ~~`error_visibility.sh`~~ | ⏳ **计划中，文件尚不存在** | T3/B-06 | 设备 + APK | `adb`、`uiautomator` |
 | ~~`path_binding_static.sh`~~ | ⏳ **计划中，文件尚不存在** | T7 静态 | 客户端源码 | `grep`/`rg` |
 
 > **纪律提示（本表的历史教训）**：本方案曾把 `check_apk_payload.sh`（`.sh`）当作「已落地门禁」引用，但 `quality/static/` 下**从未存在过这个文件** —— 文档承诺的门禁是空的。2026-11-10 已由 ci-dev 补成 `check_apk_payload.py`（真实、可失败、带 `--self-test` 负样本）。**凡在此表标注「计划中」的脚本，正文引用处不得写成「已交付/进 CI」**；反过来，新增脚本须同步本表与本文件 §4 的清单。
+>
+> **为什么 `apd_test_audit.py` 不在 `quality/static/`**：`check_ci_wiring.py` 的 WIRE-1 只扫 `quality/static/*.py`，放进那里会被自动接线；放进 `tools/` 就必须在 `apd.yml` 的 `on.push.paths` 里**手工**列出（已列），否则「改坏门禁本身不会重跑」——WIRE-1 想消灭的那种静默失活，换个目录就会重现，故在此显式记录。
 
 ---
 

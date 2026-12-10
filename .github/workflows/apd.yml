@@ -19,12 +19,17 @@ on:
       # 能力门禁脚本本身改动必须触发重跑：否则把门禁改坏（或改强）不会有任何
       # 反馈，正是「门禁形同虚设」的成因之一。
       - "quality/static/check_apd_capabilities.py"
+      # 同理：单测可跑性门禁（tools/apd_test_audit.py）也是本工作流的硬门禁，
+      # 但它住在 tools/ 而不是 quality/static/，所以 check_ci_wiring.py 的 WIRE-1
+      # 扫不到它 —— 必须在这里手工接线，否则改了门禁本身不会重跑。
+      - "tools/apd_test_audit.py"
   pull_request:
     branches: [ main ]
     paths:
       - "apd/**"
       - ".github/workflows/apd.yml"
       - "quality/static/check_apd_capabilities.py"
+      - "tools/apd_test_audit.py"
   workflow_dispatch:
 
 permissions:
@@ -86,6 +91,42 @@ jobs:
       # Fast syntax gate on the host first, so a typo fails in seconds.
       - name: Host syntax check
         run: cargo check --locked
+
+      # `cargo check` only type-checks the lib and bin targets. `#[cfg(test)]
+      # mod tests` and `apd/tests/*.rs` are NOT in that set, so before this step
+      # existed the suite had never been compiled by CI, let alone run: 138
+      # tests whose only witness was the author's machine, after which they
+      # survived on the assumption that nobody touched them. A green report and
+      # a suite that never ran are indistinguishable — which is exactly the
+      # silent failure mode this repo treats as the worst kind.
+      #
+      # These run on the Linux host (not the android target) because 137 of the
+      # 138 are pure logic — pure functions, temp-dir scratch, in-memory IO. The
+      # one exception, `avb_probe_works_on_a_real_block_device`, skips loudly
+      # when there is no /dev/loop*, so it degrades to "not covered" rather than
+      # "green". `tools/apd_test_audit.py` re-derives that split from source.
+      - name: Unit tests (host)
+        run: cargo test --locked
+
+      # `cargo test` green only proves "whatever is in the suite ran". It says
+      # nothing about whether the suite still covers what it claims: a test that
+      # quietly starts touching the device turns red (good), but a test *deleted*
+      # or *degraded to a SKIP-everything* stub turns the report greener while
+      # covering less. The gate below pins the split between "runs on host" and
+      # "cannot run on host" in BOTH directions: a new device-dependent test that
+      # is not registered fails the gate, and a registered entry that no longer
+      # is device-dependent also fails it. Self-test first, so the gate itself is
+      # never silently a no-op.
+      # `defaults.run.working-directory` is `apd`, hence the `../` paths and the
+      # explicit `--root ..` (the gate resolves `apd/src` from the repo root, and
+      # would otherwise look for `apd/apd/src` and report "0 tests").
+      - name: Test split gate (tools/apd_test_audit.py)
+        run: |
+          set -euo pipefail
+          GATE=../tools/apd_test_audit.py
+          [ -f "$GATE" ] || { echo "::error::缺 $GATE（单测可跑性门禁不可缺）"; exit 1; }
+          python3 "$GATE" --self-test
+          python3 "$GATE" --gate --root ..
 
       # License-clean build path: prop-rs/prop-rs-android have an UNKNOWN license
       # (release blocker for AGPL-3.0) and are behind the `resetprop` feature.
