@@ -139,6 +139,17 @@ jobs:
           verify_extra_assets magiskboot "$M"
           [ -f "$M/magiskboot-meta.txt" ] && cp -f "$M/magiskboot-meta.txt" "$ASSETS/magiskboot-meta.txt"
 
+          # ---- busybox ----
+          # `apd deploy` 第 3 步从 nativeLibraryDir 取 libbusybox.so 装成
+          # /data/adb/ap/bin/busybox，无它则 deploy bail、所有模块脚本 exec 失败。
+          # 它同样来自 engine.yml（同一份已断言 sha256 的 Magisk APK）。
+          B=/tmp/pin-bb
+          fetch_run_artifact "$(lock busybox run_id)" "$(lock busybox artifact)" "$B"
+          verify_file "$B/$(lock busybox file)" "$(lock busybox sha256)" "busybox"
+          cp -f "$B/$(lock busybox file)" "$DEST/$(lock busybox target)"
+          verify_extra_assets busybox "$B"
+          [ -f "$B/busybox-meta.txt" ] && cp -f "$B/busybox-meta.txt" "$ASSETS/busybox-meta.txt"
+
           echo "--- jniLibs ---"; ls -la "$DEST"
           for f in "$DEST"/*.so; do
             file "$f"
@@ -238,7 +249,7 @@ jobs:
           echo "APK=$APK"
           unzip -l "$APK" | grep -E "lib/arm64-v8a" || true
           MISSING=0
-          for lib in libskrootpatch.so libmagiskboot.so libapd.so; do
+          for lib in libskrootpatch.so libmagiskboot.so libapd.so libbusybox.so; do
             if unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib"; then
               unzip -p "$APK" "lib/arm64-v8a/$lib" > "/tmp/$lib"
               MACHINE=$(od -An -tu2 -j18 -N2 "/tmp/$lib" | tr -d ' ')

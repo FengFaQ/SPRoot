@@ -16,9 +16,13 @@
 ═══════════════════════════════════════════════════════════════════════════
 N  **native 齐全且架构正确**
    ``lib/arm64-v8a/`` 下必须有 ``libapd.so`` / ``libskrootpatch.so`` /
-   ``libmagiskboot.so``；每个 ELF 的 ``e_machine`` 必须是 183（AArch64）。
-   APK 内**不得**出现其它 ABI 目录（lib/x86_64 等）—— 宿主 x86-64 混入是
-   本项目历史上的真实事故（NEW-DOC-03）。
+   ``libmagiskboot.so`` / ``libbusybox.so``；每个 ELF 的 ``e_machine`` 必须是
+   183（AArch64）。APK 内**不得**出现其它 ABI 目录（lib/x86_64 等）—— 宿主
+   x86-64 混入是项目历史上的真实事故（NEW-DOC-03）。
+   ``libbusybox.so`` 是 ``apd deploy`` 第 3 步的源文件：它被装成
+   ``/data/adb/ap/bin/busybox``，而 busybox 是**所有模块脚本的唯一解释器**
+   （``apd/src/module.rs`` 的 ``Command::new(assets::BUSYBOX_PATH)``）。缺了它
+   APK 装完仍是「部署必失败」的死状态，所以必须与另外三个一样硬断言。
 A  **必需 asset 齐全**
    ``assets/NOTICE``、``assets/init.sproot.rc``、``assets/licenses/{NOTICE,LICENSE,
    AGPL-3.0.txt,GPL-3.0.txt}``、``assets/NOTICE-APK.md``、``assets/apd-version.txt``、
@@ -59,7 +63,7 @@ from pathlib import Path
 # ───────────────────────────────────────────────────────────────────────────
 # 契约
 # ───────────────────────────────────────────────────────────────────────────
-REQUIRED_NATIVES = ["libapd.so", "libskrootpatch.so", "libmagiskboot.so"]
+REQUIRED_NATIVES = ["libapd.so", "libskrootpatch.so", "libmagiskboot.so", "libbusybox.so"]
 ALLOWED_ABI = "arm64-v8a"
 EM_AARCH64 = 183
 
@@ -281,7 +285,7 @@ def check_apk(
 
 def _lock_sha(lock: dict, lib: str) -> str | None:
     """native.lock.json 里按 target 名查 sha256。"""
-    for key in ("apd", "engine", "magiskboot"):
+    for key in ("apd", "engine", "magiskboot", "busybox"):
         entry = lock.get(key) or {}
         if entry.get("target") == lib:
             return entry.get("sha256")
@@ -484,6 +488,13 @@ def self_test() -> int:
     lock = {"apd": {"target": "libapd.so", "sha256": "0" * 64}}
     expect_fail("lock-drift", "lock:libapd.so", lock=lock)
 
+    # 10. 缺 libbusybox.so（apd deploy step 3 的源；缺了模块脚本全跑不起来）
+    expect_fail(
+        "missing-busybox-native",
+        "native:libbusybox.so",
+        apk_kwargs={"natives": {n: _elf() for n in REQUIRED_NATIVES if n != "libbusybox.so"}},
+    )
+
     if problems:
         print()
         for p in problems:
@@ -491,7 +502,7 @@ def self_test() -> int:
         print("RESULT: SELF-TEST FAILED（存在永远 PASS 的断言）")
         return 1
     print()
-    print("RESULT: SELF-TEST PASS（正样本绿、9 个坏样本各自在预期断言上变红）")
+    print("RESULT: SELF-TEST PASS（正样本绿、10 个坏样本各自在预期断言上变红）")
     return 0
 
 

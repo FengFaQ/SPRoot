@@ -1,6 +1,6 @@
 {
   "_comment": "SPRoot Manager 原生二进制锁定表（可复现构建）。CI 只按本文件精确下载并校验 sha256，不在 latest artifact 上浮动。任何升级须显式修改本文件并单独 commit。",
-  "_updated": "2026-12-09",
+  "_updated": "2026-12-10",
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
@@ -43,6 +43,19 @@
     "version": "31.1",
     "extra_assets": {
       "magiskboot-meta.txt": "b94d6c3e0c1912889827c278ef570fc7de9ada5948794cada12ceb069164e451"
+    }
+  },
+  "busybox": {
+    "description": "Magisk v31.1 里的 busybox（aarch64 静态 ELF，无 PT_INTERP/NEEDED）。apd deploy step 3 从 nativeLibraryDir 取它装成 /data/adb/ap/bin/busybox；它是所有模块脚本（customize.sh / post-fs-data.sh / service.sh 等）的唯一解释器，缺它则 deploy bail、module install 一律失败",
+    "artifact": "busybox-arm64",
+    "run_id": 48438827927,
+    "file": "libbusybox.so",
+    "target": "libbusybox.so",
+    "sha256": "4d60ab3f5a59ebb2ca863f2f514e6924401b581e9b64f602665c008177626651",
+    "size": 1710600,
+    "version": "31.1",
+    "extra_assets": {
+      "busybox-meta.txt": "a660cadc8ea4d69fec02e5ec08d0040d8a5dabfb4b21ee2882b8de1f10ac51a9"
     }
   }
 }
