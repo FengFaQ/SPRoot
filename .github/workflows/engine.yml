@@ -198,13 +198,25 @@ jobs:
           test "$(stat -c%s "$WORK/new-boot.img")" = "$(stat -c%s samples/meizu21/boot.img)"
           echo "bootimg chain OK: kernel 等长 + boot.img 等长"
 
-      - name: magiskboot ARM64（SKRoot 官方打包工具，固定版本 + 哈希断言）
+      - name: magiskboot + busybox ARM64（同一上游 APK，固定版本 + 哈希断言）
+        # 为什么 busybox 也在这里取：`apd deploy` 第 3 步把 nativeLibraryDir 里的
+        # libbusybox.so 装成 /data/adb/ap/bin/busybox，而 busybox 是**所有模块脚本的
+        # 唯一解释器**（apd/src/module.rs:207 `Command::new(assets::BUSYBOX_PATH)`，
+        # apd/src/assets.rs 里 BUSYBOX_PATH 只 chmod、不安装）。全仓此前从未打包它
+        # → 真机上 deploy 会在 find_component("busybox") 处 bail，module install 也
+        # 一律失败。这里复用同一份已断言 sha256 的 Magisk APK 取 libbusybox.so，
+        # 保证「引擎产物 / 打包工具 / 模块解释器」三者同源同哈希。
+        #
+        # 这**不是**我们编译的代码，是 upstream 预编译的静态 ELF（无 PT_INTERP、
+        # 无 DT_NEEDED，e_machine=183），所以放进本 workflow 的 artifact 而非
+        # 另开工作流：一次 run、一条 sha 断言链、一个来源可追。
         run: |
           set -euo pipefail
           MK_VER=v31.1
           MK_APK=Magisk-v31.1.apk
           MK_APK_SHA=89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7
           MK_BIN_SHA=97e9ec75731103d31c9e1effca7a50c6444309ce8f78c2ec27e9fe721da4bb54
+          BB_BIN_SHA=4d60ab3f5a59ebb2ca863f2f514e6924401b581e9b64f602665c008177626651
           curl -sSL -o "$MK_APK" "https://github.com/topjohnwu/Magisk/releases/download/${MK_VER}/${MK_APK}"
           echo "${MK_APK_SHA}  ${MK_APK}" | sha256sum -c -
           mkdir -p dist
@@ -218,6 +230,19 @@ jobs:
             "$MK_VER" "$MK_APK" "$MK_APK_SHA" "$MK_BIN_SHA" \
             "https://github.com/topjohnwu/Magisk/releases/download/${MK_VER}/${MK_APK}" > dist/magiskboot-meta.txt
           cat dist/magiskboot-meta.txt
+          # ---- busybox（apd deploy step 3 的源）----
+          unzip -o -j "$MK_APK" "lib/arm64-v8a/libbusybox.so" -d dist/
+          chmod 0755 dist/libbusybox.so
+          file dist/libbusybox.so | grep -q 'ARM aarch64'
+          readelf -h dist/libbusybox.so | grep -q 'AArch64'
+          echo "${BB_BIN_SHA}  dist/libbusybox.so" | sha256sum -c -
+          # 静态性断言：模块脚本要在 init/daemon 环境里 exec 它，任何动态依赖都会崩
+          ! readelf -lW dist/libbusybox.so | grep -q INTERP || { echo "libbusybox.so 有 PT_INTERP"; exit 1; }
+          ! readelf -dW dist/libbusybox.so | grep -q NEEDED || { echo "libbusybox.so 有 NEEDED"; exit 1; }
+          printf 'busybox_source_version=%s\nbusybox_source_apk=%s\nbusybox_source_apk_sha256=%s\nbusybox_sha256=%s\nbusybox_size=%s\nsource=%s\nnote=GPL-2.0 (busybox) from Magisk; see NOTICE\n' \
+            "$MK_VER" "$MK_APK" "$MK_APK_SHA" "$BB_BIN_SHA" "$(stat -c%s dist/libbusybox.so)" \
+            "https://github.com/topjohnwu/Magisk/releases/download/${MK_VER}/${MK_APK}" > dist/busybox-meta.txt
+          cat dist/busybox-meta.txt
 
       - name: Stage artifacts + checksums
         if: always()
@@ -246,6 +271,18 @@ jobs:
           path: |
             dist/magiskboot
             dist/magiskboot-meta.txt
+          retention-days: 30
+
+      # busybox 单独成一个 artifact，而不是塞进 magiskboot-arm64：
+      # app/native.lock.json 按「组件 → artifact 名 + file」精确定位，二者合并会
+      # 让 magiskboot 段的锁语义变浑（谁改了 busybox 都要重钉 magiskboot 的 run）。
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: busybox-arm64
+          path: |
+            dist/libbusybox.so
+            dist/busybox-meta.txt
           retention-days: 30
 
       # BUG-QA-5 哨兵步：契约自检 SKIPPED 必须在 job 结论里显式可见。
