@@ -9,12 +9,21 @@ Kotlin 里硬编码的那张表（`core/BuiltinComponents.kt` 的 `COMPONENTS`�
 assets 之外的清单，见该文件 KDoc）。两边一旦漂移，用户看到的来源/哈希就是**假的**，
 而编译器与所有其它门禁都不会抱怨 —— 这正是本项目最怕的「静默失效」。
 
-本脚本校验四件事：
+本脚本校验五件事：
   1. 清单 JSON 合法、每个组件字段齐全（见 REQUIRED_FIELDS）；
   2. 磁盘文件存在、size 一致、sha256 一致（漂移 → 失败）；
   3. assets 目录里没有"未登记"的 zip（防止漏登记/私货）；
   4. **Kotlin `BuiltinComponents.COMPONENTS` 与清单逐字段一致**，且两边组件集合相同
      （多一个少一个都算错）。`notes` 会按 Kotlin 规则拼接 `+` 并解转义后比对整串。
+  5. **清单对 zip 内部的描述必须与 zip 实际内容相符**：`module.prop` 的 `id` /
+     `versionCode`、`customize.sh` 是否存在、以及 `inject_mount_device` 与
+     `config.sh` 里 `MOUNT_DEVICE_NAME` 的对应关系。
+
+为什么第 5 条不可省：前四条都拿 sha256 当锚，而 sha256 只证明"zip 没变"，**不证明
+清单对它的描述是对的**。把 `module_id` 手写成错的值，zip 一个字节没动 → sha256 仍然
+匹配 → 前四条全绿，而设置页会把"模块 id=错的值"显示给用户。反过来，`inject_mount_device`
+漏标成 false 更危险：装完不注入，overlay 挂载点的 device 名还是 `"overlay"`，
+Zygisk 侧按设备名卸载时找不到它 —— 用户看到的是"模块装了但没生效"，没有任何报错。
 
 为什么不做通用 Kotlin 解析：只认 `Component(...)` 这一种形状。结构一旦变化，本脚本
 **解析失败并报红**，而不是静默放过 —— 报红好过假绿。
@@ -30,6 +39,7 @@ import json
 import os
 import re
 import sys
+import zipfile
 
 DEFAULT_ROOT = "."
 
@@ -68,6 +78,91 @@ def sha256_of(path):
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+# ── zip 内部校验（第 5 条：清单对 zip 的描述必须与 zip 实际内容相符） ────────────
+
+# Mountify 的 config.sh 里这一行决定 overlay 挂载点的 device 名；App 装完会把它改成
+# "APatch"，好让 NeoZygisk 按设备名找到并 umount。清单的 inject_mount_device=true
+# 就是在承诺"这个包里有这一行、且值得改"。
+MOUNT_DEVICE_LINE_RE = re.compile(r'^\s*MOUNT_DEVICE_NAME\s*=\s*(.*)$', re.MULTILINE)
+
+
+def _read_module_prop(zf):
+    """从 zip 里读 module.prop，返回 dict（解析不了返回 None）。
+
+    用 java-properties 的宽松子集：`key=value`，跳过空行与 `#` 注释。
+    不做转义处理 —— 我们只关心 id / versionCode 这类纯字面量。
+    """
+    try:
+        raw = zf.read("module.prop")
+    except KeyError:
+        return None
+    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+    props = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        props[key.strip()] = value.strip()
+    return props
+
+
+def _check_zip_contents(root, comp):
+    """校验清单对 zip 内部的描述；返回 problem 列表（空表示通过）。"""
+    problems = []
+    cid = comp["id"]
+    rel = comp["file"]
+    path = os.path.join(root, rel)
+    try:
+        with zipfile.ZipFile(path) as zf:
+            props = _read_module_prop(zf)
+            if props is None:
+                problems.append(
+                    "[zip:module.prop] 组件 %s 的 zip 里没有 module.prop"
+                    "（apd module install 会以 EXIT_MANIFEST_INVALID 拒绝）" % cid)
+                return problems
+            got_id = props.get("id", "")
+            if got_id != comp["module_id"]:
+                problems.append(
+                    "[zip:module_id] 组件 %s：清单 module_id=%r，但 zip 内 module.prop "
+                    "id=%r（设置页/日志会显示错的值）" % (cid, comp["module_id"], got_id))
+            got_vc = props.get("versionCode", "")
+            want_vc = str(comp["version_code"])
+            if got_vc != want_vc:
+                problems.append(
+                    "[zip:version_code] 组件 %s：清单 version_code=%s，但 zip 内 "
+                    "module.prop versionCode=%r" % (cid, want_vc, got_vc))
+
+            names = set(zf.namelist())
+            if "customize.sh" not in names:
+                problems.append(
+                    "[zip:customize.sh] 组件 %s 的 zip 根目录没有 customize.sh"
+                    "（apd 的 installer.sh 靠它做安装定制）" % cid)
+
+            # inject_mount_device 的双向对应：标了 true 就必须真有那一行（否则 App
+            # 会去 sed 一个不存在的文件）；没标就必须真的没有（否则装完漏注入）。
+            has_line = False
+            if "config.sh" in names:
+                cfg = zf.read("config.sh").decode("utf-8", errors="replace")
+                has_line = bool(MOUNT_DEVICE_LINE_RE.search(cfg))
+            wants = bool(comp["inject_mount_device"])
+            if wants and not has_line:
+                problems.append(
+                    "[zip:inject_mount_device] 组件 %s 标了 injectMountDevice=true，但 "
+                    "zip 内 config.sh 里没有 MOUNT_DEVICE_NAME= 那一行 —— 装完后 App 会"
+                    "去 sed 一个不存在的行，改不动又把 verified=false 报给用户" % cid)
+            if not wants and has_line:
+                problems.append(
+                    "[zip:inject_mount_device] 组件 %s 标了 injectMountDevice=false，但 "
+                    "zip 内 config.sh 里**有** MOUNT_DEVICE_NAME= —— 装完不会注入，"
+                    "overlay 挂载点设备名仍是原值，Zygisk 侧按名卸载会找不到它" % cid)
+    except zipfile.BadZipFile as exc:
+        problems.append("[zip:corrupt] 组件 %s 的 zip 无法打开：%s" % (cid, exc))
+    return problems
 
 
 # ── Kotlin 表解析（够用即可，结构不符就报错而不是放过） ──────────────────────
@@ -367,9 +462,17 @@ def run(root):
             comp_bad += 1
             print("::error::[sha256] 组件 %s sha256 漂移：清单=%s 实际=%s"
                   % (comp["id"], comp["sha256"], actual_sha))
+        # 第 5 条只在磁盘内容确定后跑：sha256 都不对时，zip 内部的描述性校验
+        # 意义不大，先让用户去修哈希。注意这里**不 continue** —— 哈希对了、
+        # 描述错了正是本文档开头说的那种"sha256 全绿但对用户是假话"的情况。
+        if comp_bad == 0:
+            for problem in _check_zip_contents(root, comp):
+                comp_bad += 1
+                print("::error::%s" % problem)
         bad += comp_bad
         if comp_bad == 0:
-            print("[ok] %-10s %-14s %9d B  sha256=%s…"
+            print("[ok] %-10s %-14s %9d B  sha256=%s…  (zip 内 module.prop / "
+                  "customize.sh / 注入点 均与清单相符)"
                   % (comp["id"], comp["version"], actual_size, actual_sha[:12]))
         else:
             print("[!!] %-10s %-14s 磁盘内容与清单不符（见上）"
@@ -436,22 +539,79 @@ def run(root):
 
 
 # ── 自检：正样本必须绿，每个坏样本必须在**预期的那条**断言上变红 ──────────────
+#
+# 夹具必须是**真 zip**：本门禁第 5 条要打开 zip 读 module.prop / customize.sh /
+# config.sh，用 `b"abc"` 当载荷会直接在 [zip:corrupt] 上变红，让所有用例假失败
+# （2026-12-10 实测踩到）。
 
-FIXTURE_PAYLOAD = b"abc"
+FIXTURE_CUSTOMIZE = b"# fixture customize.sh\nSKIPUNZIP=1\n"
+FIXTURE_CONFIG_WITH_DEVICE = (
+    b"mountify_mounts=2\n"
+    b'FAKE_MOUNT_NAME="mountify"\n'
+    b'MOUNT_DEVICE_NAME="overlay"\n'
+    b"# EOF\n"
+)
+FIXTURE_CONFIG_NO_DEVICE = (
+    b"mountify_mounts=2\n"
+    b'FAKE_MOUNT_NAME="mountify"\n'
+    b"# EOF\n"
+)
+
+
+def _fixture_zip_bytes(module_id, version_code, with_device_line,
+                       include_customize=True, include_prop=True):
+    """造一个结构合法的模块 zip（module.prop + customize.sh [+ config.sh]）。"""
+    prop = (
+        "id=%s\n"
+        "name=Fixture %s\n"
+        "version=v1.0\n"
+        "versionCode=%d\n"
+        "author=nobody\n"
+    ) % (module_id, module_id, version_code)
+    members = []
+    if include_prop:
+        members.append(("module.prop", prop.encode("utf-8")))
+    if include_customize:
+        members.append(("customize.sh", FIXTURE_CUSTOMIZE))
+    if with_device_line is not None:
+        members.append(
+            ("config.sh",
+             FIXTURE_CONFIG_WITH_DEVICE if with_device_line
+             else FIXTURE_CONFIG_NO_DEVICE))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for name, data in members:
+            zf.writestr(name, data)
+    return buf.getvalue()
 
 
 def _fixture_component(cid, **over):
-    """一个字段齐全的夹具组件；`over` 覆盖任意字段（用来注入故障）。"""
-    size = len(FIXTURE_PAYLOAD)
+    """一个字段齐全的夹具组件；`over` 覆盖任意字段（用来注入故障）。
+
+    `over` 里的 `module_id` / `version_code` / `inject_mount_device` 会同时决定
+    zip 的内容（除非显式传 `zip_module_id` / `zip_version_code` / `zip_has_device`
+    去造出"清单与 zip 不一致"的坏样本）。
+    """
+    module_id = over.get("module_id", "mod_" + cid)
+    version_code = over.get("version_code", 100)
+    inject = over.get("inject_mount_device", False)
+    # zip 实际内容默认与清单一致；显式传 zip_* 才能造出"清单与 zip 不符"的坏样本。
+    zip_mid = over.pop("zip_module_id", module_id)
+    zip_vc = over.pop("zip_version_code", version_code)
+    zip_has_device = over.pop("zip_has_device", inject)
+    payload = _fixture_zip_bytes(
+        zip_mid, zip_vc, zip_has_device,
+        include_customize=over.pop("zip_include_customize", True),
+        include_prop=over.pop("zip_include_prop", True))
     comp = {
         "id": cid,
         "name": "测试组件 " + cid.upper(),
         "version": "v1.0",
-        "version_code": 100,
-        "module_id": "mod_" + cid,
+        "version_code": version_code,
+        "module_id": module_id,
         "asset_name": cid + ".zip",
-        "size": size,
-        "sha256": hashlib.sha256(FIXTURE_PAYLOAD).hexdigest(),
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
         "license": "MIT",
         "license_url": "https://example.invalid/mit",
         "source_url": "https://example.invalid/" + cid,
@@ -459,7 +619,8 @@ def _fixture_component(cid, **over):
         # 写成 `\"`，解析器必须拼回整串再比对（真实文件里 Mountify 就是这样）。
         "notes_a": '注入 NAME="X" ',
         "notes_b": "并回读验证",
-        "inject_mount_device": False,
+        "inject_mount_device": inject,
+        "_payload": payload,
     }
     comp.update(over)
     return comp
@@ -471,7 +632,7 @@ def _write_fixture(root, comps, kotlin_comps=None, kotlin_extra=None,
     os.makedirs(os.path.join(root, ASSET_DIR), exist_ok=True)
     for comp in comps:
         with open(os.path.join(root, ASSET_DIR, comp["asset_name"]), "wb") as fh:
-            fh.write(FIXTURE_PAYLOAD)
+            fh.write(comp["_payload"])
 
     payload = {
         "schema": 1,
@@ -650,6 +811,59 @@ def self_test():
             print("    连坐假报出现：缺一个字段不该继续指控 zip 未登记 / Kotlin 多组件")
             ok = False
         results.append(ok)
+
+        # 11. ★ 清单把 module_id 写成错的值，zip 一个字节没动 → sha256 仍然匹配，
+        #     前四条全绿。这正是第 5 条要抓的"哈希对了但清单在说假话"。
+        #     注意：必须**显式**让 zip 用原 id（zip_module_id），否则 zip 会跟着
+        #     清单一起改，两边又一致了 —— 造不出坏样本。
+        d = os.path.join(tmp, "zipmid")
+        _write_fixture(d, [_fixture_component(
+            "x", module_id="wrong_id", zip_module_id="mod_x")])
+        results.append(_expect("负样本 清单 module_id 与 zip 内 module.prop 不符",
+                               *_run(d), want_ok=False, must_contain="zip:module_id"))
+
+        # 12. version_code 同构（用户会拿它判断"要不要更新"）
+        d = os.path.join(tmp, "zipvc")
+        _write_fixture(d, [_fixture_component(
+            "x", version_code=999, zip_version_code=100)])
+        results.append(_expect("负样本 清单 version_code 与 zip 内 module.prop 不符",
+                               *_run(d), want_ok=False,
+                               must_contain="zip:version_code"))
+
+        # 13. 标了 injectMountDevice=true 但 zip 里没有那一行 → App 会去 sed 空处
+        d = os.path.join(tmp, "inject-yes")
+        _write_fixture(d, [_fixture_component(
+            "x", inject_mount_device=True, zip_has_device=False)])
+        results.append(_expect("负样本 标了注入但 zip 里没有 MOUNT_DEVICE_NAME 行",
+                               *_run(d), want_ok=False,
+                               must_contain="zip:inject_mount_device"))
+
+        # 14. ★ 反向：标了 false 但 zip 里**有**那一行 → 装完不注入，挂载点设备名
+        #     仍是 "overlay"，Zygisk 按名卸载找不到 → "装了但没生效"且无任何报错。
+        d = os.path.join(tmp, "inject-no")
+        _write_fixture(d, [_fixture_component(
+            "x", inject_mount_device=False, zip_has_device=True)])
+        results.append(_expect("负样本 漏标注入但 zip 里有 MOUNT_DEVICE_NAME 行",
+                               *_run(d), want_ok=False,
+                               must_contain="zip:inject_mount_device"))
+
+        # 15. zip 里没有 customize.sh（apd 的 installer 靠它，装到一半才发现就晚了）
+        d = os.path.join(tmp, "nocustomize")
+        _write_fixture(d, [_fixture_component("x", zip_include_customize=False)])
+        results.append(_expect("负样本 zip 内缺 customize.sh", *_run(d),
+                               want_ok=False, must_contain="zip:customize.sh"))
+
+        # 16. zip 里没有 module.prop（apd 会以 EXIT_MANIFEST_INVALID 拒绝）
+        d = os.path.join(tmp, "noprop")
+        _write_fixture(d, [_fixture_component("x", zip_include_prop=False)])
+        results.append(_expect("负样本 zip 内缺 module.prop", *_run(d),
+                               want_ok=False, must_contain="zip:module.prop"))
+
+        # 17. 正样本：真 inject_mount_device=true 且 zip 真有那一行 → 必须放行
+        #     （证明第 5 条不是"凡有 config.sh 就报红"的无脑拒绝）
+        d = os.path.join(tmp, "inject-ok")
+        _write_fixture(d, [_fixture_component("w", inject_mount_device=True)])
+        results.append(_expect("正样本 注入标记与 zip 相符", *_run(d), want_ok=True))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

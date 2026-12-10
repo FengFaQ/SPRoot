@@ -158,16 +158,27 @@ def main():
 
         # ── check_builtin_assets：manifest 哈希漂移 ─────────────────────
         # 参数名是 --root（该脚本按 root 拼 app/builtin-components.json）。
-        # 该门禁 2026-12-10 起自带 --self-test（9 个坏样本，含清单↔磁盘↔Kotlin 三方
-        # 比对），此处保留**外部调用形态**的用例：验证换个 --root 指向别处时门禁
-        # 照样能红/能绿，与内置自检不重复。
-        # 夹具必须随门禁的 REQUIRED_FIELDS 一起长：少一个字段就让它在 [field] 上
-        # 先红，本用例就会假失败（2026-12-10 实测踩到，属探针自身腐烂）。
+        # 该门禁 2026-12-10 起自带 --self-test（16 个坏样本，含清单↔磁盘↔Kotlin
+        # 三方比对 + zip 内部描述校验），此处保留**外部调用形态**的用例：验证换个
+        # --root 指向别处时门禁照样能红/能绿，与内置自检不重复。
+        # 夹具必须随门禁一起长：少字段会让它在 [field] 上先红、载荷不是真 zip 会让
+        # 它在 [zip:corrupt] 上先红，两次都让本用例假失败（探针自身腐烂）。
+        import hashlib
+        import io
+        import zipfile
+
         d = os.path.join(tmp, "ba")
         os.makedirs(d)
         os.makedirs(os.path.join(d, "app", "src", "main", "assets", "builtin"))
-        open(os.path.join(d, "app", "src", "main", "assets", "builtin", "x.zip"),
-             "wb").write(b"abc")
+        prop = b"id=m\nname=X\nversion=v1\nversionCode=1\n"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("module.prop", prop)
+            zf.writestr("customize.sh", b"SKIPUNZIP=1\n")
+        payload = buf.getvalue()
+        with open(os.path.join(d, "app", "src", "main", "assets", "builtin", "x.zip"),
+                  "wb") as fh:
+            fh.write(payload)
         manifest = os.path.join(d, "app", "builtin-components.json")
         kotlin_dir = os.path.join(d, "app", "src", "main", "java", "com", "sproot",
                                   "manager", "core")
@@ -185,7 +196,7 @@ def main():
                 "            versionCode = 1,\n"
                 '            moduleId = "m",\n'
                 '            assetName = "x.zip",\n'
-                "            size = 3L,\n"
+                "            size = %dL,\n" % len(payload) +
                 '            sha256 = "' + sha + '",\n'
                 '            license = "MIT",\n'
                 '            licenseUrl = "u2",\n'
@@ -202,7 +213,8 @@ def main():
                 fh.write(
                     '{"schema":1,"components":[{"id":"x","name":"X","version":"v1",'
                     '"version_code":1,"module_id":"m",'
-                    '"file":"app/src/main/assets/builtin/x.zip","size":3,'
+                    '"file":"app/src/main/assets/builtin/x.zip","size":%d,'
+                    % len(payload) +
                     '"sha256":"' + sha + '",'
                     '"license":"MIT","license_url":"u2","source_url":"u",'
                     '"notes":"n","inject_mount_device":false}]}\n')
@@ -212,8 +224,7 @@ def main():
                             ["--root", d], True, must_contain="sha256 漂移"))
 
         # 反向：把清单与 Kotlin 都改成真实 sha256 就必须放行（证明它不是无脑拒）
-        import hashlib
-        _write_builtin_fixture(hashlib.sha256(b"abc").hexdigest())
+        _write_builtin_fixture(hashlib.sha256(payload).hexdigest())
         results.append(case("builtin_assets 正样本：sha256 与清单一致",
                             "check_builtin_assets.py", ["--root", d], False))
     finally:
