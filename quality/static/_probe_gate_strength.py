@@ -11,6 +11,14 @@ check_licenses.py 于 2026-12-10 补了 --self-test（LF/CRLF 两种检出 + 三
 此处仍保留它的「仓库根缺 LICENSE」用例：该用例走 --repo-root 指向临时目录，
 验证的是"外部调用形态"也能变红，与内置自检不重复。
 
+★ 本脚本自己踩过两个"假绿"坑（都已修，留作教训）：
+  1. **exit 2 ≠ 变红**：曾把 --repo-root 传给只认 --root / --doc 的门禁，argparse
+     报错退 2，被 `code != 0` 当成"坏样本成功变红" → 两个用例假绿。
+     现在 exit 2 一律判该用例失败（可能是探针传参错误，也可能是环境错误）。
+  2. **编码不匹配会让 must_contain 永远不命中**：门禁文案是中文，Windows 下子进程
+     默认用 GBK 写 stdout，父进程按 utf-8 解码 → 中文断言串对不上，正/负样本都会
+     误判。现在子进程强制 `PYTHONUTF8=1` + `-X utf8`。
+
 做法：全部在临时目录里造夹具，绝不触碰仓库工作区。
 """
 import os
@@ -24,17 +32,35 @@ Q = os.path.join(REPO, "quality", "static")
 
 
 def run(script, *args, cwd=None):
-    """跑门禁，返回 (exit_code, stdout+stderr)。"""
+    """跑门禁，返回 (exit_code, stdout+stderr)。
+
+    子进程一律强制 UTF-8 输出：门禁文案是中文，Windows 下 Python 默认按 cp936(GBK)
+    编码 stdout，而本脚本按 utf-8 解码 → must_contain 的中文串永远匹配不上，
+    会误判成"门禁没红"（2026-12-10 实测踩到）。
+    """
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     p = subprocess.run(
-        [sys.executable, os.path.join(Q, script)] + list(args),
+        [sys.executable, "-X", "utf8", os.path.join(Q, script)] + list(args),
         capture_output=True, text=True, cwd=cwd or REPO, encoding="utf-8",
-        errors="replace",
+        errors="replace", env=env,
     )
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
 def case(title, script, args, expect_fail, cwd=None, must_contain=None):
     code, out = run(script, *args, cwd=cwd)
+    # exit 2 = argparse 用法错误或环境错误 —— 那**不是**"门禁如期变红"，是探针自己
+    # 参数传错了。本脚本曾把 --repo-root 传给只认 --root / --doc 的门禁：
+    # argparse 退 2，被 code != 0 当成"坏样本成功变红"，于是两个用例是假绿
+    # （2026-12-10 抓到）。凡 exit 2 一律判该用例失败，并要求显式修参数。
+    if code == 2:
+        print("  %-58s exit=%-3d 期望%s  %s" % (
+            title, code, "非0" if expect_fail else "0",
+            "**FAIL（探针传参错误：exit=2 是用法/环境错误，不是门禁断言变红）**"))
+        print("    输出片段：%s" % out.strip().replace("\n", " | ")[:220])
+        return False
     got_fail = code != 0
     ok = got_fail == expect_fail
     if ok and must_contain:
@@ -93,7 +119,6 @@ def main():
             "fun useIt() {\n    val x = HelperFunction()\n}\n")
         results.append(case("kt_imports 正样本：已显式 import",
                             "check_kt_imports.py", ["--root", d], False))
-
         # ── check_kt_signatures：具名参数与定义不符 ─────────────────────
         d = os.path.join(tmp, "sig"); os.makedirs(d)
         open(os.path.join(d, "S.kt"), "w", encoding="utf-8").write(
@@ -106,36 +131,58 @@ def main():
                             ["--root", d], True, must_contain="gamma"))
 
         # ── check_licenses：缺 LICENSE / 篡改上游文件 ───────────────────
+        # 该门禁的参数名是 --repo-root（其余门禁多用 --root，别混）
         d = os.path.join(tmp, "lic"); os.makedirs(d)
         results.append(case("licenses 负样本：仓库根缺 LICENSE", "check_licenses.py",
-                            ["--repo-root", d], True))
+                            ["--repo-root", d], True, must_contain="LICENSE"))
 
         # ── check_error_codes：文档缺必需码 ─────────────────────────────
+        # 该门禁**没有** --root，只能逐路径传 --doc / --models / --apd。
+        # §6.1 段必须真实存在（否则走的是"文档里找不到 §6.1"这条分支，
+        # 与"表在但缺码"是两个不同的断言，不能混作一谈）。
         d = os.path.join(tmp, "ec")
-        os.makedirs(os.path.join(d, "docs"))
-        os.makedirs(os.path.join(d, "app", "src", "main", "java", "com", "sproot",
-                                 "manager", "core"))
-        open(os.path.join(d, "docs", "NEW-DOC-04-客户端方案.md"), "w",
-             encoding="utf-8").write("# §6.1\n只有 101，别的码都没有\n")
-        open(os.path.join(d, "app", "src", "main", "java", "com", "sproot",
-                          "manager", "core", "Models.kt"), "w",
-             encoding="utf-8").write("package x\n// 空\n")
-        results.append(case("error_codes 负样本：文档缺必需错误码", "check_error_codes.py",
-                            ["--repo-root", d], True))
+        os.makedirs(d)
+        doc = os.path.join(d, "doc.md")
+        models = os.path.join(d, "Models.kt")
+        apdc = os.path.join(d, "ApdClient.kt")
+        open(doc, "w", encoding="utf-8").write(
+            "## 6. 错误与日志设计\n\n### 6.1 G-04 映射\n\n"
+            "| 来源 | 码 | 文案 |\n|---|---|---|\n"
+            "| 引擎 | 101 | 不支持的镜像格式 |\n")
+        open(models, "w", encoding="utf-8").write("package x\n// 空\n")
+        open(apdc, "w", encoding="utf-8").write("package x\n// 空\n")
+        results.append(case("error_codes 负样本：§6.1 表在但缺必需码",
+                            "check_error_codes.py",
+                            ["--doc", doc, "--models", models, "--apd", apdc],
+                            True, must_contain="EC1"))
 
         # ── check_builtin_assets：manifest 哈希漂移 ─────────────────────
+        # 参数名是 --root（该脚本按 root 拼 app/builtin-components.json）。
+        # must_contain 必须钉住**漂移**这条断言，否则"缺字段/文件不存在"也能让它退 1，
+        # 我们就会以为哈希比对是活的、其实它可能根本没跑。
         d = os.path.join(tmp, "ba"); os.makedirs(d)
         os.makedirs(os.path.join(d, "app", "src", "main", "assets", "builtin"))
-        open(os.path.join(d, "app", "builtin-components.json"), "w",
-             encoding="utf-8").write(
+        open(os.path.join(d, "app", "src", "main", "assets", "builtin", "x.zip"),
+             "wb").write(b"abc")
+        manifest = os.path.join(d, "app", "builtin-components.json")
+        open(manifest, "w", encoding="utf-8").write(
             '{"schema":1,"components":[{"id":"x","name":"X","version":"v1",'
             '"file":"app/src/main/assets/builtin/x.zip","size":3,'
             '"sha256":"0000000000000000000000000000000000000000000000000000000000000000",'
-            '"license":"MIT","source_url":"u"}]}\n')
-        open(os.path.join(d, "app", "src", "main", "assets", "builtin", "x.zip"),
-             "wb").write(b"abc")
+            '"license":"MIT","source_url":"u","license_url":"u2"}]}\n')
         results.append(case("builtin_assets 负样本：sha256 漂移", "check_builtin_assets.py",
-                            ["--repo-root", d], True))
+                            ["--root", d], True, must_contain="sha256 漂移"))
+
+        # 反向：把清单改成真实 sha256 就必须放行（证明它不是无脑拒）
+        import hashlib
+        real = hashlib.sha256(b"abc").hexdigest()
+        open(manifest, "w", encoding="utf-8").write(
+            '{"schema":1,"components":[{"id":"x","name":"X","version":"v1",'
+            '"file":"app/src/main/assets/builtin/x.zip","size":3,'
+            '"sha256":"' + real + '",'
+            '"license":"MIT","source_url":"u","license_url":"u2"}]}\n')
+        results.append(case("builtin_assets 正样本：sha256 与清单一致",
+                            "check_builtin_assets.py", ["--root", d], False))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
