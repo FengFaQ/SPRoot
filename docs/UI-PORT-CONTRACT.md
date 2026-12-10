@@ -55,10 +55,11 @@
 - `ScrollToTop.kt`：`ScrollToTopOnChange(listState, vararg keys, onScrolledToTop, isBusy, observedList)`
 - `KeyEventBlocker.kt`：`Modifier.moveFocusOnTab()`、`KeyEventBlocker(predicate)`
 
-### `ui/components/`（遗留目录，只剩三个）
+### `ui/components/`（遗留目录，四个）
 - `StatusTag.kt`：`StatusTag(label, modifier, backgroundColor, contentColor)`
 - `WarningCard.kt`：`WarningCard(message, modifier, level: WarningLevel, onClick, action)`、`enum WarningLevel { Error, Notice }`
 - `ConfirmDialog.kt`：`ConfirmDialog(show, title, message, onConfirm, onDismiss, confirmText, dismissText)`
+- `RebootMenu.kt`：`RebootMenuButton(modifier)` —— KSU `RebootListPopupMiuix()` 的对应物（`GlassMenuButton` + `Close2` 图标 + `GlassPopupItem` 列表），每个选项都先过一道 `ConfirmDialog`，真正执行在 `core/Reboot.kt`。放在这里是因为它和 `ConfirmDialog` 同属「KSU 组件对应物」，不是可随意复用的通用控件。
 - 已删除：`Widgets.kt`（`SectionCard`/`InfoRow`/`StatusBadge`/`LogPanel`/`ActionRow`/`HSpacer`/`VSpacer`/`BodyText`/`formatTime` 全为零引用死代码）；`copyToClipboard`/`maskSecret` 已迁到 `ui/util/Clipboard.kt`。
 
 ### `ui/component/miuix/`
@@ -153,7 +154,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
-**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标；含「卸载 AP」破坏性入口、**可操作**的「内置组件」卡（把 `assets/builtin/` 的官方 release zip 经 `apd module install` 装成模块；Mountify 装完再注入 `MOUNT_DEVICE_NAME="APatch"` 并回读确认，逻辑在 `core/BuiltinComponents.kt`）与**只读**的「Zygisk 组件」卡 —— 数据取自 `apd selftest --json` 的 `zygisk` check，按 §8「不假装能用」不放任何开关）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
+**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`；顶栏右侧第一个动作是 `RebootMenuButton()` —— 对齐 KSU 的 `RebootListPopupMiuix()`，「更多操作」菜单排在其后保留刷新/修补两个入口）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标；含「卸载 AP」破坏性入口、**可操作**的「内置组件」卡（把 `assets/builtin/` 的官方 release zip 经 `apd module install` 装成模块；Mountify 装完再注入 `MOUNT_DEVICE_NAME="APatch"` 并回读确认，逻辑在 `core/BuiltinComponents.kt`）与**只读**的「Zygisk 组件」卡 —— 数据取自 `apd selftest --json` 的 `zygisk` check，按 §8「不假装能用」不放任何开关）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）
 
 ## 6. 页面骨架模板（KSU 范式，必须遵守）
@@ -267,6 +268,20 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
   设置页「Zygisk 组件」卡读的就是其中的 `zygisk` 项（detail 是单行 `key=value`，
   由 `parseKeyValueDetail` 按空白切成 map；`zygiskd_pid` 是 Rust `{:?}` 形态 `Some(1234)`/`None`，要剥壳）。
 - **没有**分区（slot_a/slot_b）/ 安装方式 / LKM 概念 → 修补页只处理用户显式选择的单个 boot.img。
+- **重启没有 apd 子命令**：`apd/src/cli.rs` 的 `enum Commands` 里没有 reboot，整个 `apd/**` 扫
+  `soft-reboot|powerctl|svc power|/system/bin/reboot` 也是零命中；而重启需要
+  `android.permission.REBOOT`，本 App 的 `AndroidManifest.xml` 刻意不申请（权限面越小越好，
+  一切提权都收在 apd 的 root-exec 一条通道上）。所以 `core/Reboot.kt` 走的是
+  `ApdClient.rootExec` 直接 exec 系统二进制：
+  reason 为空 → `listOf("/system/bin/svc", "power", "reboot")`（**不能多传一个空参数**），
+  非空 → 末尾追加 reason；失败再退回 `listOf("/system/bin/reboot", reason)`。
+  `recovery` 额外先 exec `/system/bin/input keyevent 26`（KEYCODE_POWER）—— 与 KSU `KsuCli.reboot`
+  同样为了掩盖屏幕上的 "Factory data reset" 字样，这一步失败只 `AppLog.warn`，不阻断重启。
+- **不提供「软重启」**：KSU 的 `soft_reboot` 依赖 ksud 的 Waitsys、`resetprop` 等
+  `sys.boot_completed=0`、以及阶段脚本重跑，SPRoot 没有等价物。降级成普通重启就是一个假入口
+  （用户以为软重启还能保住 zygisk 状态，实际整机重启），所以选项表里直接不出现它。
+  `userspace`（用户空间重启）是 Android 自身的能力，按
+  `PowerManager.isRebootingUserspaceSupported` 决定是否出现在列表里。
 
 ## 8. 交付要求
 

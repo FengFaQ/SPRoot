@@ -133,6 +133,27 @@ App 冷启动 / 收到 BOOT_COMPLETED（新增 RECEIVE_BOOT_COMPLETED + BootRece
 未选也不再当缺陷提示；**保留**其注入代码（选中才注入）。未选 init_boot 时补丁管线
 **不再回退改 boot ramdisk 注入 rc**（`PatchPipeline` ⑥.5 跳过），避免无谓 ramdisk 改动/AVB 风险。
 
+### 3.1B 主页顶栏的重启菜单（KSU `RebootListPopupMiuix` 对应物，2026-12-10）
+
+KSU 主页顶栏右侧只有一个玻璃按钮：`RebootListPopupMiuix()`（图标 `Close2`），点开是重启目标列表。
+SPRoot 原先那里是「更多操作」（刷新状态 / 修补内核），**没有任何重启入口** —— 与 KSU 版式不符，
+且装完内置组件/改完模块后用户确实需要一个不依赖 adb 的重启手段。现已补：
+
+- `ui/components/RebootMenu.kt::RebootMenuButton(modifier)`：`GlassMenuButton(Close2, "重启")` +
+  `GlassPopupItem` 列表，每个选项点击后先弹 `ConfirmDialog`（重启会中断正在进行的模块安装/更新，
+  属破坏性操作，KSU 只在越狱模式下才拦，SPRoot 一律拦）。
+- `core/Reboot.kt::Reboot`：选项表 `重启("")` / `用户空间重启("userspace")`（按
+  `PowerManager.isRebootingUserspaceSupported` 决定是否出现）/ `Recovery` / `Bootloader` /
+  `Download` / `EDL`；**没有「软重启」**（见下）。
+- 执行通道：`ApdClient.rootExec` 直接 exec `/system/bin/svc power reboot <reason>`，
+  失败退回 `/system/bin/reboot <reason>`；`recovery` 额外先 exec `/system/bin/input keyevent 26`
+  （KEYCODE_POWER，掩盖 "Factory data reset" 提示，失败只记 warn 不阻断）。
+  **不是**新加的 apd 子命令 —— 重启需要 `android.permission.REBOOT`，本 App 刻意不申请，
+  一切提权继续收在 apd 的 root-exec 一条通道上。
+- **为什么不做软重启**：KSU 的 `soft_reboot` 依赖 ksud 的 Waitsys、`resetprop` 等
+  `sys.boot_completed=0`、以及阶段脚本重跑（`ksud/src/soft_reboot.rs::soft_reboot`），
+  SPRoot 没有等价物。把它降级成普通重启就是个假入口，所以选项表里干脆不出现。
+
 ### 3.2 修补页（Patch）——本项目的核心
 自上而下：
 1. **选择镜像**：SAF `OpenDocument("*/*")` + `takePersistableUriPermission`；展示文件名/URI。

@@ -43,6 +43,7 @@ import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
 import com.sproot.manager.ui.component.bottombar.miuixPageTopBarInsets
 import com.sproot.manager.ui.component.miuix.GlassMenuButton
+import com.sproot.manager.ui.components.RebootMenuButton
 import com.sproot.manager.ui.components.StatusTag
 import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
@@ -181,8 +182,12 @@ fun HomePager(
 }
 
 /**
- * 顶栏 —— 与 KSU 一致：`GlassTopAppBar` + `progressiveBlur` + rail 的标题透明度/让位起点，
- * 右侧一个玻璃菜单按钮（KSU 是重启列表，SPRoot 换成刷新/修补）。
+ * 顶栏 —— 与 KSU 一致：`GlassTopAppBar` + `progressiveBlur` + rail 的标题透明度/让位起点。
+ *
+ * 右侧动作：KSU 只有一个「重启」玻璃按钮（`RebootListPopupMiuix()`），这里同样把
+ * [RebootMenuButton] 放在第一个；其后多出来的「更多操作」（刷新 / 修补）是 SPRoot 侧
+ * 保留的第二入口 —— KSU 的刷新靠下拉/进入页面，SPRoot 是手动线程刷新，去掉就没有
+ * 手动刷新途径了。「修补内核」在页内 `ActionLinks` 卡片里也有一份，两处都能到。
  */
 @Composable
 private fun TopBar(
@@ -201,25 +206,28 @@ private fun TopBar(
         progressiveBlur = true,
         title = "SPRoot",
         actions = {
-            GlassMenuButton(
-                icon = MiuixIcons.Symbol.MoreCircle.toImageVector(weight = SymbolWeights.Medium),
-                contentDescription = "更多操作",
-                tint = colorScheme.onBackground,
-            ) { dismiss ->
-                GlassPopupItem(
-                    text = "刷新状态",
-                    onClick = {
-                        dismiss()
-                        onRefresh()
-                    },
-                )
-                GlassPopupItem(
-                    text = "修补内核",
-                    onClick = {
-                        dismiss()
-                        onGoPatch()
-                    },
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RebootMenuButton()
+                GlassMenuButton(
+                    icon = MiuixIcons.Symbol.MoreCircle.toImageVector(weight = SymbolWeights.Medium),
+                    contentDescription = "更多操作",
+                    tint = colorScheme.onBackground,
+                ) { dismiss ->
+                    GlassPopupItem(
+                        text = "刷新状态",
+                        onClick = {
+                            dismiss()
+                            onRefresh()
+                        },
+                    )
+                    GlassPopupItem(
+                        text = "修补内核",
+                        onClick = {
+                            dismiss()
+                            onGoPatch()
+                        },
+                    )
+                }
             }
         },
         scrollBehavior = scrollBehavior,
