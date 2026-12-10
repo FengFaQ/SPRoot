@@ -2,7 +2,9 @@
 #
 # 目的：v2 每次 push 都跑 quality/static/ 下的静态检查脚本（与 apk/apd/engine/licenses/release
 # 五个工作流不重复：本工作流只做「源码静态一致性」，不构建任何产物、不下载 artifact）：
-#   - check_licenses.py    许可标注漂移（LIC-DRIFT）
+#   - check_licenses.py    许可标注漂移（LIC-DRIFT）；sha256 比对同时接受原始字节与
+#                           CRLF→LF 归一化字节（否则 Windows 检出必假红、CI 全绿），
+#                           --self-test 用 LF/CRLF 两种检出 + 篡改/缺 LICENSE 负样本证明
 #   - check_error_codes.py 错误码表一致性（docs §6.1 ↔ Models.kt/ApdClient.kt）
 #   - verify_patch.py --help   修补产物校验脚本 argparse 契约可用
 #   - verify_patch.py --self-test  合成夹具自检：V1~V7/BI/RB 每条断言都必须在
@@ -79,6 +81,7 @@ jobs:
           set -e
           [ -f quality/static/check_licenses.py ] || {
             echo "::error::quality/static/check_licenses.py 缺失（补丁链必须保留许可门禁）"; exit 1; }
+          python3 quality/static/check_licenses.py --self-test
           python3 quality/static/check_licenses.py
           echo "check_licenses.py PASS"
 

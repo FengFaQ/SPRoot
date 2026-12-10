@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""对无 --self-test 的 5 个门禁做**外部负样本验证**。
+"""对无 --self-test 的门禁做**外部负样本验证**。
 
 背景：check_kt_syntax / check_kt_signatures / check_kt_imports /
-check_licenses / check_error_codes / check_builtin_assets 这 6 个门禁
-自身没有 --self-test。按项目铁律「新增断言必须先用负样本证明它会 FAIL」，
-本脚本在**不改被检对象**的前提下，构造坏输入验证它们确实会红。
+check_error_codes / check_builtin_assets 这 5 个门禁自身没有 --self-test。
+按项目铁律「新增断言必须先用负样本证明它会 FAIL」，本脚本在**不改被检对象**的
+前提下，构造坏输入验证它们确实会红。
+
+check_licenses.py 于 2026-12-10 补了 --self-test（LF/CRLF 两种检出 + 三项负样本），
+此处仍保留它的「仓库根缺 LICENSE」用例：该用例走 --repo-root 指向临时目录，
+验证的是"外部调用形态"也能变红，与内置自检不重复。
 
 做法：全部在临时目录里造夹具，绝不触碰仓库工作区。
 """
