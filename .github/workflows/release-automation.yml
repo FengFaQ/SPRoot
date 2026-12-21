@@ -226,14 +226,22 @@ jobs:
           set -euo pipefail
           OUT="${{ steps.stage.outputs.staged }}"
           TAG="pre-${SHORT}"
-          # 已存在则删除重建（同 sha 重新构建时覆盖）
-          gh release delete "$TAG" --yes 2>/dev/null || true
-          git push origin :refs/tags/"$TAG" 2>/dev/null || true
-          gh release create "$TAG" \
-            --target "${{ steps.meta.outputs.sha }}" \
-            --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
-            --prerelease \
-            --notes-file "$OUT/CHANGELOG-pre-${SHORT}.md"
+          # 同 sha 重跑必须幂等：更新已有 release 并 --clobber 覆盖附件，不删除重建。
+          # 2026-12-21 手动重跑实测 GITHUB_TOKEN 对已有 release 的 DELETE 返回
+          # HTTP 403 Resource not accessible by integration（run 50735862105）；
+          # edit + upload --clobber 在 workflow_run 与手动触发下都可用。
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
+              --prerelease \
+              --notes-file "$OUT/CHANGELOG-pre-${SHORT}.md"
+          else
+            gh release create "$TAG" \
+              --target "${{ steps.meta.outputs.sha }}" \
+              --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
+              --prerelease \
+              --notes-file "$OUT/CHANGELOG-pre-${SHORT}.md"
+          fi
           # 传附件
           find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" {} --clobber \;
           echo "OK pre-release $TAG"
