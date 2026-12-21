@@ -51,6 +51,15 @@ data class AuthApp(
     val packageName: String,
     val label: String,
     val state: AuthState,
+    /**
+     * PackageManager 的 `firstInstallTime` / `lastUpdateTime`（unix 毫秒）。
+     *
+     * apd 只维护授权表，不感知应用安装时间；这两个字段由管理器在枚举已安装应用时补齐。
+     * 仅存在于 apd 授权表、PackageManager 已枚举不到的历史 uid 保持 0L。
+     * 用于复刻 KSU 授权页的「安装时间 / 更新时间」排序与「最近安装」默认搜索页。
+     */
+    val firstInstallTime: Long = 0L,
+    val lastUpdateTime: Long = 0L,
     /** unix 毫秒（apd 给的是秒，Repository 已换算） */
     val lastGrantAt: Long = 0L,
     val lastDenyAt: Long = 0L,

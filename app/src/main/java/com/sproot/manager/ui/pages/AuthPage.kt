@@ -101,7 +101,6 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -127,6 +126,9 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import java.text.Collator
+import java.util.Locale
+import kotlin.Comparator
 
 /**
  * 授权管理页 —— 版式逐层照抄 KernelSU `ui/screen/superuser/SuperUserMiuix.kt`：
@@ -144,8 +146,11 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * 相对 KernelSU 的映射：
  *  - KSU `SuperUserViewModel` + `uiState.groupedApps` → SPRoot 用 [AuthRepository.unifiedList]
  *    一次性拉全量（PM 枚举 + apd 授权态合并），页面内按 uid 分组、按 [AuthSortType] 排序；
- *  - KSU 的 `AppSortType.{NAME, PACKAGE_NAME, INSTALL_TIME, UPDATE_TIME}` → SPRoot 没有安装时间
- *    字段，改为 `NAME / STATE / UID` 三种（行为等价，只是维度换成实际有的数据）；
+ *  - KSU 的 `AppSortType.{NAME, PACKAGE_NAME, INSTALL_TIME, UPDATE_TIME}` 与分组优先级
+ *    （已授权 → 自定义拒绝 → 同 uid 多包 → 普通）原样保留。安装/更新时间由管理器从
+ *    PackageManager 补齐（[com.sproot.manager.core.AuthApp.firstInstallTime] /
+ *    [com.sproot.manager.core.AuthApp.lastUpdateTime]），apd 只提供授权态；
+ *  - KSU 搜索层默认展示的「最近安装」（最近一小时内安装，按安装时间倒序）同样保留；
  *  - KSU 的 `showSystemApps` → SPRoot 同样提供（「更多」菜单里的「显示系统应用」，落
  *    [com.sproot.manager.ui.util.UiPrefs]），但语义不同：SPRoot 默认只**枚举用户应用**，
  *    打开后连系统应用一起枚举（KSU 是默认枚举全部后过滤，两者最终可见集合一致）；
@@ -189,12 +194,6 @@ fun AuthPager(
         )
     }
     var sortReversed by remember { mutableStateOf(UiPrefs.loadAuthSortReversed(context)) }
-    var filter by remember {
-        mutableStateOf(
-            AuthFilter.entries.firstOrNull { it.name == UiPrefs.loadAuthFilterName(context) }
-                ?: AuthFilter.ALL,
-        )
-    }
     var detail by remember { mutableStateOf<AuthApp?>(null) }
     var showLog by remember { mutableStateOf(false) }
     var actionMsg by remember { mutableStateOf<String?>(null) }
@@ -341,19 +340,12 @@ fun AuthPager(
     val apps = snapshot?.apps.orEmpty()
     val query = searchStatus.searchText
 
-    // 筛选 + 搜索 → 按 uid 分组 → 排序。全部走 remember，避免每帧重算。
-    val visibleGroups = remember(apps, query, filter, sortType, sortReversed) {
+    // 搜索 → 按 uid 分组 → 排序。全部走 remember，避免每帧重算。
+    val visibleGroups = remember(apps, query, sortType, sortReversed) {
         val q = query.trim().lowercase()
         sortGroups(
             groups = groupApps(
                 apps.asSequence()
-                    .filter { app ->
-                        when (filter) {
-                            AuthFilter.ALL -> true
-                            AuthFilter.ALLOWED -> app.state == AuthState.ALLOW
-                            AuthFilter.UNAUTHORIZED -> app.state != AuthState.ALLOW
-                        }
-                    }
                     .filter { app ->
                         q.isEmpty() ||
                             app.label.lowercase().contains(q) ||
@@ -365,6 +357,12 @@ fun AuthPager(
             type = sortType,
             reversed = sortReversed,
         )
+    }
+
+    // KSU `buildRecentlyInstalledGroups`：搜索框为空时的默认结果，最近一小时安装的 uid 组，
+    // 按组内最新安装时间倒序。安装时间由 PackageManager 提供（apd 历史孤儿记录为 0 不进此列表）。
+    val recentGroups = remember(apps) {
+        buildRecentlyInstalledGroups(groupApps(apps))
     }
 
     // 搜索层用的结果：同样的分组，但不套 filter（搜索时按全量找）。
@@ -447,7 +445,7 @@ fun AuthPager(
                                     thickness = 1.5.dp,
                                 )
                                 GlassPopupItem(
-                                    text = "反向排序",
+                                    text = "倒序",
                                     selected = sortReversed,
                                     onClick = {
                                         sortReversed = !sortReversed
@@ -458,23 +456,8 @@ fun AuthPager(
                             }
                             GlassMenuButton(
                                 icon = MiuixIcons.Symbol.MoreCircle.toImageVector(),
-                                contentDescription = "更多",
+                                contentDescription = "设置",
                             ) { dismiss ->
-                                AuthFilter.entries.forEach { option ->
-                                    GlassPopupItem(
-                                        text = option.label,
-                                        selected = filter == option,
-                                        onClick = {
-                                            filter = option
-                                            UiPrefs.saveAuthFilterName(context, option.name)
-                                            dismiss()
-                                        },
-                                    )
-                                }
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                                    thickness = 1.5.dp,
-                                )
                                 GlassPopupItem(
                                     text = "显示系统应用",
                                     selected = showSystemApps,
@@ -482,13 +465,6 @@ fun AuthPager(
                                         showSystemApps = !showSystemApps
                                         UiPrefs.saveAuthShowSystemApps(context, showSystemApps)
                                         // 枚举范围变了 → 必须重新拉一次全量（切换前已缓存的结果不含系统应用）
-                                        refreshTick++
-                                        dismiss()
-                                    },
-                                )
-                                GlassPopupItem(
-                                    text = "重新读取",
-                                    onClick = {
                                         refreshTick++
                                         dismiss()
                                     },
@@ -509,7 +485,6 @@ fun AuthPager(
                 lazyListState,
                 sortType,
                 sortReversed,
-                filter,
                 query,
                 refreshTick,
                 isBusy = { latestRefreshing.value },
@@ -575,7 +550,7 @@ fun AuthPager(
                     } else if (visibleGroups.isEmpty()) {
                         item {
                             EmptyAuthState(
-                                searchEmpty = query.isNotBlank() || filter != AuthFilter.ALL,
+                                searchEmpty = query.isNotBlank(),
                             )
                         }
                     } else {
@@ -593,7 +568,6 @@ fun AuthPager(
                                             }
                                         }
                                     },
-                                    onToggleAllow = { allow -> toggle(group.primary, allow) },
                                     onOpenDetail = { detail = group.primary },
                                 )
                                 AnimatedVisibility(
@@ -620,7 +594,7 @@ fun AuthPager(
         searchStatus.SearchPager(
             onSearchStatusChange = { searchStatus = it },
             defaultResult = { searchListState, searchPadding ->
-                if (searchGroups.isEmpty() && query.isBlank()) {
+                if (query.isBlank()) {
                     LazyColumn(
                         state = searchListState,
                         contentPadding = searchPadding,
@@ -630,7 +604,7 @@ fun AuthPager(
                         item {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "已授权应用",
+                                text = "最近安装",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colorScheme.onSurfaceVariantSummary,
@@ -638,7 +612,7 @@ fun AuthPager(
                             )
                         }
                         items(
-                            visibleGroups.filter { it.anyAllow },
+                            recentGroups,
                             key = { "recent-${it.uid}" },
                             contentType = { "recent-group" },
                         ) { group ->
@@ -646,7 +620,6 @@ fun AuthPager(
                                 GroupItem(
                                     group = group,
                                     onToggleExpand = {},
-                                    onToggleAllow = { allow -> toggle(group.primary, allow) },
                                     onOpenDetail = { detail = group.primary },
                                 )
                                 AnimatedVisibility(
@@ -691,7 +664,6 @@ fun AuthPager(
                                     }
                                 }
                             },
-                            onToggleAllow = { allow -> toggle(group.primary, allow) },
                             onOpenDetail = { detail = group.primary },
                         )
                         AnimatedVisibility(
@@ -715,18 +687,12 @@ fun AuthPager(
 
 // ---------------------------------------------------------------- 数据整形
 
-/** 授权态筛选（KSU 用 `showSystemApps` 两个开关，SPRoot 改用三态筛选）。 */
-private enum class AuthFilter(val label: String) {
-    ALL("全部应用"),
-    ALLOWED("已授权"),
-    UNAUTHORIZED("未授权"),
-}
-
-/** 排序维度。KSU 有 `INSTALL_TIME` / `UPDATE_TIME`，SPRoot 的 [AuthApp] 没有这两个字段。 */
+/** 排序维度 —— 与 KSU `SuperUserViewModel.AppSortType` 一一对应，菜单文案照抄中文资源。 */
 private enum class AuthSortType(val label: String) {
-    NAME("按名称"),
-    STATE("按授权状态"),
-    UID("按 UID"),
+    NAME("应用名"),
+    PACKAGE_NAME("包名"),
+    INSTALL_TIME("安装时间"),
+    UPDATE_TIME("更新时间"),
 }
 
 /** 同 uid 的多包归一组（apd 按 uid 授权，UI 也必须按 uid 聚合）。 */
@@ -742,34 +708,65 @@ private data class AuthGroup(val uid: Int, val apps: List<AuthApp>) {
 private fun groupApps(apps: List<AuthApp>): List<AuthGroup> =
     apps.groupBy { it.uid }.map { (uid, list) -> AuthGroup(uid, list) }
 
+/** KSU `groupRank`：已授权置顶，其次明确拒绝，再次同 uid 多包，其余按所选维度。 */
+private fun groupRank(group: AuthGroup): Int = when {
+    group.anyAllow -> 0
+    group.anyCustom -> 1
+    group.apps.size > 1 -> 2
+    else -> 3
+}
+
 private fun sortGroups(
     groups: List<AuthGroup>,
     type: AuthSortType,
     reversed: Boolean,
 ): List<AuthGroup> {
-    val base = when (type) {
-        AuthSortType.NAME -> groups.sortedBy { it.label.lowercase() }
-        AuthSortType.STATE -> groups.sortedWith(
-            compareByDescending<AuthGroup> { it.anyAllow }.thenBy { it.label.lowercase() },
-        )
-        AuthSortType.UID -> groups.sortedBy { it.uid }
+    val collator = Collator.getInstance(Locale.getDefault())
+    val base: Comparator<AuthGroup> = when (type) {
+        AuthSortType.PACKAGE_NAME -> compareBy { it.primary.packageName }
+        AuthSortType.INSTALL_TIME -> compareBy { it.primary.firstInstallTime }
+        AuthSortType.UPDATE_TIME -> compareBy { it.primary.lastUpdateTime }
+        AuthSortType.NAME -> Comparator { a, b -> collator.compare(a.primary.label, b.primary.label) }
     }
-    return if (reversed) base.reversed() else base
+    val secondary = if (reversed) base.reversed() else base
+    return groups.sortedWith(Comparator { a, b ->
+        val ra = groupRank(a)
+        val rb = groupRank(b)
+        if (ra != rb) ra - rb else secondary.compare(a, b)
+    })
+}
+
+/** KSU `RECENTLY_INSTALLED_WINDOW_MILLIS`：搜索默认页只列最近一小时安装的应用。 */
+private const val RECENTLY_INSTALLED_WINDOW_MILLIS = 60 * 60 * 1000L
+
+/** KSU `buildRecentlyInstalledGroups` 的 SPRoot 对应物（时间由 PackageManager 提供）。 */
+private fun buildRecentlyInstalledGroups(
+    groups: List<AuthGroup>,
+    nowMillis: Long = System.currentTimeMillis(),
+): List<AuthGroup> {
+    val cutoffMillis = nowMillis - RECENTLY_INSTALLED_WINDOW_MILLIS
+    val collator = Collator.getInstance(Locale.getDefault())
+    return groups.mapNotNull { group ->
+        val latestInstallTime = group.apps.maxOfOrNull { it.firstInstallTime } ?: return@mapNotNull null
+        if (latestInstallTime < cutoffMillis) null else group to latestInstallTime
+    }.sortedWith(
+        compareByDescending<Pair<AuthGroup, Long>> { it.second }
+            .thenBy(collator) { it.first.primary.label },
+    ).map { it.first }
 }
 
 // ---------------------------------------------------------------- 列表项
 
 /**
- * 应用分组行（KSU `GroupItem` 版式）：图标 48dp + 名称/标识 + 右侧状态标签 + 右侧授权开关 + Chevron。
+ * 应用分组行（KSU `GroupItem` 版式）：图标 48dp + 名称/标识 + 右侧状态标签 + Chevron。
  *
- * KSU 在行尾只放 Chevron（授权开关在 AppProfile 详情里）；SPRoot 的授权粒度更粗（没有 AppProfile
- * 一层），因此把 root 开关放进行内，避免每次都要跳详情才能授权。
+ * 行内**不**放授权开关：KSU 行尾只有 Chevron，点卡片进二级页再改授权；SPRoot 的
+ * [AuthDetailPager] 承接同样的入口，因此这里保持与 KSU 一致，避免出现两套授权控件。
  */
 @Composable
 private fun GroupItem(
     group: AuthGroup,
     onToggleExpand: () -> Unit,
-    onToggleAllow: (Boolean) -> Unit,
     onOpenDetail: () -> Unit,
 ) {
     val isInDark = isInDarkTheme()
@@ -837,11 +834,6 @@ private fun GroupItem(
                     }
                 }
             }
-            Switch(
-                checked = group.anyAllow,
-                onCheckedChange = onToggleAllow,
-                modifier = Modifier.padding(start = 10.dp),
-            )
             val layoutDirection = LocalLayoutDirection.current
             Image(
                 modifier = Modifier

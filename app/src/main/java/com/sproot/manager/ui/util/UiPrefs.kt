@@ -25,13 +25,15 @@ object UiPrefs {
 
     private const val PREFS = "sproot_ui"
 
-    // ---- 授权页（AuthPager）：排序维度 / 反向 / 筛选 / 显示系统应用 ----
+    // ---- 授权页（AuthPager）：排序维度 / 反向 / 显示系统应用 ----
     private const val KEY_AUTH_SORT = "auth_sort"
     private const val KEY_AUTH_SORT_REVERSED = "auth_sort_reversed"
-    private const val KEY_AUTH_FILTER = "auth_filter"
     private const val KEY_AUTH_SHOW_SYSTEM = "auth_show_system_apps"
 
-    // ---- 模块页（ModulePager）：排序维度 ----
+    // ---- 模块页（ModulePager）：KSU 的两个独立排序开关 ----
+    private const val KEY_MODULE_SORT_ENABLED_FIRST = "module_sort_enabled_first"
+    private const val KEY_MODULE_SORT_ACTION_FIRST = "module_sort_action_first"
+    /** 旧版单选排序键：仅用于迁移已落盘偏好，不再写入。 */
     private const val KEY_MODULE_SORT = "module_sort"
 
     private fun prefs(context: Context) =
@@ -55,14 +57,6 @@ object UiPrefs {
         prefs(context).edit().putBoolean(KEY_AUTH_SORT_REVERSED, reversed).apply()
     }
 
-    /** 授权态筛选档位名（全部 / 已授权 / 未授权）；从未选过返回 null。 */
-    fun loadAuthFilterName(context: Context): String? =
-        prefs(context).getString(KEY_AUTH_FILTER, null)
-
-    fun saveAuthFilterName(context: Context, name: String) {
-        prefs(context).edit().putString(KEY_AUTH_FILTER, name).apply()
-    }
-
     /**
      * 是否在授权列表里同时显示系统应用（KSU `superuserShowSystemApps`，默认 false）。
      *
@@ -79,11 +73,27 @@ object UiPrefs {
 
     // ---------------------------------------------------------------- 模块页
 
-    /** 模块排序维度名（已启用优先 / 按名称 / 有更新优先）；从未选过返回 null。 */
-    fun loadModuleSortName(context: Context): String? =
-        prefs(context).getString(KEY_MODULE_SORT, null)
+    /**
+     * 「已启用优先」/「可执行优先」—— 照抄 KSU `SettingsRepositoryImpl` 的两个布尔偏好，
+     * 默认都是 false（与 KSU 一致：默认仅按 id 排序，已启用的元模块置顶）。
+     * 旧版单选值 `ENABLED_FIRST` 迁移为 enabled=true，避免升级后丢用户选择。
+     */
+    fun loadModuleSortEnabledFirst(context: Context): Boolean {
+        val p = prefs(context)
+        if (p.contains(KEY_MODULE_SORT_ENABLED_FIRST)) {
+            return p.getBoolean(KEY_MODULE_SORT_ENABLED_FIRST, false)
+        }
+        return p.getString(KEY_MODULE_SORT, null) == "ENABLED_FIRST"
+    }
 
-    fun saveModuleSortName(context: Context, name: String) {
-        prefs(context).edit().putString(KEY_MODULE_SORT, name).apply()
+    fun saveModuleSortEnabledFirst(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MODULE_SORT_ENABLED_FIRST, enabled).apply()
+    }
+
+    fun loadModuleSortActionFirst(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_MODULE_SORT_ACTION_FIRST, false)
+
+    fun saveModuleSortActionFirst(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MODULE_SORT_ACTION_FIRST, enabled).apply()
     }
 }

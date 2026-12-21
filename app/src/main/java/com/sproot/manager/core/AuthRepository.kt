@@ -145,6 +145,8 @@ object AuthRepository {
                     packageName = ai.packageName,
                     label = label,
                     state = AuthState.NONE,
+                    firstInstallTime = ai.firstInstallTime,
+                    lastUpdateTime = ai.lastUpdateTime,
                     icon = icon,
                 )
             }

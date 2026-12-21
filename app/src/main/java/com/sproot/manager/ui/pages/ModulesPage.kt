@@ -131,13 +131,10 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
-
-/** 模块列表排序方式（KSU 用两个布尔开关 `sortEnabledFirst` / `sortActionFirst`，SPRoot 改单选框）。 */
-private enum class ModuleSort(val label: String) {
-    ENABLED_FIRST("已启用优先"),
-    NAME("按名称排序"),
-    UPDATE_FIRST("有更新优先"),
-}
+import java.text.Collator
+import java.util.Locale
+import kotlin.Comparator
+import kotlin.math.roundToInt
 
 /**
  * 模块页 —— 版式逐层照抄 KernelSU `ui/screen/module/ModuleMiuix.kt`：
@@ -191,12 +188,9 @@ fun ModulePager(
     var installError by remember { mutableStateOf<String?>(null) }
 
     var searchStatus by remember { mutableStateOf(SearchStatus(label = "搜索模块")) }
-    var sort by remember {
-        mutableStateOf(
-            ModuleSort.entries.firstOrNull { it.name == UiPrefs.loadModuleSortName(context) }
-                ?: ModuleSort.ENABLED_FIRST,
-        )
-    }
+    // KSU `ModuleViewModel` 的两个独立排序开关：默认均为 false；落盘由 UiPrefs 承接。
+    var sortEnabledFirst by remember { mutableStateOf(UiPrefs.loadModuleSortEnabledFirst(context)) }
+    var sortActionFirst by remember { mutableStateOf(UiPrefs.loadModuleSortActionFirst(context)) }
     var detailModule by remember { mutableStateOf<ModuleInfo?>(null) }
     var confirmUninstall by remember { mutableStateOf<ModuleInfo?>(null) }
     // 撤销卸载结果：一行卡片即可（输出只有一个布尔结论），留在列表顶部直到下次操作。
@@ -440,9 +434,15 @@ fun ModulePager(
     val modules = result?.modules.orEmpty()
     val query = searchStatus.searchText
 
-    val filtered = remember(modules, query, sort) { filterAndSort(modules, query, sort) }
+    val filtered = remember(modules, query, sortEnabledFirst, sortActionFirst) {
+        filterAndSort(modules, query, sortEnabledFirst, sortActionFirst)
+    }
     val searchResults = remember(modules, query) {
-        if (query.isBlank()) emptyList() else filterAndSort(modules, query, sort)
+        if (query.isBlank()) {
+            emptyList()
+        } else {
+            filterAndSort(modules, query, sortEnabledFirst, sortActionFirst)
+        }
     }
     val latestModules = rememberUpdatedState(modules)
     val latestRefreshing = rememberUpdatedState(loading)
@@ -493,25 +493,22 @@ fun ModulePager(
                                 icon = MiuixIcons.Symbol.Sort1.toImageVector(),
                                 contentDescription = "排序",
                             ) { dismiss ->
-                                ModuleSort.entries.forEach { option ->
-                                    GlassPopupItem(
-                                        text = option.label,
-                                        selected = sort == option,
-                                        onClick = {
-                                            sort = option
-                                            UiPrefs.saveModuleSortName(context, option.name)
-                                            dismiss()
-                                        },
-                                    )
-                                }
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                                    thickness = 1.5.dp,
+                                // 与 KSU `ModuleMiuix.kt` 排序菜单逐项一致：两项都是可切换的勾选开关。
+                                GlassPopupItem(
+                                    text = "可执行优先",
+                                    selected = sortActionFirst,
+                                    onClick = {
+                                        sortActionFirst = !sortActionFirst
+                                        UiPrefs.saveModuleSortActionFirst(context, sortActionFirst)
+                                        dismiss()
+                                    },
                                 )
                                 GlassPopupItem(
-                                    text = "重新读取",
+                                    text = "已启用优先",
+                                    selected = sortEnabledFirst,
                                     onClick = {
-                                        refreshTick++
+                                        sortEnabledFirst = !sortEnabledFirst
+                                        UiPrefs.saveModuleSortEnabledFirst(context, sortEnabledFirst)
                                         dismiss()
                                     },
                                 )
@@ -580,7 +577,8 @@ fun ModulePager(
                 } else {
                     ScrollToTopOnChange(
                         listState,
-                        sort,
+                        sortEnabledFirst,
+                        sortActionFirst,
                         refreshTick,
                         isBusy = { latestRefreshing.value },
                     ) { latestModules.value }
@@ -737,8 +735,10 @@ fun ModulePager(
  *    再点「卸载」只是重复写同一个标志）；
  *  - 否则 → 卸载（`Symbol.Delete`）。
  *
- * 三个徽章分别由 `metamodule` / `updatePending` / `removePending` 驱动，全部来自
- * `apd module list --json` 的 v1.1 字段（见 `docs/NEW-DOC-05` §3.1.1）。
+ * 徽章与 KSU 一样只有 `META`（`metamodule`）；卸载排期用删除线 + 「撤销」按钮表达，
+ * 更新/重启等待态禁用开关与动作，不再额外堆叠非 KSU 徽章。
+ * `metamodule` / `remove` / `action` 全部来自 `apd module list --json` 的 v1.1 字段
+ * （见 `docs/NEW-DOC-05` §3.1.1）。
  */
 @Composable
 private fun ModuleItem(
@@ -752,8 +752,6 @@ private fun ModuleItem(
     val secondaryContainer = colorScheme.secondaryContainer.copy(alpha = 0.8f)
     val metaBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
     val metaTint = colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
-    val removeBg = colorScheme.errorContainer.copy(alpha = 0.7f)
-    val removeTint = colorScheme.onErrorContainer.copy(alpha = 0.9f)
     val actionIconTint = colorScheme.onSurface.copy(alpha = if (isInDarkTheme()) 0.7f else 0.9f)
     // 卸载已排期 → 整行划掉；这是唯一正确判据（v1.0 的 install_status 恒为空串）。
     val textDecoration = if (module.strikethrough) TextDecoration.LineThrough else null
@@ -762,8 +760,6 @@ private fun ModuleItem(
     var expanded by rememberSaveable(module.id) { mutableStateOf(false) }
     val badges = buildList {
         if (module.metamodule) add("META" to (metaBg to metaTint))
-        if (module.updatePending) add("待重启" to (metaBg to metaTint))
-        if (module.removePending) add("待删除" to (removeBg to removeTint))
     }
 
     Card(
@@ -793,7 +789,7 @@ private fun ModuleItem(
                     badges = badges,
                 )
                 Text(
-                    text = "版本：${module.version}（code ${module.versionCode}）",
+                    text = "版本: ${module.version}",
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 2.dp),
                     fontWeight = FontWeight(550),
@@ -801,7 +797,7 @@ private fun ModuleItem(
                     textDecoration = textDecoration,
                 )
                 Text(
-                    text = "作者：${module.author}",
+                    text = "作者: ${module.author}",
                     fontSize = 12.sp,
                     modifier = Modifier.padding(bottom = 1.dp),
                     fontWeight = FontWeight(550),
@@ -810,7 +806,7 @@ private fun ModuleItem(
                 )
             }
             Switch(
-                enabled = enabled,
+                enabled = enabled && !module.updatePending,
                 checked = module.enabled,
                 onCheckedChange = { if (it != module.enabled) onToggle(it) },
             )
@@ -837,8 +833,10 @@ private fun ModuleItem(
         )
 
         Row {
-            // 左侧：运行 action（仅当模块真的带脚本，否则 apd 必然失败）
-            if (module.hasAction && !module.removePending) {
+            // 左侧动作与 KSU `ModuleItem` 的 AnimatedVisibility 条件一致：启用、未排期卸载、
+            // 未处于更新/待重启态，且后端确实提供了 action 脚本才显示。KSU 在没有 WebUI/更新
+            // 按钮时会在播放图标旁显示「执行」文字，这里同样保留。
+            if (module.enabled && !module.removePending && !module.updatePending && module.hasAction) {
                 IconButton(
                     minHeight = 35.dp,
                     minWidth = 35.dp,
@@ -846,12 +844,24 @@ private fun ModuleItem(
                     backgroundColor = secondaryContainer,
                     enabled = enabled,
                 ) {
-                    Icon(
-                        modifier = Modifier.size(20.dp),
-                        imageVector = MiuixIcons.Symbol.Play.toImageVector(),
-                        tint = actionIconTint,
-                        contentDescription = "运行 action",
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            modifier = Modifier.size(20.dp),
+                            imageVector = MiuixIcons.Symbol.Play.toImageVector(),
+                            tint = actionIconTint,
+                            contentDescription = "执行",
+                        )
+                        Text(
+                            modifier = Modifier.padding(start = 3.dp, end = 4.dp),
+                            text = "执行",
+                            color = actionIconTint,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -875,7 +885,7 @@ private fun ModuleItem(
                         )
                         Text(
                             modifier = Modifier.padding(start = 4.dp, end = 3.dp),
-                            text = "撤销卸载",
+                            text = "撤销",
                             color = actionIconTint,
                             fontWeight = FontWeight.Medium,
                             fontSize = 15.sp,
@@ -1443,11 +1453,22 @@ private fun EmptyState(searchEmpty: Boolean) {
 
 // ---------------------------------------------------------------- 工具
 
-/** 搜索过滤 + 排序（纯客户端计算）。 */
+/**
+ * 搜索过滤 + 排序（纯客户端计算）。
+ *
+ * 排序逐行对齐 KSU `ModuleViewModel.moduleComparator`：
+ * 1. 已启用的元模块永远第一；
+ * 2. 两个开关都开时按「启用且可执行 → 启用 → 可执行 → 其他」四档；
+ * 3. 只开一个时按对应布尔分两档；都不开时同档；
+ * 4. 可执行优先时第二键仍把可执行排前，最后按 id 的本地化字典序。
+ *
+ * KSU 的「可执行」= hasWebUi || hasActionScript；SPROOT 后端不下发 webui，故映射为 hasAction。
+ */
 private fun filterAndSort(
     modules: List<ModuleInfo>,
     query: String,
-    sort: ModuleSort,
+    sortEnabledFirst: Boolean,
+    sortActionFirst: Boolean,
 ): List<ModuleInfo> {
     val q = query.trim().lowercase()
     val filtered = if (q.isEmpty()) {
@@ -1460,16 +1481,26 @@ private fun filterAndSort(
                 module.description.lowercase().contains(q)
         }
     }
-    return when (sort) {
-        ModuleSort.ENABLED_FIRST -> filtered.sortedWith(
-            compareByDescending<ModuleInfo> { it.enabled }.thenBy { it.name.lowercase() },
-        )
-
-        ModuleSort.NAME -> filtered.sortedBy { it.name.lowercase() }
-        ModuleSort.UPDATE_FIRST -> filtered.sortedWith(
-            compareByDescending<ModuleInfo> { it.updatePending }.thenBy { it.name.lowercase() },
-        )
-    }
+    val collator = Collator.getInstance(Locale.getDefault())
+    return filtered.sortedWith(
+        compareBy<ModuleInfo> {
+            val executable = it.hasAction
+            when {
+                it.metamodule && it.enabled -> 0
+                sortEnabledFirst && sortActionFirst -> when {
+                    it.enabled && executable -> 1
+                    it.enabled -> 2
+                    executable -> 3
+                    else -> 4
+                }
+                sortEnabledFirst -> if (it.enabled) 1 else 2
+                sortActionFirst -> if (executable) 1 else 2
+                else -> 1
+            }
+        }
+            .thenBy { if (sortActionFirst) !it.hasAction else false }
+            .thenBy(collator) { it.id },
+    )
 }
 
 private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
