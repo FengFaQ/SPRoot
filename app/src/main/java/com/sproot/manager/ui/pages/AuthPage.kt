@@ -195,6 +195,9 @@ fun AuthPager(
     var detail by remember { mutableStateOf<AuthApp?>(null) }
     var showLog by remember { mutableStateOf(false) }
     var actionMsg by remember { mutableStateOf<String?>(null) }
+    // 同一 uid 的授权/排除写操作必须串行且只接受一个在途意图：否则快速连点会起多个
+    // root-exec 线程，rootLock 的获取顺序不等于点击顺序，界面与 apd 最终状态可能相反。
+    var busyUids by remember { mutableStateOf(setOf<Int>()) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
     // 「更多」菜单里的系统应用开关（KSU `superuserShowSystemApps`）。改动会触发一次重新枚举，
     // 所以它必须在 load() 之前声明，且被 load() 读到的值走 rememberUpdatedState 避免闭包陈旧。
@@ -221,6 +224,8 @@ fun AuthPager(
                 )
             }
             snapshot = r
+            // 详情页可能仍开着：以后端重新读回的 uid 行对齐，撤销/失败回滚不会停留在旧乐观值。
+            detail = detail?.let { open -> r.apps.firstOrNull { it.uid == open.uid } ?: open }
             loading = false
             if (!r.authOk) AppLog.error("Auth", "授权状态读取失败：${r.message}")
         }.start()
@@ -231,7 +236,7 @@ fun AuthPager(
         if (isCurrentPage && probed && (snapshot == null || refreshTick > 0)) load()
     }
 
-    /** 本地更新某 uid 的状态（乐观更新，失败时 load() 回滚）。 */
+    /** 后端确认成功后，把某 uid 的本地快照对齐到权威结果。 */
     fun applyState(uid: Int, state: AuthState) {
         snapshot = snapshot?.let { current ->
             current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(state = state) else it })
@@ -243,6 +248,11 @@ fun AuthPager(
         val target = if (allow) AuthState.ALLOW else AuthState.DENY
         // 同一 uid 下的所有包一起改：apd 是按 uid 授权的，只改一个会立刻被下一轮 load 纠正。
         val uid = app.uid
+        if (uid in busyUids) {
+            actionMsg = "上一个授权操作仍在进行，请稍候"
+            return
+        }
+        busyUids = busyUids + uid
         snapshot = snapshot?.let { current ->
             current.copy(
                 apps = current.apps.map {
@@ -250,28 +260,49 @@ fun AuthPager(
                 },
             )
         }
+        detail = detail?.takeIf { it.uid == uid }?.copy(state = target) ?: detail
         Thread {
-            val r = if (allow) {
-                AuthRepository.setState(context, key, uid, AuthState.ALLOW)
-            } else {
-                AuthRepository.revoke(context, key, uid)
+            try {
+                val r = if (allow) {
+                    AuthRepository.setState(context, key, uid, AuthState.ALLOW)
+                } else {
+                    AuthRepository.revoke(context, key, uid)
+                }
+                actionMsg = r.message
+                if (r.ok) applyState(uid, target) else load()
+            } finally {
+                busyUids = busyUids - uid
             }
-            actionMsg = r.message
-            if (!r.ok) load()
         }.start()
     }
 
     /** 切换「排除模块影响」。与三态授权正交：只改 exclude 列，不动 state。 */
     fun setExclude(app: AuthApp, exclude: Boolean) {
         val uid = app.uid
+        if (uid in busyUids) {
+            actionMsg = "上一个授权操作仍在进行，请稍候"
+            return
+        }
+        busyUids = busyUids + uid
         snapshot = snapshot?.let { current ->
             current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(exclude = exclude) else it })
         }
         detail = detail?.takeIf { it.uid == uid }?.copy(exclude = exclude) ?: detail
         Thread {
-            val r = AuthRepository.setExclude(context, key, uid, exclude)
-            actionMsg = r.message
-            if (!r.ok) load()
+            try {
+                val r = AuthRepository.setExclude(context, key, uid, exclude)
+                actionMsg = r.message
+                if (r.ok) {
+                    snapshot = snapshot?.let { current ->
+                        current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(exclude = exclude) else it })
+                    }
+                    detail = detail?.takeIf { it.uid == uid }?.copy(exclude = exclude) ?: detail
+                } else {
+                    load()
+                }
+            } finally {
+                busyUids = busyUids - uid
+            }
         }.start()
     }
 
@@ -288,14 +319,10 @@ fun AuthPager(
         BackHandler(enabled = true) { detail = null }
         AuthDetailPager(
             app = currentDetail,
+            busy = currentDetail.uid in busyUids,
             onBack = { detail = null },
             onSetState = { state ->
-                applyState(currentDetail.uid, state)
-                Thread {
-                    val r = AuthRepository.setState(context, key, currentDetail.uid, state)
-                    actionMsg = r.message
-                    if (!r.ok) load()
-                }.start()
+                toggle(currentDetail, state == AuthState.ALLOW)
             },
             onOpenLog = { showLog = true },
             onSetExclude = { setExclude(currentDetail, it) },
@@ -307,12 +334,7 @@ fun AuthPager(
             confirmText = "撤销",
             onConfirm = {
                 showRevokeConfirm = false
-                applyState(currentDetail.uid, AuthState.DENY)
-                Thread {
-                    val r = AuthRepository.revoke(context, key, currentDetail.uid)
-                    actionMsg = r.message
-                    if (!r.ok) load()
-                }.start()
+                toggle(currentDetail, false)
             },
             onDismiss = { showRevokeConfirm = false },
         )
@@ -916,6 +938,7 @@ private class DrawablePainter(private val drawable: Drawable) : Painter() {
 @Composable
 private fun AuthDetailPager(
     app: AuthApp,
+    busy: Boolean,
     onBack: () -> Unit,
     onSetState: (AuthState) -> Unit,
     onOpenLog: () -> Unit,
@@ -1003,12 +1026,14 @@ private fun AuthDetailPager(
                                 state = AuthState.ALLOW,
                                 selected = app.state == AuthState.ALLOW,
                                 hint = "手动加入 root 白名单：之后该应用的 root 请求才会被放行",
+                                enabled = !busy,
                                 onClick = { onSetState(AuthState.ALLOW) },
                             )
                             AuthStateRow(
                                 state = AuthState.DENY,
                                 selected = app.state == AuthState.DENY || app.state == AuthState.NONE,
                                 hint = "拒绝提权请求（不弹窗，直接失败）",
+                                enabled = !busy,
                                 onClick = { onSetState(AuthState.DENY) },
                             )
                         }
@@ -1019,6 +1044,7 @@ private fun AuthDetailPager(
                         SwitchPreference(
                             checked = app.exclude,
                             onCheckedChange = onSetExclude,
+                            enabled = !busy,
                             title = "排除模块影响",
                             summary = if (app.exclude) {
                                 "该应用不挂载任何模块（Zygisk exclude 语义）；授权状态不受影响"
@@ -1073,6 +1099,7 @@ private fun AuthStateRow(
     state: AuthState,
     selected: Boolean,
     hint: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1083,13 +1110,14 @@ private fun AuthStateRow(
     ) {
         RadioButton(
             selected = selected,
+            enabled = enabled,
             onClick = onClick,
         )
         Column(modifier = Modifier.padding(start = 8.dp)) {
             Text(
                 text = state.label,
                 fontSize = 15.sp,
-                color = colorScheme.onSurface,
+                color = if (enabled) colorScheme.onSurface else colorScheme.onSurfaceVariantSummary,
             )
             Text(
                 text = hint,

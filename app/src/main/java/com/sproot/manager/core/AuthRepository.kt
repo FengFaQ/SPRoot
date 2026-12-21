@@ -57,7 +57,8 @@ object AuthRepository {
 
     /**
      * 主数据源 = PackageManager 枚举的所有**用户应用**（人类指令 D：列出所有用户软件、默认未授权）；
-     * 授权态来自 `apd auth list --json`，按 uid（其次 package）合并；不在列表里的应用 = [AuthState.NONE]。
+ * 授权态来自 `apd auth list --json`，**只按 uid** 合并；不在列表里的应用 = [AuthState.NONE]。
+ * 未按 uid 匹配上的 apd 行全部进入 extras，确保旧 uid/重装残留的授权可见且可撤销。
      *
      * [includeSystemApps] = true 时连系统应用一起枚举 —— 复刻 KSU `SuperUserViewModel.showSystemApps`
      * （默认隐藏，用户可在「更多」菜单里打开）。一个正常手机有 200+ 系统应用，默认全列会让列表
@@ -76,10 +77,12 @@ object AuthRepository {
             emptyList()
         }
         val authResult = list(context, superKey)
+        // 只按 uid 合并：apd 的 authorize(SO_PEERCRED uid) 只认 uid。用包名兜底会把
+        // 「重装后新 uid 尚未刷新、旧 uid 仍 ALLOW」误显示成新 uid 已授权（实际被拒），
+        // 同时让旧 uid 的真实授权行被隐藏、无法撤销。
         val byUid = authResult.apps.associateBy { it.uid }
-        val byPackage = authResult.apps.filter { it.packageName.isNotBlank() }.associateBy { it.packageName }
         val merged = installed.map { app ->
-            val auth = byUid[app.uid] ?: byPackage[app.packageName]
+            val auth = byUid[app.uid]
             if (auth == null) {
                 app
             } else {
@@ -96,10 +99,8 @@ object AuthRepository {
         }
         // apd 里有、但 PM 枚举不到（已卸载/无包名 uid）→ 追加，避免"幽灵授权"不可见
         val installedUids = installed.map { it.uid }.toSet()
-        val installedPackages = installed.map { it.packageName }.toSet()
-        val extras = authResult.apps.filter {
-            it.uid !in installedUids && it.packageName !in installedPackages
-        }
+        // 任何未按 uid 匹配上的 apd 行（旧 uid/已卸载/无包名）都必须保留可见、可撤销。
+        val extras = authResult.apps.filter { it.uid !in installedUids }
         val all = (merged + extras).sortedWith(
             compareByDescending<AuthApp> { it.state == AuthState.ALLOW }
                 .thenBy { it.label.lowercase() },

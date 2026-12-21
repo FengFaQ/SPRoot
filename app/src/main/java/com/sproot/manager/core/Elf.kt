@@ -127,6 +127,8 @@ object Elf {
         val vbmetaOffset: Long,
         val vbmetaSize: Long,
         val fileLength: Long,
+        /** 分区尾部原始 64 字节（含 reserved）；AVB 不变量要求产物逐字节保留。 */
+        val raw: ByteArray = ByteArray(0),
     ) {
         /** 字段非法原因（null = 可定位）；AVB-3 降级 WARN 时必须写明原因，不得静默跳过。 */
         fun vbmetaProblem(): String? {
@@ -179,6 +181,7 @@ object Elf {
             vbmetaOffset = u64be(20),
             vbmetaSize = u64be(28),
             fileLength = len,
+            raw = buf.copyOf(),
         )
     }
 

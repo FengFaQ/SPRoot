@@ -1087,6 +1087,36 @@ object PatchPipeline {
             )
         }
         // AVB-3
+        // RB2：footer 本体 64B（含 reserved/version/original_image_size）必须逐字节保留。
+        // 只检查“尾部还能解析出 AVBf”会漏掉 footer 被改写但 vbmeta 区段未变的产物。
+        if (!inputFooter.raw.contentEquals(outputFooter.raw)) {
+            val first = inputFooter.raw.indices.firstOrNull {
+                it >= outputFooter.raw.size || inputFooter.raw[it] != outputFooter.raw[it]
+            } ?: 0
+            return AvbCheck(
+                ok = false,
+                code = "AVB-3",
+                describe = "AVB footer 本体被改写",
+                detail = "输入/产物尾部 64 字节 footer 不一致，首个差异在 footer 内偏移 +$first。" +
+                    "footer 的 original_image_size/vbmeta 偏移/保留字段必须原样保留，禁止刷入。",
+                footerPresent = true,
+                lengthEqual = true,
+                vbmetaEqual = false,
+                rollbackCandidate = false,
+            )
+        }
+        outputFooter.vbmetaProblem()?.let { why ->
+            return AvbCheck(
+                ok = false,
+                code = "AVB-3",
+                describe = "产物 AVB footer 字段非法",
+                detail = why,
+                footerPresent = true,
+                lengthEqual = true,
+                vbmetaEqual = false,
+                rollbackCandidate = false,
+            )
+        }
         val problem = inputFooter.vbmetaProblem()
         val start = inputFooter.vbmetaStart()
         if (problem != null || start == null) {
