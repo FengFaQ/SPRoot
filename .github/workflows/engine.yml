@@ -158,7 +158,7 @@ jobs:
           run_selftest --self-test-keyabi KEYRESULT
           run_selftest --self-test-rcvirtual RCVRESULT
           run_selftest --self-test-doexecve DXRESULT
-          run_selftest --self-test-groups GBRESULT
+          run_selftest --self-test-groups GBREAKRESULT
 
       - name: JNI 符号与客户端包名对齐断言（防 UnsatisfiedLinkError）
         # 客户端类：me.sproot.patch.NativeEngine（object，@JvmStatic external fun）
