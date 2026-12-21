@@ -138,6 +138,28 @@ jobs:
           test ! -e /tmp/kabi.img || { echo "key-abi 拒绝后仍产出 --out"; exit 1; }
           echo "qemu contract: 101/102 + no-output-on-failure + key-abi guard OK"
 
+      - name: Engine hidden self-tests (qemu-user: workdir/keyabi/rcvirtual/doexecve/groups)
+        # 这些隐藏自检源码注释写着「CI 每次必跑」，但此前 workflow 从未调用它们。
+        # 现在逐项真实执行并断言各自的 RESULT 行；qemu 缺席时 contract 步已显式 SKIPPED，
+        # 末尾 sentinel 会把 qemu_contract=SKIPPED 标成红/告警，不会静默当绿。
+        if: steps.contract.outputs.qemu_contract == 'RAN'
+        run: |
+          set -euo pipefail
+          E=engine/android/build/arm64/exec/skroot-patch
+          Q="$(command -v qemu-aarch64-static || command -v qemu-aarch64)"
+          run_selftest() {
+            local flag="$1" marker="$2" out
+            out="$($Q "$E" "$flag" 2>&1)"
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | grep -q "^${marker} PASS" || {
+              echo "::error::$flag 未输出 ${marker} PASS"; return 1; }
+          }
+          run_selftest --self-test-workdir WDRESULT
+          run_selftest --self-test-keyabi KEYRESULT
+          run_selftest --self-test-rcvirtual RCVRESULT
+          run_selftest --self-test-doexecve DXRESULT
+          run_selftest --self-test-groups GBRESULT
+
       - name: JNI 符号与客户端包名对齐断言（防 UnsatisfiedLinkError）
         # 客户端类：me.sproot.patch.NativeEngine（object，@JvmStatic external fun）
         # → JNI 符号必须严格为 Java_me_sproot_patch_NativeEngine_<method>
