@@ -44,7 +44,7 @@
 - `WindowSize.kt`：`shouldShowSplitPane()`（可用宽度 ≥ 840dp）
 - `BlurExt.kt`：`LocalPageBackdrop`（`compositionLocalOf<LayerBackdrop?>`）、`rememberBlurBackdrop(enableBlur: Boolean)`
 - `Clipboard.kt`：`Context.copyToClipboard(label, text)`、`maskSecret(raw)` —— **必须在主线程调用**（内部有 `Toast`，后台线程会抛 `Can't toast on a thread that has not called Looper.prepare()`）
-- `UiPrefs.kt`：页面级视图偏好的持久化（`PREFS = "sproot_ui"`，枚举**按名字**存）——`loadAuthSortName`/`saveAuthSortName`、`loadAuthSortReversed`/`saveAuthSortReversed`、`loadAuthFilterName`/`saveAuthFilterName`、`loadAuthShowSystemApps`/`saveAuthShowSystemApps`（默认 false）、`loadModuleSortName`/`saveModuleSortName`。
+- `UiPrefs.kt`：页面级视图偏好的持久化（`PREFS = "sproot_ui"`，枚举**按名字**存）——`loadAuthSortName`/`saveAuthSortName`（KSU 四维：NAME / PACKAGE_NAME / INSTALL_TIME / UPDATE_TIME）、`loadAuthSortReversed`/`saveAuthSortReversed`、`loadAuthShowSystemApps`/`saveAuthShowSystemApps`（默认 false）、`loadModuleSortEnabledFirst`/`saveModuleSortEnabledFirst`、`loadModuleSortActionFirst`/`saveModuleSortActionFirst`（两个独立布尔，默认 false，旧单选键 `ENABLED_FIRST` 自动迁移）。授权页不再有 KSU 之外的筛选/重读菜单项。
   **为什么必须落盘**：主分页是 `HorizontalPager(beyondViewportPageCount = 1)`，离开两屏之外的页面会被回收（composition 销毁），`remember { mutableStateOf(...) }` 里的排序/筛选随之丢回默认值。KSU 存在 `SettingsRepository`（`superuserSortOption` / `showSystemApps` 等），SPRoot 对应本对象。
   与 `ThemePrefs` 分库的理由：主题偏好属于「外观」（换主题整棵树重算），这些是「列表怎么摆」，混进 `AppSettings` 只会让数据类变胖。
   枚举按名字（不按序号）存取 —— 序号存法在枚举增删成员时会静默错位。调用方用 `entries.firstOrNull { it.name == raw } ?: 默认值` 自行匹配，所以本对象不需要知道各页面的私有枚举类型。
@@ -154,7 +154,7 @@ MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)
 **主题状态归 `AppRoot` 持有**（`appSettings` / `moduleDescriptionMaxLines` / `pageScale` 三者），
 设置页与主题页都只拿「值 + setter」，持久化在 `AppRoot` 里统一 `ThemePrefs.save*` —— 页面不碰 `ThemePrefs` 的写入。
 
-**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard` / `ActionLinks`；顶栏右侧第一个动作是 `RebootMenuButton()` —— 对齐 KSU 的 `RebootListPopupMiuix()`，「更多操作」菜单排在其后保留刷新/修补两个入口）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标；含「卸载 AP」破坏性入口、**可操作**的「内置组件」卡（把 `assets/builtin/` 的官方 release zip 经 `apd module install` 装成模块；Mountify 装完再注入 `MOUNT_DEVICE_NAME="APatch"` 并回读确认，逻辑在 `core/BuiltinComponents.kt`）与**只读**的「Zygisk 组件」卡 —— 数据取自 `apd selftest --json` 的 `zygisk` check，按 §8「不假装能用」不放任何开关）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式 + 行内授权开关 + 详情页 exclude 开关 + 「更多」菜单的「显示系统应用」开关，落 `UiPrefs.auth_show_system_apps`；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
+**已完成的页面（照抄即可，不要再改）**：`HomePage.kt`（KSU `HomeMiuix.kt` 版式，含 `ActivatedStatusCard` 绿卡 / 两张 `InfoCard`（管理器·内核·设备·指纹 / SELinux 状态·Seccomp 状态）/ `ActionLinks`；顶栏右侧**只有** `RebootMenuButton()` —— 对齐 KSU 的 `RebootListPopupMiuix()`，不再有多余的更多菜单）、`SettingsPage.kt`（KSU `SettingsMiuix.kt` 版式，单 `item {}` + 裸 `Card(padding(top = 12.dp))` + `*Preference`，零图标；含「卸载 AP」破坏性入口、**可操作**的「内置组件」卡（把 `assets/builtin/` 的官方 release zip 经 `apd module install` 装成模块；Mountify 装完再注入 `MOUNT_DEVICE_NAME="APatch"` 并回读确认，逻辑在 `core/BuiltinComponents.kt`）与**只读**的「Zygisk 组件」卡 —— 数据取自 `apd selftest --json` 的 `zygisk` check，按 §8「不假装能用」不放任何开关）、`AboutPage.kt`（KSU `AboutMiuix.kt` 版式，含 `BgEffectBackground` 视差 hero）、`ColorPalettePage.kt`、`AuthPage.kt`（KSU `SuperUserMiuix.kt` 版式：行尾只有 Chevron、行内无开关；排序/分组优先级/搜索默认「最近安装」与 KSU `SuperUserViewModel` 一致，安装/更新时间由 `AuthRepository.installedUserApps` 从 PackageManager 的 PackageInfo 补齐；「更多」菜单只有「显示系统应用」；点卡片进详情页改 allow/deny/ask 与 exclude；审计日志条目卡片可点开 `AuthLogDetailDialog`，照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog` 做 `lastEntry` 兜底 + `SelectionContainer` + Monospace + 全宽 Primary `GlassDialogButton`；KSU 的 `showOnlyPrimaryUserApps` **不移植** —— SPRoot/apd 不分多用户；交互式 ask 由全局 `ui/components/RootRequestPrompt.kt` 承接）、`ModulesPage.kt`（KSU `ModuleMiuix.kt` 版式 + `ExpandableDescriptionText` + `SubcomposeLayout` 徽章 + `focusRestorer`；排序菜单两项「可执行优先 / 已启用优先」为独立勾选，比较器照抄 `ModuleViewModel.moduleComparator`，行内仅 META 徽章、执行按钮按 enabled/remove/update 条件显示）、`PatchPage.kt`（KSU `install/InstallMiuix.kt` 卡片流：裸 `Card(padding(top = 12.dp))` + 条件卡 `AnimatedVisibility` + 末尾全宽 `TextButton` 主操作 + `focusRestorer`）、`ModuleActionPage.kt`（KSU `ExecuteModuleActionMiuix.kt` 版式，三级页）。
 （除 `PatchPager`/`AboutPager` 是二级页，其余都是主分页的第 0/1/2/3 页。）
 
 ## 6. 页面骨架模板（KSU 范式，必须遵守）
@@ -218,15 +218,21 @@ fun XxxPager(bottomInnerPadding: Dp, isCurrentPage: Boolean) {
 涉及页面时**先读源码确认签名**，不要凭记忆调用。关键字：
 `ApdClient`（`exec`/退出码语义 124 超时 / 125 提权被拒 / 126 不可执行 / 127 不存在 / 2 参数不符）、
 `AuthRepository`（`unifiedList(context, superKey, includeSystemApps = false)` / `installedUserApps(context, includeSystemApps = false)` / `list` / `setState` / `revoke` / **`setExclude`** / `log`，字段 `ListResult` / `UnifiedResult` / `AuthOpResult` / `LogResult`）、
-`AuthModels`（`AuthState { ALLOW, DENY, ASK, NONE }` + `AuthApp` + `AuthLogEntry`）、
+`AuthModels`（`AuthState { ALLOW, DENY, ASK, NONE }` + `AuthApp` + `AuthLogEntry` + `PendingAuthRequest`）、
 `Modules`（`ModuleInfo` / `ModulesResult` / `ModuleRepository.list|setEnabled|install|uninstall|undoUninstall|runAction|validateZip`）、
 `InstallState`、`PatchEngine`、`DaemonBootstrap`、`KeyMatch`、`SecretStore`、`AppLog`、`Capabilities`、
 `BackupStore`、`ModuleFailureHints`、`ModuleExitCode`、`PatchPipeline`（`PatchUiState`）。
 
 **apd 后端能力边界**（`D:\dsh\SPROOT\apd\src\cli.rs` 实测，改写 UI 前必须核对）：
-- `apd auth list|set|log|revoke|grant|exclude|unexclude [--json]`；`auth set` 的两个正交维度是
+- `apd auth list|set|log|pending|respond|revoke|grant|exclude|unexclude [--json]`；`auth set` 的两个正交维度是
   `--state allow|deny|ask`（可省略）与 `--exclude [BOOL]`（`num_args=0..=1`，裸 `--exclude` 只能置 true，
   **清标记必须写 `--exclude false`**）。
+- 交互式 `ask`：daemon 授权 socket 遇到 `ask` 请求时在 root-only `/data/adb/ap/auth_pending/` 写 `<id>.json`
+  （目录 0700/文件 0600，命令仅作展示：控制字符压平、最多 512 字符），最多等 `AUTH_PROMPT_TIMEOUT_SECS=60`；
+  管理器仅在 Activity `RESUMED` 时每秒经 root-exec 调 `apd auth pending --json`，用户允许/拒绝后调
+  `apd auth respond --id <id> --decision allow|deny [--remember] --json` 原子写 `<id>.decision`。只有
+  `--remember` 才把持久状态改为 allow/deny；超时、管理器不在前台、读取失败一律按 `ask_pending` 拒绝，
+  **绝不 fail-open**。审计只在最终结果确定后记一条 request（allow / deny / ask_pending）。
 - `apd module install|uninstall|undo-uninstall|enable|disable|action|list|config`；
   `module list --json` 的字段 = v1.0 八键 `{id, name, version, versionCode, author, description, enabled, update_pending}`
   **加 v1.1 三键** `{metamodule, remove, action}`（见 `apd/src/module.rs` 的 `list_modules_json`，

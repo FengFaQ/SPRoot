@@ -21,6 +21,7 @@
 | [04-reboot-menu.md](04-reboot-menu.md) | 主页顶栏重启菜单：KSU `RebootListPopupMiuix` 的移植，以及刻意不做的两项 |
 | [05-lessons.md](05-lessons.md) | 这一轮总结出的「静默失效」家族与判据清单 |
 | [06-verification.md](06-verification.md) | 验证记录：每一类验证怎么跑、当前输出、CI run 号 |
+| [07-session-2026-12-21.md](07-session-2026-12-21.md) | 继续对齐 KSU 授权/模块/主页；补全交互式 Root 询问（apd + 管理器）；修 artifact 过期与 release 浅克隆 |
 
 ## 怎么读
 
