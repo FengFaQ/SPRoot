@@ -108,30 +108,30 @@ def find_all(hay, needle):
 
 
 def diff_runs(a, b, block=1 << 16):
-    """按块粗筛 + 块内精扫，返回 [(start, len)] 差异区段。"""
+    """按块粗筛 + 块内精扫，返回 [(start, len)] 差异区段。
+
+    相邻差异必须跨块合并：否则一个 768B 连续改写若跨 64KiB 边界会被拆成
+    256B+512B 两段，绕过 V4 的 >512B 单段阈值。
+    """
     runs = []
     n = min(len(a), len(b))
     for base in range(0, n, block):
         end = min(base + block, n)
         if a[base:end] == b[base:end]:
             continue
-        cur_start, cur_len = None, 0
         for i in range(base, end):
             if a[i] != b[i]:
-                if cur_start is None:
-                    cur_start, cur_len = i, 1
+                if runs and runs[-1][0] + runs[-1][1] == i:
+                    runs[-1] = (runs[-1][0], runs[-1][1] + 1)
                 else:
-                    cur_len += 1
-            else:
-                if cur_start is not None:
-                    runs.append((cur_start, cur_len))
-                    cur_start, cur_len = None, 0
-        if cur_start is not None:
-            runs.append((cur_start, cur_len))
+                    runs.append((i, 1))
     if len(a) != len(b):
         longer = max(len(a), len(b))
         if longer > n:
-            runs.append((n, longer - n))
+            if runs and runs[-1][0] + runs[-1][1] == n:
+                runs[-1] = (runs[-1][0], runs[-1][1] + (longer - n))
+            else:
+                runs.append((n, longer - n))
     return runs
 
 
@@ -444,46 +444,56 @@ def check_do_execve_hook_consistency(out_bytes, report):
            "hook_addr=0x%X（%s）处是合法 b → 0x%X%s"
            % (hook_addr, sym, tgt, "（== cave）" if cave is not None else ""))
 
-    # ③ bl 交叉验证：__arm64_sys_execve 处第一条 bl 的目标 == hook 落位链
-    #    （v6.1：sys_execve bl do_execve → do_execve b common；引擎 hook 的入口
-    #     链必须能从 syscall 包装"走到"）。报告需提供 crosscheck 链。
+    # ③ 分支交叉验证：__arm64_sys_execve → do_execve → hook 落位。
+    #    v6.1 调用链可以是 bl 或尾调 b；链的最后一跳必须就是 hook_addr。
+    #    缺末跳、末跳不是 hook_addr、中间分支不符或前 64 条指令无分支都 FAIL，
+    #    不再以 WARN 降级成 PASS。
     chain = hook.get("call_chain") or []
     if not chain:
         record("V8", "WARN",
                "report 未提供 do_execve_hook.call_chain：bl 交叉验证跳过（新引擎会带）")
         return
-    # chain 形如 [{"symbol":"__arm64_sys_execve","addr":"0x.."}, ...]：
-    # 逐级验证 addr 处第一条 bl 的目标 == 下一级 addr。
+    try:
+        chain_addrs = [int(str(item.get("addr")), 0) for item in chain]
+    except (ValueError, AttributeError, TypeError, KeyError):
+        record("V8", "FAIL", "call_chain 含非法地址")
+        return
+    if chain_addrs[-1] != hook_addr:
+        record("V8", "FAIL",
+               "call_chain 末项 0x%X != hook_addr 0x%X（缺最后一跳，无法证明 syscall 能走到 hook）"
+               % (chain_addrs[-1], hook_addr))
+        return
+    if len(chain) == 1:
+        record("V8", "WARN",
+               "call_chain 仅有 hook 自身：无调用方可交叉验证（不宣称 PASS）")
+        return
+    # 逐级验证：从当前级入口前 64 条指令找第一条 b/bl，其目标必须等于下一级地址。
     for i in range(len(chain) - 1):
-        try:
-            cur = int(str(chain[i].get("addr")), 0)
-            nxt = int(str(chain[i + 1].get("addr")), 0)
-        except (ValueError, AttributeError, KeyError):
-            record("V8", "FAIL", "call_chain[%d] 地址非法" % i)
-            return
-        if not (0 <= cur < len(out_bytes) - 4):
+        cur, nxt = chain_addrs[i], chain_addrs[i + 1]
+        if not (0 <= cur < len(out_bytes) - 4) or not (0 <= nxt < len(out_bytes)):
             record("V8", "FAIL", "call_chain[%d].addr=0x%X 越界" % (i, cur))
             return
-        bl_target = None
-        for k in range(0, 64 * 4, 4):   # 前 64 条指令内找第一条 bl
+        branch_target = None
+        limit = min(64 * 4, len(out_bytes) - cur - 4)
+        for k in range(0, limit + 1, 4):   # 前 64 条指令内找第一条 b/bl
             w = int.from_bytes(out_bytes[cur + k:cur + k + 4], "little")
-            if (w >> 26) == 0x25:       # bl = op 0b100101
-                bl_target = _arm64_b_target(cur + k, w)
+            if (w >> 26) in (0x05, 0x25):   # b = 0b000101, bl = 0b100101
+                branch_target = _arm64_b_target(cur + k, w)
                 break
-        if bl_target is None:
-            record("V8", "WARN",
-                   "call_chain[%d]（%s）前 64 条指令内无 bl：可能尾跳/内联，交叉验证降级"
-                   % (i, chain[i].get("symbol")))
-            continue
-        if bl_target != nxt:
+        if branch_target is None:
             record("V8", "FAIL",
-                   "bl 交叉验证失败：%s 第一条 bl → 0x%X，但下一级 %s 声明在 0x%X"
+                   "call_chain[%d]（%s）前 64 条指令内无 b/bl：执行路径可能不经过下一级"
+                   % (i, chain[i].get("symbol")))
+            return
+        if branch_target != nxt:
+            record("V8", "FAIL",
+                   "分支交叉验证失败：%s 第一条 b/bl → 0x%X，但下一级 %s 声明在 0x%X"
                    "（hook 链与真实调用链不符 → hook 的可能不是汇聚点）"
-                   % (chain[i].get("symbol"), bl_target,
+                   % (chain[i].get("symbol"), branch_target,
                       chain[i + 1].get("symbol"), nxt))
             return
     record("V8", "PASS",
-           "bl 交叉验证通过：call_chain %s 的调用关系与镜像逐级一致"
+           "分支交叉验证通过：call_chain %s 逐级可达且末项 == hook_addr"
            % " → ".join(str(c.get("symbol")) for c in chain))
 
 
@@ -1697,6 +1707,16 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "V4 负样本：存在 >512B 连续改动区段（疑似大段重写）", "FAIL", "V4", "FAIL",
                    _v13_seem)
 
+    def _v13_boundary_seem():
+        # 768B 连续改写跨 0x10000 分块边界：旧实现拆成 256B + 512B 两段，
+        # 两段都不 >512B → 假绿；跨块合并后必须是一条 768B 连续段 → FAIL。
+        a = bytes(0x20000)
+        b = bytearray(a)
+        b[0xFF00:0x10200] = b"\xFF" * 0x300
+        check_diff(a, bytes(b))
+    _selftest_case(cases, "V4 负样本：768B 连续改写跨 64KiB 块边界（不得拆段绕过阈值）",
+                   "FAIL", "V4", "FAIL", _v13_boundary_seem)
+
     # ---------------- V5 arm64 Image 头（V-07） ----------------
     _selftest_case(cases, "V5 正样本：合法 arm64 Image 头", "PASS", "V5", "PASS",
                    lambda: check_image_header(_mk_image(4096)))
@@ -1738,7 +1758,7 @@ def _self_test_body(tmpdir, quiet=False):
     #           0x1000=do_execve（第一条 b → 0x2000 common，尾跳语义），
     #           report.do_execve_hook 完整自描述。负样本改坏任何一环必须红。
     def _mk_v8_fixture(hook_insn=None, sys_execve_insn=None, symbol="do_execveat_common",
-                       chain=None, cave="0x3000"):
+                       chain=None, cave="0x3000", do_execve_insn=None):
         img = bytearray(_mk_image(0x8000))
         HOOK = 0x2000
         CAVE = 0x3000
@@ -1754,7 +1774,7 @@ def _self_test_body(tmpdir, quiet=False):
             "<I", sys_execve_insn if sys_execve_insn is not None else bl_sys)
         # do_execve：b DO_EXEC→HOOK（尾跳到 common 处的 hook）
         b_de = 0x14000000 | (((HOOK - DO_EXEC) // 4) & 0x03FFFFFF)
-        img[DO_EXEC:DO_EXEC + 4] = struct.pack("<I", b_de)
+        img[DO_EXEC:DO_EXEC + 4] = struct.pack("<I", do_execve_insn if do_execve_insn is not None else b_de)
         hook_report = {
             "symbol": symbol,
             "hook_addr": "0x%X" % HOOK,
@@ -1792,6 +1812,21 @@ def _self_test_body(tmpdir, quiet=False):
                              {"do_execve_hook": fx[1]}))(_mk_v8_fixture(
                                  chain=[{"symbol": "__arm64_sys_execve", "addr": "0x4000"},
                                         {"symbol": "do_execve", "addr": "0x7000"}])))  # bl 实际 →0x1000 ≠0x7000
+    _selftest_case(cases, "V8 负样本：call_chain 缺最后一跳且 do_execve 为 ret（不得假绿）",
+                   "FAIL", "V8", "FAIL",
+                   lambda: (lambda fx: check_do_execve_hook_consistency(fx[0],
+                             {"do_execve_hook": fx[1]}))(_mk_v8_fixture(
+                                 chain=[{"symbol": "__arm64_sys_execve", "addr": "0x4000"},
+                                        {"symbol": "do_execve", "addr": "0x1000"}],
+                                 do_execve_insn=0xD65F03C0)))
+    _selftest_case(cases, "V8 负样本：链含末跳但 do_execve 前 64 条无 b/bl",
+                   "FAIL", "V8", "FAIL",
+                   lambda: (lambda fx: check_do_execve_hook_consistency(fx[0],
+                             {"do_execve_hook": fx[1]}))(_mk_v8_fixture(do_execve_insn=0xD65F03C0)))
+    _selftest_case(cases, "V8 单节点链：仅 hook 自身不得宣称交叉验证 PASS", "WARN", "V8", "WARN",
+                   lambda: (lambda fx: check_do_execve_hook_consistency(fx[0],
+                             {"do_execve_hook": fx[1]}))(_mk_v8_fixture(
+                                 chain=[{"symbol": "do_execveat_common", "addr": "0x2000"}])))
 
     # ---------------- BI boot.img 头 ----------------
     k = _mk_image(2048)
