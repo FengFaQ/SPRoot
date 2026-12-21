@@ -227,9 +227,11 @@ jobs:
           OUT="${{ steps.stage.outputs.staged }}"
           TAG="pre-${SHORT}"
           # 同 sha 重跑必须幂等：更新已有 release 并 --clobber 覆盖附件，不删除重建。
-          # 2026-12-21 手动重跑实测 GITHUB_TOKEN 对已有 release 的 DELETE 返回
-          # HTTP 403 Resource not accessible by integration（run 50735862105）；
-          # edit + upload --clobber 在 workflow_run 与手动触发下都可用。
+          # 2026-12-21 手动 workflow_dispatch 实测：旧脚本删除已有 pre-e9c8ae3 后，
+          # gh release create 被 GITHUB_TOKEN 以 HTTP 403 Resource not accessible by
+          # integration 拒绝（run 50735862105；改 edit 后 run 50736061640 因 release
+          # 已不存在仍走 create 而同样 403）。workflow_run 自动发布不受影响；
+          # 手动触发需由具备 Releases 写权限的用户凭据补发，不能依赖 GITHUB_TOKEN 创建。
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
               --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
