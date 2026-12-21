@@ -205,6 +205,9 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 	}
 	
 	vec_out_patch_bytes_data.push_back({ str_bytes, hook_func_start_addr });
-	patch_jump(m_doexecve_reg_param.do_execve_addr, hook_func_start_addr + sizeof(empty_root_key_buf), vec_out_patch_bytes_data);
+	if (patch_jump(m_doexecve_reg_param.do_execve_addr, hook_func_start_addr + sizeof(empty_root_key_buf), vec_out_patch_bytes_data) == 0) {
+		spr_patch_fatal("[ERROR] patch_do_execve: entry jump failed");
+		return 0;
+	}
 	return shellcode_size;
 }

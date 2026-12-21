@@ -24,6 +24,7 @@
 #include "spr_json.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -33,6 +34,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 using spr::J;
@@ -129,12 +131,19 @@ static bool valid_key(const std::string& k) {
 
 // ---------------------------------------------------------------- report / 原子落盘
 static bool write_file_atomic(const std::string& path, const std::string& content, std::string& err) {
-    std::string tmp = path + ".tmp";
+    // Per-process unique temp sibling: concurrent writers of the same --out must
+    // never truncate each other's fixed ".tmp" file. Rename is still atomic.
+    static std::atomic<unsigned long long> tmp_seq{0};
+    std::string tmp = path + ".tmp." + std::to_string(static_cast<long long>(::getpid())) +
+                      "." + std::to_string(tmp_seq.fetch_add(1));
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) { err = "cannot create " + tmp; return false; }
-        f << content;
+        f.write(content.data(), static_cast<std::streamsize>(content.size()));
+        f.flush();
         if (!f.good()) { f.close(); fs::remove(tmp); err = "write failed " + tmp; return false; }
+        f.close();
+        if (f.fail()) { fs::remove(tmp); err = "close failed " + tmp; return false; }
     }
     std::error_code ec;
     fs::rename(tmp, path, ec);
@@ -1396,6 +1405,30 @@ static int self_test_doexecve_contract() {
               "PACIASP 序言必须通过白名单（证明白名单不是恒拒）");
     }
 
+    // ---- ④ P0 失败可见：任一 hook 产出 0/越界必须置 fatal，不能静默成功 ----
+    {
+        g_patch_fatal_reason.clear();
+        SymbolRegion r{ 0x200, 0x10 };
+        PATCH_AND_CONSUME(r, static_cast<size_t>(0));
+        check("weave_zero_result_is_fatal", !g_patch_fatal_reason.empty(),
+              "hook 返回 0 必须记录 fatal（此前宏只置 abort_reason 被管线忽略）");
+
+        g_patch_fatal_reason.clear();
+        SymbolRegion r2{ 0x200, 0x10 };
+        PATCH_AND_CONSUME(r2, static_cast<size_t>(0x20));
+        check("weave_overrun_is_fatal_and_no_consume",
+              !g_patch_fatal_reason.empty() && r2.offset == 0x200 && r2.size == 0x10,
+              "产出超过 region.size 必须 fatal，且不得下溢消费区间");
+
+        g_patch_fatal_reason.clear();
+        SymbolRegion r3{ 0x200, 0x10 };
+        PATCH_AND_CONSUME(r3, static_cast<size_t>(8));
+        check("weave_valid_result_not_fatal",
+              g_patch_fatal_reason.empty() && r3.offset == 0x208 && r3.size == 8,
+              "正样本：合法产出不置 fatal 并正确消费（证明断言不是恒红）");
+        g_patch_fatal_reason.clear();
+    }
+
     std::cout << "DXRESULT " << (failures == 0 ? "PASS" : "FAIL")
               << " " << std::to_string(total - failures) << "/" << std::to_string(total) << " cases\n";
     return failures == 0 ? OK : 1;
@@ -1999,14 +2032,17 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     KernelSymbolOffset sym{};
     std::vector<patch_bytes_data> vec_patch;
     PatchKernelResult pr{};
+    bool out_written = false;
 
     // 统一失败出口：删 --out、写 report、emit result、ROOT_KEY 兜底行
     auto fail = [&](int code, const char* err, const std::string& detail) -> int {
         final_code = code;
         fail_err = err; fail_detail = detail;
         st.errors.push_back(std::string(err) + (detail.empty() ? "" : " | " + detail));
-        {   // 失败不落盘铁律（C1 §3）：删除已产出的 --out
-            std::error_code ec; fs::remove(opt.out_path, ec);
+        {   // 失败不落盘铁律（C1 §3）：只删除本次已写出的 --out；绝不动调用方事先存在的同名文件
+            if (out_written) {
+                std::error_code ec; fs::remove(opt.out_path, ec);
+            }
         }
         J rep = build_report(opt, st, root_key);
         std::string rerr;
@@ -2145,6 +2181,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     // 6) CFI / 华为 bypass（计数供 report）
     emit_progress("patch_cfi_huawei", 40, "...");
     {
+        g_patch_fatal_reason.clear();
         size_t before = vec_patch.size();
         st.orig_buf = st.file_buf;
         cfi_bypass(st.file_buf, sym, vec_patch);
@@ -2158,6 +2195,8 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         if (st.has_huawei) {
             st.groups.push_back({ "huawei_bypass", "hkip_check_(uid|gid|xid)_root", sym.hkip_check_uid_root, before, vec_patch.size() });
         }
+        if (!g_patch_fatal_reason.empty())
+            return fail(E_NO_HOOK_SPACE, "E220: cfi/huawei bypass weave failed", g_patch_fatal_reason);
     }
 
     // 7) 五组 hook
@@ -2168,7 +2207,8 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         launcher_opt.mode = opt.launcher_mode;
         pr = patch_kernel_handler(st.file_buf, off, sym, vec_patch, &st.groups, launcher_opt);
         if (!pr.patched)
-            return fail(E_NO_HOOK_SPACE, "E220: failed to find hook start addr / not enough kernel space", "-");
+            return fail(E_NO_HOOK_SPACE, "E220: failed to find hook start addr / not enough kernel space",
+                        g_patch_fatal_reason.empty() ? "-" : g_patch_fatal_reason);
         st.launcher = pr.launcher;
         // 显式 --launcher rc 但前置不满足（符号缺失/无洞/洞非法）→ E202 且不产出 --out（绝不静默降级）
         if (opt.launcher_mode == "rc" && !pr.launcher.enabled)
@@ -2229,6 +2269,15 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
                     std::ostringstream de; de << "0x" << std::hex << sym.do_execve.offset;
                     st.do_execve_call_chain.push_back({"do_execve", de.str()});
                 }
+                // Final hop: the declared hook site itself must be reachable from the previous
+                // layer (V8 verifies the last addr == hook_addr and its branch target).
+                std::string hook_symbol = g.symbol ? g.symbol : "do_execveat_common";
+                bool already_last = !st.do_execve_call_chain.empty() &&
+                    st.do_execve_call_chain.back().first == hook_symbol &&
+                    st.do_execve_call_chain.back().second == st.do_execve_hook_addr;
+                if (!already_last) {
+                    st.do_execve_call_chain.push_back({hook_symbol, st.do_execve_hook_addr});
+                }
             }
             break;
         }
@@ -2246,6 +2295,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         st.output_sha256 = spr::sha256_hex(patched);
         if (!write_file_atomic(opt.out_path, content, werr))
             return fail(E_WRITE, "E240: output write failed", werr);
+        out_written = true;
     }
 
     // 10) 成功：report + stdout 兜底行 + result 事件
@@ -2253,7 +2303,8 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     {
         J rep = build_report(opt, st, root_key);
         std::string rerr;
-        write_file_atomic(opt.report_path, rep.dump(2), rerr);   // 失败仅记日志，不影响主产物
+        if (!write_file_atomic(opt.report_path, rep.dump(2), rerr))
+            return fail(E_WRITE, "E240: report write failed", rerr);
         // ENG-8（V-18 口径统一）：NDJSON result 事件**不再携带明文 root_key**——
         // 事件流（--json）常被客户端归档/上传，明文密钥等于外发。密钥权威源仍是
         // report.json 顶层 root_key（自带 contains_secret 标记）+ stdout 末行兜底，

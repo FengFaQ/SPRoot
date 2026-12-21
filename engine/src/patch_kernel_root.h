@@ -1,6 +1,7 @@
 #pragma once
 #include <iostream>
 #include <filesystem>
+#include <sstream>
 #include "analyze/base_func.h"
 #include "analyze/aarch64_insn.h"
 
@@ -15,14 +16,30 @@
 // 所有旧 IF_EXIT 调用点语义保持"报告异常"，退出码统一由 skroot_patch_main 的 fail() 决定。
 #include <string>
 extern std::string g_patch_abort_reason;
+// Fatal weave errors (as opposed to g_patch_abort_reason, which also carries
+// non-fatal candidate-probing diagnostics). Any value here means the hook
+// pipeline produced a partial/invalid patch and MUST NOT export --out.
+extern std::string g_patch_fatal_reason;
+static inline void spr_patch_fatal(const std::string& reason) {
+	if (g_patch_fatal_reason.empty()) g_patch_fatal_reason = reason;
+}
 #define IF_EXIT(cond) do { if (cond) { std::string __r = "[ERROR] Patch empty addr!"; printf("%s\n", __r.c_str()); if (g_patch_abort_reason.empty()) g_patch_abort_reason = __r; } } while (0)
 
 #define PATCH_AND_CONSUME(region, call_expr) \
     do { \
         size_t __sz = (call_expr); \
-        IF_EXIT(!__sz); \
-        IF_EXIT(!region.offset); \
-        (region).consume(__sz); \
+        if (!__sz || !(region).offset || __sz > (region).size) { \
+            std::ostringstream __o; \
+            __o << "[ERROR] hook weave failed: produced=" << __sz \
+                << " region_offset=0x" << std::hex << (region).offset \
+                << " region_size=0x" << (region).size; \
+            std::string __r = __o.str(); \
+            printf("%s\n", __r.c_str()); \
+            if (g_patch_abort_reason.empty()) g_patch_abort_reason = __r; \
+            spr_patch_fatal(__r); \
+        } else { \
+            (region).consume(__sz); \
+        } \
     } while (0)
 
 struct patch_bytes_data {

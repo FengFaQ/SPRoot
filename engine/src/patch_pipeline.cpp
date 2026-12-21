@@ -13,6 +13,10 @@
 #include "3rdparty/find_imm_register_offset.h"
 #include "3rdparty/find_adrp_target.h"
 
+// Defined here (declared in patch_kernel_root.h) so every weave helper links
+// against one fatal-error slot. Production main clears it before cfi_bypass.
+std::string g_patch_fatal_reason;
+
 bool parser_cred_offset(const std::vector<char>& file_buf, const SymbolRegion &symbol, size_t& cred_offset) {
 	using namespace a64_find_mrs_register;
 	std::vector<track_reg_info>track_info;
@@ -140,7 +144,10 @@ PatchKernelResult patch_kernel_handler(const std::vector<char>& file_buf, const 
 		mark("audit_log_start", "audit_log_start", sym.audit_log_start.offset, g0);
 		auto end_b_location = next_empty_region.offset;
 		g0 = vec_patch_bytes_data.size();
-		patchBase.patch_jump(start_b_location, end_b_location, vec_patch_bytes_data);
+		size_t jump_bytes = patchBase.patch_jump(start_b_location, end_b_location, vec_patch_bytes_data);
+		if (!jump_bytes) {
+			spr_patch_fatal("[ERROR] empty_region_jump: patch_jump failed");
+		}
 		mark("hook_jump", "empty_region_jump", start_b_location, g0);
 	} else if (sym.die.offset && sym.__drm_puts_coredump.offset && sym.__drm_printfn_coredump.offset) {
 		size_t g0 = vec_patch_bytes_data.size();
@@ -219,6 +226,10 @@ PatchKernelResult patch_kernel_handler(const std::vector<char>& file_buf, const 
 		}
 	}
 
+	if (!g_patch_fatal_reason.empty()) {
+		std::cout << "[patch_pipeline] weave aborted: " << g_patch_fatal_reason << std::endl;
+		patched = false;
+	}
 	r.patched = patched;
 	return r;
 }

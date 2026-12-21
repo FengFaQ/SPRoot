@@ -1,4 +1,4 @@
-﻿#include "patch_audit_log_start.h"
+#include "patch_audit_log_start.h"
 #include "analyze/base_func.h"
 #include "3rdparty/aarch64_asm_helper.h"
 #include "3rdparty/aarch64_asm_canary_bypass_guard.h"
@@ -51,6 +51,9 @@ size_t PatchAuditLogStart::patch_audit_log_start(const SymbolRegion& hook_func_s
 	}
 
 	vec_out_patch_bytes_data.push_back({ str_bytes, hook_func_start_addr });
-	patch_jump(m_audit_log_start.offset, hook_func_start_addr, vec_out_patch_bytes_data);
+	if (patch_jump(m_audit_log_start.offset, hook_func_start_addr, vec_out_patch_bytes_data) == 0) {
+		spr_patch_fatal("[ERROR] patch_audit_log_start: entry jump failed");
+		return 0;
+	}
 	return shellcode_size;
 }

@@ -1,11 +1,9 @@
-﻿#pragma once
+#pragma once
 #include <iostream>
 #include <string>
 #include <fstream>
 #include <sstream>
 #include <algorithm>
-#include <random>
-#include <chrono>
 #include <vector>
 #include <math.h>
 #include <cstring>
@@ -29,14 +27,24 @@ static std::string generate_random_str(std::size_t len) {
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 		"0123456789";
 	static constexpr std::size_t alphabet_size = sizeof(alphabet) - 1;
-	static std::mt19937_64 rng{
-		static_cast<unsigned long>(std::chrono::steady_clock::now().time_since_epoch().count())
-	};
-	std::uniform_int_distribution<std::size_t> dist(0, alphabet_size - 1);
+	// Root keys MUST come from an OS CSPRNG. The previous mt19937_64 seeded by
+	// steady_clock was predictable and is forbidden on the --gen-key path.
+	// 256 is the largest multiple of 62 <= 256 (62*4=248): reject bytes >=248
+	// to keep the character distribution uniform. Any read failure returns an
+	// empty string so callers fail closed (no partial/predictable key).
+	std::ifstream urandom("/dev/urandom", std::ios::binary);
+	if (!urandom) return {};
 	std::string key;
 	key.reserve(len);
-	for (std::size_t i = 0; i < len; ++i) {
-		key += alphabet[dist(rng)];
+	while (key.size() < len) {
+		unsigned char pool[64];
+		urandom.read(reinterpret_cast<char*>(pool), sizeof(pool));
+		if (urandom.gcount() != static_cast<std::streamsize>(sizeof(pool))) return {};
+		for (unsigned char b : pool) {
+			if (b < 248 && key.size() < len) key += alphabet[b % alphabet_size];
+		}
+		volatile unsigned char* wipe = pool;
+		for (std::size_t i = 0; i < sizeof(pool); ++i) wipe[i] = 0;
 	}
 	return key;
 }
