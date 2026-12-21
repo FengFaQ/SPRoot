@@ -58,42 +58,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # 必须取完整历史：workflow_run 的目标可能是"刚完成构建、但 main 已前进"的
+          # 上一个 commit。fetch-depth: 1 时该对象不在本地，git tag -f 会报
+          # nonexistent object（2026-12-21 run 50734691281 真实失败）。
+          fetch-depth: 0
 
       - name: Resolve target commit
         id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            SHA="${{ github.sha }}"
+            # 手动触发不依赖事件携带的 commit（可能是任意 commit）：直接找最近一次
+            # 成功的 APK 构建，后续收集/打 tag/发布全部用这同一个 SHA。
+            SHA=$(gh api "/repos/$REPO/actions/workflows/apk.yml/runs?status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha')
+            test -n "$SHA" || { echo "::error::找不到任何成功的 APK 构建"; exit 1; }
+            echo "兜底目标（最近成功 APK 构建）: $SHA"
           else
             SHA="${{ github.event.workflow_run.head_sha }}"
           fi
+          test -n "$SHA" || { echo "::error::目标 commit 为空"; exit 1; }
+          git cat-file -e "${SHA}^{commit}" || { echo "::error::本地缺少目标 commit $SHA 的对象"; exit 1; }
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "short=${SHA::7}" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
           echo "发布目标 commit: $SHA"
 
-      - name: Fallback — find latest successful APK build commit
-        id: fallback
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          set -euo pipefail
-          # 手动触发时不依赖事件携带的 commit（可能是任意 commit），
-          # 直接找最近一次成功的 Build SPRoot Manager APK run 的 head_sha
-          SHA=$(gh api "/repos/$REPO/actions/workflows/apk.yml/runs?status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha')
-          test -n "$SHA" || { echo "::error::找不到任何成功的 APK 构建"; exit 1; }
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          echo "short=${SHA::7}" >> "$GITHUB_OUTPUT"
-          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
-          echo "兜底目标（最近成功 APK 构建）: $SHA"
-
       - name: Collect artifacts for this commit
         id: collect
         run: |
           set -euo pipefail
-          SHA="${{ steps.fallback.outputs.sha || steps.meta.outputs.sha }}"
+          SHA="${{ steps.meta.outputs.sha }}"
           WORK="$RUNNER_TEMP/release"
           mkdir -p "$WORK"
           echo "work=$WORK" >> "$GITHUB_OUTPUT"
