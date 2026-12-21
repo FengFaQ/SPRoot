@@ -159,6 +159,15 @@ pub const AUTH_LOG_FILE: &str = concatcp!(SPROOT_DIR, "auth_log.jsonl");
 pub const AUTH_LOG_TMP_FILE: &str = concatcp!(SPROOT_DIR, "auth_log.jsonl.tmp");
 /// Over this size the log is rewritten down to the newest 500 events.
 pub const AUTH_LOG_MAX_BYTES: u64 = 256 * 1024;
+/// Interactive `ask` prompt spool (root-only directory). The daemon writes one
+/// `<id>.json` per waiting request; the manager writes `<id>.decision` after the
+/// user taps Allow/Deny. Nothing here is ever exposed to the requesting app.
+pub const AUTH_PENDING_DIR: &str = concatcp!(WORKING_DIR, "auth_pending/");
+/// How long an `ask` request waits for a manager decision before the daemon
+/// records `ask_pending` and denies it. Long enough for foreground polling.
+pub const AUTH_PROMPT_TIMEOUT_SECS: u64 = 60;
+/// Prompt display cap for the command text (audit log stays fully sanitised).
+pub const AUTH_PROMPT_MAX_COMMAND_CHARS: usize = 512;
 
 // ---------------------------------------------------------------------------
 // APatch / Zygisk compatibility layer (external ecosystem signal source).

@@ -562,7 +562,7 @@ fn save(entries: &BTreeMap<i32, AuthEntry>) -> Result<()> {
 
 /// Package name for a uid, resolved from `/data/system/packages.list`.
 /// `None` (never an error) when the mapping is unavailable.
-fn package_for_uid(uid: i32) -> Option<String> {
+pub(crate) fn package_for_uid(uid: i32) -> Option<String> {
     package::read_system_packages()?
         .into_iter()
         .find(|(_, candidate)| *candidate == uid)

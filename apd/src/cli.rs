@@ -1,6 +1,6 @@
 use crate::{
-    auth_list, daemon, defs, deploy, event, lua, module, module_config, secret, selftest,
-    supercall, utils,
+    auth_list, auth_pending, daemon, defs, deploy, event, lua, module, module_config, secret,
+    selftest, supercall, utils,
 };
 #[cfg(target_os = "android")]
 use android_logger::Config;
@@ -161,6 +161,23 @@ enum AuthCmd {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
+    /// List root requests waiting for an interactive allow/deny decision
+    Pending {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer a pending root request (allow once, or --remember to persist)
+    Respond {
+        #[arg(long)]
+        id: String,
+        #[arg(long, value_enum)]
+        decision: PromptDecisionArg,
+        /// Also persist this uid's tri-state to allow/deny
+        #[arg(long)]
+        remember: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Revoke root from <uid> (equivalent to `set --state deny`, row kept)
     Revoke {
         /// Positional form is kept for the v1.1 CLI contract
@@ -193,6 +210,21 @@ enum AuthStateArg {
     Allow,
     Deny,
     Ask,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+enum PromptDecisionArg {
+    Allow,
+    Deny,
+}
+
+impl From<PromptDecisionArg> for auth_pending::PromptDecision {
+    fn from(value: PromptDecisionArg) -> Self {
+        match value {
+            PromptDecisionArg::Allow => auth_pending::PromptDecision::Allow,
+            PromptDecisionArg::Deny => auth_pending::PromptDecision::Deny,
+        }
+    }
 }
 
 impl From<AuthStateArg> for auth_list::AuthState {
@@ -689,6 +721,62 @@ fn run_auth(command: AuthCmd) -> Result<()> {
                         event.cmd_args.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
                     );
                 }
+            }
+        }
+        AuthCmd::Pending { json } => {
+            let pending = auth_pending::list_pending()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&pending)?);
+            } else if pending.is_empty() {
+                println!("auth pending: none");
+            } else {
+                for request in pending {
+                    println!(
+                        "{} uid={} pkg={} expires={} cmd={}",
+                        request.id,
+                        request.uid,
+                        request.package.as_deref().unwrap_or("-"),
+                        request.expires_at,
+                        request.command,
+                    );
+                }
+            }
+        }
+        AuthCmd::Respond {
+            id,
+            decision,
+            remember,
+            json,
+        } => {
+            let decision: auth_pending::PromptDecision = decision.into();
+            if remember {
+                let request = auth_pending::get_pending(&id)?;
+                let state = match decision {
+                    auth_pending::PromptDecision::Allow => auth_list::AuthState::Allow,
+                    auth_pending::PromptDecision::Deny => auth_list::AuthState::Deny,
+                };
+                auth_list::set_state(request.uid, state)?;
+            }
+            let request = auth_pending::respond(&id, decision)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "id": request.id,
+                        "uid": request.uid,
+                        "decision": decision.as_str(),
+                        "remember": remember,
+                    }))?
+                );
+            } else {
+                println!(
+                    "{}: uid {} -> {} (remember={})",
+                    request.id,
+                    request.uid,
+                    decision.as_str(),
+                    remember
+                );
             }
         }
         AuthCmd::Revoke { uid, uid_flag, json } => {
