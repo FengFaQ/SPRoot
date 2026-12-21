@@ -150,7 +150,8 @@ class SecretStore private constructor(private val context: Context) {
         readRootKey()?.let { return it }
         val fresh = generateKey()
         saveRootKey(fresh)
-        AppLog.info(TAG, "已生成新的 47 字符 Root 密钥（内核 ABI 47+NUL；隐藏目录前缀=${fresh.take(16)}；指纹=${fingerprintOf(fresh)}）")
+        // 安全：日志只允许出现不可逆指纹，绝不记录隐藏目录前缀（那是密钥前 16 字符）。
+        AppLog.info(TAG, "已生成新的 47 字符 Root 密钥（内核 ABI 47+NUL；指纹=${fingerprintOf(fresh)}）")
         return fresh
     }
 
@@ -212,10 +213,13 @@ class SecretStore private constructor(private val context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secretKey(createIfMissing = true))
         val encrypted = cipher.doFinal(key.toByteArray(Charsets.US_ASCII))
-        prefs.edit()
+        // 密钥必须先可靠落盘再交给修补/部署：apply() 是异步的，进程在落盘前被杀会导致
+        // 下次启动重新生成另一把密钥，而已刷入内核/已导出镜像内嵌的是旧密钥（永久失配）。
+        val persisted = prefs.edit()
             .putString(KEY_CIPHERTEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .apply()
+            .commit()
+        check(persisted) { "Root 密钥写入本地保险箱失败（SharedPreferences.commit=false）" }
         cachedRootKey = key
     }
 
@@ -228,12 +232,12 @@ class SecretStore private constructor(private val context: Context) {
     }
 
     fun clear() {
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
         cachedRootKey = null
     }
 
     private fun clearCiphertext() {
-        prefs.edit().remove(KEY_CIPHERTEXT).remove(KEY_IV).apply()
+        prefs.edit().remove(KEY_CIPHERTEXT).remove(KEY_IV).commit()
         cachedRootKey = null
     }
 
