@@ -42,7 +42,6 @@ import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
 import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
 import com.sproot.manager.ui.component.bottombar.miuixPageTopBarInsets
-import com.sproot.manager.ui.component.miuix.GlassMenuButton
 import com.sproot.manager.ui.components.RebootMenuButton
 import com.sproot.manager.ui.components.StatusTag
 import com.sproot.manager.ui.components.WarningCard
@@ -64,18 +63,17 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.BookCourseSchedule
 import top.yukonga.miuix.kmp.icon.symbol.Error1
 import top.yukonga.miuix.kmp.icon.symbol.Filter
 import top.yukonga.miuix.kmp.icon.symbol.FingerprintFacePassword
-import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.PhoneBackupRestore
 import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.Processor
+import top.yukonga.miuix.kmp.icon.symbol.Security2
 import top.yukonga.miuix.kmp.icon.symbol.Tags
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.SymbolWeights
@@ -140,8 +138,6 @@ fun HomePager(
             TopBar(
                 scrollBehavior = scrollBehavior,
                 backdrop = backdrop,
-                onRefresh = refresh,
-                onGoPatch = onGoPatch,
             )
         },
         popupHost = { },
@@ -184,17 +180,14 @@ fun HomePager(
 /**
  * 顶栏 —— 与 KSU 一致：`GlassTopAppBar` + `progressiveBlur` + rail 的标题透明度/让位起点。
  *
- * 右侧动作：KSU 只有一个「重启」玻璃按钮（`RebootListPopupMiuix()`），这里同样把
- * [RebootMenuButton] 放在第一个；其后多出来的「更多操作」（刷新 / 修补）是 SPRoot 侧
- * 保留的第二入口 —— KSU 的刷新靠下拉/进入页面，SPRoot 是手动线程刷新，去掉就没有
- * 手动刷新途径了。「修补内核」在页内 `ActionLinks` 卡片里也有一份，两处都能到。
+ * 右侧动作与 KSU 一样**只有**一个「重启」玻璃按钮（`RebootListPopupMiuix()` 对应物
+ * [RebootMenuButton]）。不额外塞更多菜单：进入本页时 [LaunchedEffect] 已自动刷新，
+ * 修补入口在状态卡与页内 `ActionLinks` 里，保持 KSU 的顶栏外观。
  */
 @Composable
 private fun TopBar(
     scrollBehavior: ScrollBehavior,
     backdrop: LayerBackdrop?,
-    onRefresh: () -> Unit,
-    onGoPatch: () -> Unit,
 ) {
     GlassTopAppBar(
         expandable = !shouldShowSplitPane(),
@@ -206,29 +199,7 @@ private fun TopBar(
         progressiveBlur = true,
         title = "SPRoot",
         actions = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RebootMenuButton()
-                GlassMenuButton(
-                    icon = MiuixIcons.Symbol.MoreCircle.toImageVector(weight = SymbolWeights.Medium),
-                    contentDescription = "更多操作",
-                    tint = colorScheme.onBackground,
-                ) { dismiss ->
-                    GlassPopupItem(
-                        text = "刷新状态",
-                        onClick = {
-                            dismiss()
-                            onRefresh()
-                        },
-                    )
-                    GlassPopupItem(
-                        text = "修补内核",
-                        onClick = {
-                            dismiss()
-                            onGoPatch()
-                        },
-                    )
-                }
-            }
+            RebootMenuButton()
         },
         scrollBehavior = scrollBehavior,
     )
@@ -240,8 +211,10 @@ data class HomeSnapshot(
     val engine: PatchEngine.EngineStatus? = null,
     val keyReady: Boolean = false,
     val daemon: DaemonBootstrap.Result? = null,
-    /** SELinux 状态（"强制" / "宽容" / "已禁用" / "未知"），进界面时随快照一并采集。 */
+    /** SELinux 状态（"强制执行" / "宽容模式" / "被禁用" / "未知"），进界面时随快照一并采集。 */
     val selinux: String = "未知",
+    /** `/proc/self/status` 的 Seccomp 值：-1 读不到，0 未启用，1 严格，2 过滤。 */
+    val seccomp: Int = -1,
     val loaded: Boolean = false,
     /** KeyMatch 对账结论（A vs B）：APP_KEY_CHANGED 时首页出「密钥已重置」警示卡 */
     val keyVerdict: KeyMatch.Verdict = KeyMatch.Verdict.NO_RECORD,
@@ -256,6 +229,7 @@ data class HomeSnapshot(
                 keyReady = keyReady,
                 daemon = DaemonBootstrap.load(context),
                 selinux = readSelinuxStatus(),
+                seccomp = readSeccompStatus(),
                 keyVerdict = runCatching { KeyMatch.check(context) }
                     .getOrDefault(KeyMatch.Verdict.NO_RECORD),
                 loaded = true,
@@ -270,12 +244,22 @@ data class HomeSnapshot(
             val files = java.io.File("/sys/fs/selinux/files")
             val enforce = java.io.File("/sys/fs/selinux/enforce")
             when {
-                !files.exists() -> "已禁用"
+                !files.exists() -> "被禁用"
                 !enforce.canRead() -> "未知"
-                enforce.readText().trim() == "1" -> "强制"
-                else -> "宽容"
+                enforce.readText().trim() == "1" -> "强制执行"
+                else -> "宽容模式"
             }
         }.getOrDefault("未知")
+
+        /** 与 KSU `SystemInfo.seccompStatus` 同义的只读探测：解析 `/proc/self/status`。 */
+        private fun readSeccompStatus(): Int = runCatching {
+            java.io.File("/proc/self/status").readLines()
+                .firstOrNull { it.startsWith("Seccomp:") }
+                ?.substringAfter(':')
+                ?.trim()
+                ?.toIntOrNull()
+                ?: -1
+        }.getOrDefault(-1)
     }
 }
 
@@ -408,7 +392,8 @@ private fun StatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
 @Composable
 private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     val engineVersion = snapshot.engine?.version ?: "未加载"
-    val workingText = "已运行"
+    // 文案照抄 KSU 中文资源 R.string.home_working。
+    val workingText = "工作中"
     // SPRoot 只有 GKI 动态修补一种工作模式
     val workingMode = "GKI"
 
@@ -484,7 +469,7 @@ private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
                         Spacer(Modifier.height(1.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "引擎 $engineVersion · JNI ABI v${PatchEngine.JNI_BINDING_VERSION}",
+                                text = "版本：引擎 $engineVersion · JNI ABI v${PatchEngine.JNI_BINDING_VERSION}",
                                 modifier = Modifier.weight(1f, fill = false),
                                 fontSize = 15.sp,
                             )
@@ -551,18 +536,20 @@ private fun InfoCard(snapshot: HomeSnapshot, modifier: Modifier = Modifier) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 InfoText(
-                    icon = MiuixIcons.Symbol.Tags.toImageVector(weight = SymbolWeights.Medium),
-                    title = "Root 密钥",
-                    content = if (snapshot.keyReady) {
-                        "47 字符（内核 ABI 47+NUL），Keystore 加密存储"
-                    } else {
-                        "不可用"
-                    },
+                    icon = MiuixIcons.Symbol.Security2.toImageVector(weight = SymbolWeights.Medium),
+                    title = "SELinux 状态",
+                    content = snapshot.selinux,
                 )
                 InfoText(
                     icon = MiuixIcons.Symbol.Filter.toImageVector(weight = SymbolWeights.Medium),
-                    title = "SELinux",
-                    content = snapshot.selinux,
+                    title = "Seccomp 状态",
+                    content = when (snapshot.seccomp) {
+                        -1 -> "内核未开启"
+                        0 -> "未启用"
+                        1 -> "严格模式"
+                        2 -> "过滤模式"
+                        else -> "未知"
+                    },
                     bottomPadding = 0.dp,
                 )
             }

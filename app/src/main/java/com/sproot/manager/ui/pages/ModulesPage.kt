@@ -134,7 +134,6 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import java.text.Collator
 import java.util.Locale
 import kotlin.Comparator
-import kotlin.math.roundToInt
 
 /**
  * 模块页 —— 版式逐层照抄 KernelSU `ui/screen/module/ModuleMiuix.kt`：
