@@ -105,8 +105,8 @@ fun rememberMainPagerState(
  *
  * 与 KSU `NavigationBadgeState` 的字段差异不是随便改的：
  *  - KSU 的 `superuserCount` 是「已授权应用数」（信息性，用 Accent 强调色）；
- *  - SPRoot 的授权模型里 `AuthState.ASK` 才是「用户该去处理」的状态，
- *    所以这里上报的是**待授权数**，用 Alert 色，与 KSU 的
+ *  - SPRoot 改为严格白名单后没有「待询问」状态；本字段保留 ABI（默认 0），
+ *    不再由授权页上报。历史上曾用于 ASK 待授权数，Alert 色，与 KSU 的
  *    `moduleUpdatableCount`（有更新待处理）同色调语义；
  *  - KSU 有 `moduleUpdatableCount`（在线仓库可更新数），SPRoot 无 INTERNET，
  *    模块没有「可更新」概念，直接去掉。
@@ -131,7 +131,7 @@ class NavigationBadgeReporter {
     val state: NavigationBadgeState
         get() = current.value
 
-    /** 待授权应用数（`AuthState.ASK` 的 uid 数）——用户需要处理，用 Alert 色。 */
+    /** 历史待询问计数槽位（严格白名单下恒为 0，保留 ABI）。 */
     fun reportPendingAuthCount(count: Int) {
         if (count != current.value.pendingAuthCount) {
             current.value = current.value.copy(pendingAuthCount = count)

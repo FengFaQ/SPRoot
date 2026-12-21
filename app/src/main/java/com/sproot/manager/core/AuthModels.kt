@@ -11,37 +11,39 @@ import android.graphics.drawable.Drawable
  *     request_count, to_uid, sctx, exclude}`
  *   - `label`/`app_icon_path` 恒为 `null`（apd 侧无 PackageManager）→ **App 侧按 package 解析**
  *   - `last_grant_at`/`last_deny_at` 为 **unix 秒**
- * - 设置：`apd auth set --uid <uid> --state allow|deny|ask --json` →
+ * - 设置：`apd auth set --uid <uid> --state allow|deny --json` →
  *   `{ok, uid, state, previous, package, changed}`
  * - 撤销：`apd auth revoke --uid <uid> --json` → 同结构
  * - 日志：`apd auth log --json --limit N` → 裸数组（最新在前），每项
  *   `{ts, iso, uid, package, event, state, decision, previous, cmd_name, cmd_args, cmd_sha256, detail}`
  *
- * ## 三态语义
+ * ## 严格白名单语义（对齐 KernelSU / APatch）
  * - `allow`：允许提权；
- * - `deny`：拒绝；
- * - `ask`：询问用户。daemon 把请求挂到 root-only 文件卷（`auth_pending/<id>.json`），
- *   管理器前台轮询 `apd auth pending --json` 并用 [AuthRepository.respond] 回答；
- *   60 秒内无人应答或管理器不在前台时按 `ask_pending` 拒绝，绝不默认放行。
+ * - `deny` / 没有记录：静默拒绝，不弹窗、不自动询问、绝不隐式放行。
+ * - 只有用户在授权管理中手动把应用设为「允许」，该应用才进入白名单。
+ *   管理器自身通过 Keystore 密钥 + root-exec 工作，不依赖本表。
+ * - 旧版本落盘的 `ask` 在 apd 侧迁移为 `deny`；管理器遇到历史 `ask` 也按拒绝显示。
  *
  * ## 默认态
- * 默认授权态是 `ask` → 新安装应用第一次请求 root 会触发管理器询问；
- * 管理器不在前台或超时未答则被拒。
+ * 默认授权态是拒绝：新应用不会因为安装、运行或请求 root 而获得任何权限。
  */
 enum class AuthState(val wire: String, val label: String) {
     ALLOW("allow", "允许"),
     DENY("deny", "拒绝"),
-    ASK("ask", "待询问"),
 
     /** 客户端展示态：apd auth list 里没有该应用 → 未授权（默认态）；不对应任何 wire 值。 */
     NONE("none", "未授权");
 
     companion object {
-        /** 宽容解析：缺失/空 → [NONE]（未授权）；未知非空值 → [DENY]（最保守），原始值仍写日志便于排查。 */
+        /** 宽容解析：缺失/空 → [NONE]；历史 `ask` 与任何未知非空值 → [DENY]（最保守）。 */
         fun fromWire(raw: String?): AuthState {
             val v = raw?.trim()?.lowercase()
             if (v.isNullOrEmpty() || v == "null") return NONE
-            return entries.firstOrNull { it.wire == v } ?: DENY
+            return when (v) {
+                "allow" -> ALLOW
+                "deny", "ask" -> DENY
+                else -> DENY
+            }
         }
     }
 }
@@ -81,7 +83,7 @@ data class AuthLogEntry(
     val packageName: String?,
     /** request | set_state | revoke | grant | migrate */
     val event: String,
-    /** allow | deny | ask | null */
+    /** allow | deny | ask（历史日志）| null */
     val state: String?,
     /** allow | deny | ask_pending | null */
     val decision: String?,
@@ -95,14 +97,4 @@ data class AuthOpResult(
     val supported: Boolean,
     val message: String,
     val raw: String = "",
-)
-
-/** `apd auth pending --json` 的一条待确认 Root 请求（时间已换算为 unix 毫秒）。 */
-data class PendingAuthRequest(
-    val id: String,
-    val uid: Int,
-    val packageName: String?,
-    val command: String,
-    val createdAt: Long,
-    val expiresAt: Long,
 )

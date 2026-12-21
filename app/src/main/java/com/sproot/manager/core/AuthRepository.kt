@@ -18,17 +18,17 @@ import android.os.Process
  *   PackageManager 按 `package` 解析应用名与图标；包不存在（uid 无对应包）时
  *   label = `uid=xxxxx` + 通用图标（icon=null），**不崩、不显示空白**；
  * - `last_grant_at` / `last_deny_at` / `ts` 为 **unix 秒** → 统一换算成毫秒；
- * - `ask` 走 daemon 的挂起卷 + 管理器前台应答（`auth pending` / `auth respond`）；
+ * - 严格白名单：只有 `allow` 放行；`deny`/无记录/历史 `ask` 一律拒绝，无交互弹窗；
  * - 日志只有脱敏信息（无完整命令/无密钥），本类不补全、不猜测。
  */
 object AuthRepository {
 
     private const val TAG = "Auth"
 
-    /** 默认授权态说明（页面顶部展示；避免用户困惑"为什么新 App 申请不到 root"）。 */
+    /** 白名单默认说明（页面顶部展示；避免用户困惑"为什么新 App 申请不到 root"）。 */
     const val DEFAULT_STATE_NOTICE =
-        "默认授权态是「待询问」(ask)：新安装应用请求 root 时，SPRoot 在前台会弹出 Root 请求；" +
-            "60 秒内未应答或管理器不在前台则按拒绝处理（ask_pending）"
+        "白名单模式：默认拒绝所有应用的 root 请求，不会自动弹窗。只有在下方点开应用并手动设为「允许」，" +
+            "该应用才会被放行；随时可改回「拒绝」撤销"
 
     data class ListResult(
         val ok: Boolean,
@@ -41,13 +41,6 @@ object AuthRepository {
         val ok: Boolean,
         val message: String,
         val entries: List<AuthLogEntry>,
-        val raw: String = "",
-    )
-
-    data class PendingResult(
-        val ok: Boolean,
-        val message: String,
-        val requests: List<PendingAuthRequest> = emptyList(),
         val raw: String = "",
     )
 
@@ -226,8 +219,11 @@ object AuthRepository {
 
     // ------------------------------------------------------------------ 写操作
 
-    /** 设置授权态：allow / deny 立即生效；ask 表示下次请求交给管理器前台询问。 */
+    /** 设置授权态：只允许 allow / deny；历史 ask 值一律按拒绝处理。 */
     fun setState(context: Context, superKey: String?, uid: Int, state: AuthState): AuthOpResult {
+        if (state != AuthState.ALLOW && state != AuthState.DENY) {
+            return AuthOpResult(false, false, "严格白名单只支持「允许」或「拒绝」")
+        }
         if (superKey.isNullOrBlank()) {
             return AuthOpResult(false, false, "Root 密钥不可用：请到设置页重新生成")
         }
@@ -238,70 +234,6 @@ object AuthRepository {
             60,
         )
         return opResult(context, result, state)
-    }
-
-    // ------------------------------------------------------------------ 交互式 ask
-
-    /** 读取 daemon 挂起的 Root 请求（仅 root-exec 可读；按到达时间升序）。 */
-    fun pending(context: Context, superKey: String?): PendingResult {
-        if (superKey.isNullOrBlank()) {
-            return PendingResult(false, "Root 密钥不可用")
-        }
-        val result = exec(context, superKey, listOf("auth", "pending", "--json"), 15)
-        if (!result.ok) {
-            return PendingResult(false, explain(context, result), raw = rawOf(result))
-        }
-        val rows = parseObjectArray(result.stdout)
-        val requests = rows.mapNotNull { row ->
-            val id = row["id"].orNullValue() ?: return@mapNotNull null
-            val uid = row["uid"]?.toIntOrNull() ?: return@mapNotNull null
-            PendingAuthRequest(
-                id = id,
-                uid = uid,
-                packageName = row["package"].orNullValue(),
-                command = row["command"].orNullValue() ?: "",
-                createdAt = (row["created_at"]?.toLongOrNull() ?: 0L) * 1000L,
-                expiresAt = (row["expires_at"]?.toLongOrNull() ?: 0L) * 1000L,
-            )
-        }
-        return PendingResult(true, "共 ${requests.size} 条待确认请求", requests, result.stdout)
-    }
-
-    /**
-     * 回答一条挂起的 Root 请求。`remember=true` 才会同时把该 uid 的持久策略写成 allow/deny；
-     * 否则只对本次请求生效（一次性允许/拒绝）。
-     */
-    fun respond(
-        context: Context,
-        superKey: String?,
-        id: String,
-        allow: Boolean,
-        remember: Boolean,
-    ): AuthOpResult {
-        if (superKey.isNullOrBlank()) {
-            return AuthOpResult(false, false, "Root 密钥不可用")
-        }
-        val argv = mutableListOf(
-            "auth", "respond", "--id", id,
-            "--decision", if (allow) "allow" else "deny",
-        )
-        if (remember) argv += "--remember"
-        argv += "--json"
-        val result = exec(context, superKey, argv, 30)
-        if (!result.ok) {
-            return AuthOpResult(false, result.exitCode != 2, explain(context, result), rawOf(result))
-        }
-        val fields = MiniJson.objectOf(result.stdout)
-        val jsonOk = fields["ok"]?.equals("true", ignoreCase = true) == true
-        val message = when {
-            !jsonOk -> "apd 返回 ok=false：${result.stdout.take(300)}"
-            remember && allow -> "已允许并记住该应用"
-            remember -> "已拒绝并记住该应用"
-            allow -> "已允许本次请求"
-            else -> "已拒绝本次请求"
-        }
-        AppLog.info(TAG, "auth respond id=$id allow=$allow remember=$remember ok=$jsonOk")
-        return AuthOpResult(jsonOk, true, message, rawOf(result))
     }
 
     /** 撤销授权（等价置为拒绝）。 */

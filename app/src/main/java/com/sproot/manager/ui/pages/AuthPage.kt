@@ -69,7 +69,6 @@ import com.sproot.manager.core.SecretStore
 import com.sproot.manager.ui.component.ScrollToTopOnChange
 import com.sproot.manager.ui.component.SearchStatus
 import com.sproot.manager.ui.component.Status
-import com.sproot.manager.ui.component.bottombar.LocalNavigationBadgeReporter
 import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
 import com.sproot.manager.ui.component.bottombar.LocalRailTitleAlpha
 import com.sproot.manager.ui.component.bottombar.miuixPageHorizontalInsets
@@ -83,7 +82,6 @@ import com.sproot.manager.ui.components.StatusTag
 import com.sproot.manager.ui.components.WarningCard
 import com.sproot.manager.ui.components.WarningLevel
 import com.sproot.manager.ui.theme.LocalEnableBlur
-import com.sproot.manager.ui.theme.isInDarkTheme
 import com.sproot.manager.ui.util.LocalPageBackdrop
 import com.sproot.manager.ui.util.UiPrefs
 import com.sproot.manager.ui.util.horizontalOnly
@@ -231,22 +229,6 @@ fun AuthPager(
     // key 仍在 IO 线程解析时不拉列表：否则会带着 null key 白跑一次 apd。
     LaunchedEffect(isCurrentPage, probed, refreshTick) {
         if (isCurrentPage && probed && (snapshot == null || refreshTick > 0)) load()
-    }
-
-    // 把「待授权」数量喂给底栏/侧栏角标。按 uid 去重（apd 按 uid 授权，同一 uid 可能多包）。
-    // 只统计 ASK：SPRoot 的默认态就是 ask，新装应用首次请求 root 会被拒并留下一条 ask 记录，
-    // 这个数字正好等于「用户该去处理几条」。
-    val badgeReporter = LocalNavigationBadgeReporter.current
-    val pendingAuthCount = remember(snapshot) {
-        snapshot?.apps?.asSequence()
-            ?.filter { it.state == AuthState.ASK }
-            ?.map { it.uid }
-            ?.distinct()
-            ?.count()
-            ?: 0
-    }
-    LaunchedEffect(badgeReporter, pendingAuthCount) {
-        badgeReporter?.reportPendingAuthCount(pendingAuthCount)
     }
 
     /** 本地更新某 uid 的状态（乐观更新，失败时 load() 回滚）。 */
@@ -700,7 +682,6 @@ private data class AuthGroup(val uid: Int, val apps: List<AuthApp>) {
     val primary: AuthApp get() = apps.first()
     val label: String get() = primary.label
     val anyAllow: Boolean get() = apps.any { it.state == AuthState.ALLOW }
-    val anyAsk: Boolean get() = apps.any { it.state == AuthState.ASK }
     val anyCustom: Boolean get() = apps.any { it.state == AuthState.DENY }
     val userId: Int get() = uid / 100000
 }
@@ -769,18 +750,14 @@ private fun GroupItem(
     onToggleExpand: () -> Unit,
     onOpenDetail: () -> Unit,
 ) {
-    val isInDark = isInDarkTheme()
     val allowBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
     val denyBg = colorScheme.secondaryContainer.copy(alpha = 0.8f)
-    val askBg = if (isInDark) Color.White.copy(alpha = 0.4f) else Color.Black.copy(alpha = 0.3f)
     val allowFg = colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
     val denyFg = colorScheme.onSecondaryContainer
-    val askFg = if (isInDark) Color.Black.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.8f)
 
-    val tags = remember(group.anyAllow, group.anyAsk, group.anyCustom, group.userId) {
+    val tags = remember(group.anyAllow, group.userId) {
         buildList {
             if (group.anyAllow) add(StatusMeta("ROOT", allowBg, allowFg))
-            if (group.anyAsk) add(StatusMeta("ASK", askBg, askFg))
             if (group.userId != 0) add(StatusMeta("USER ${group.userId}", denyBg, denyFg))
         }
     }
@@ -1025,7 +1002,7 @@ private fun AuthDetailPager(
                             AuthStateRow(
                                 state = AuthState.ALLOW,
                                 selected = app.state == AuthState.ALLOW,
-                                hint = "允许该应用提权（apd root-exec 直接放行）",
+                                hint = "手动加入 root 白名单：之后该应用的 root 请求才会被放行",
                                 onClick = { onSetState(AuthState.ALLOW) },
                             )
                             AuthStateRow(
@@ -1033,12 +1010,6 @@ private fun AuthDetailPager(
                                 selected = app.state == AuthState.DENY || app.state == AuthState.NONE,
                                 hint = "拒绝提权请求（不弹窗，直接失败）",
                                 onClick = { onSetState(AuthState.DENY) },
-                            )
-                            AuthStateRow(
-                                state = AuthState.ASK,
-                                selected = app.state == AuthState.ASK,
-                                hint = "每次请求时由管理器前台弹出 Root 请求；60 秒未应答或管理器不在前台则拒绝",
-                                onClick = { onSetState(AuthState.ASK) },
                             )
                         }
                     }
