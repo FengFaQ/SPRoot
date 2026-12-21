@@ -24,15 +24,15 @@
 
 use std::{
     io::{self, Read, Write},
-    os::fd::{AsRawFd, FromRawFd, RawFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::net::UnixStream,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use log::{error, info, warn};
 
 use crate::{auth_list, defs, event, secret::SecretKey, supercall, utils};
@@ -155,6 +155,32 @@ impl SubsystemStatus {
 /// the daemon reads the same record.
 static UID_LISTENER: SubsystemStatus = SubsystemStatus::new("uid_listener");
 static AUTH_SOCKET: SubsystemStatus = SubsystemStatus::new("auth_socket");
+
+/// Hard cap on concurrently handled auth-socket connections. An unauthenticated
+/// local app can open silent connections (the abstract name is enumerable via
+/// /proc/net/unix); without a cap every accept spawned a 10s-blocked thread and
+/// could exhaust the daemon. Excess connections are closed immediately.
+const MAX_AUTH_CONNECTIONS: usize = 32;
+static ACTIVE_AUTH_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct ConnectionPermit;
+
+impl ConnectionPermit {
+    fn try_acquire() -> Option<Self> {
+        ACTIVE_AUTH_CONNECTIONS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < MAX_AUTH_CONNECTIONS).then_some(active + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        ACTIVE_AUTH_CONNECTIONS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Snapshot of both subsystems, for `selftest` / `state.json`.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -290,8 +316,125 @@ pub fn read_subsystem_state() -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// Wait (bounded) for the detached child to write its readiness byte.
+/// `Some(b'R')` = ready; `None` = EOF/timeout/error (must clean up).
+fn wait_daemon_ready(fd: RawFd, timeout: Duration) -> Option<u8> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let ms = remaining.as_millis().min(i32::MAX as u128) as i32;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if rc < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if rc == 0 {
+            return None;
+        }
+        let mut byte: u8 = 0;
+        let n = unsafe {
+            libc::read(
+                fd,
+                &mut byte as *mut u8 as *mut libc::c_void,
+                1,
+            )
+        };
+        if n == 1 {
+            return Some(byte);
+        }
+        if n == 0 {
+            return None;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+}
+
+/// Root-side bounded launcher used by `apd daemon --detach`.
+///
+/// The child creates a new session/process group, runs normal daemon startup,
+/// and writes `R` on the readiness pipe immediately before entering its idle
+/// loop. The parent returns Ok only after seeing `R`; on EOF/timeout it kills
+/// the whole new session (it is root, unlike the manager's `Process.destroy`)
+/// and reaps it, so a failed start cannot leave `daemon.lock` held forever.
+pub fn run_detached(superkey: Option<SecretKey>) -> Result<()> {
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        bail!(
+            "daemon --detach: pipe failed: {}",
+            io::Error::last_os_error()
+        );
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        let err = io::Error::last_os_error();
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        bail!("daemon --detach: fork failed: {err}");
+    }
+    if pid == 0 {
+        // Child: detach from the caller's process group before doing any work.
+        unsafe { libc::close(fds[0]) };
+        if unsafe { libc::setsid() } < 0 {
+            let _ = unsafe { libc::write(fds[1], b"E".as_ptr() as *const libc::c_void, 1) };
+            unsafe { libc::close(fds[1]) };
+            unsafe { libc::_exit(111) };
+        }
+        let code = match run_with_ready(superkey, Some(fds[1])) {
+            Ok(()) => 0,
+            Err(e) => {
+                warn!("[daemon] detached startup failed: {e:#}");
+                1
+            }
+        };
+        // Never unwind through the parent's Rust runtime state in a forked child.
+        unsafe { libc::_exit(code) };
+    }
+    unsafe { libc::close(fds[1]) };
+    let ready = wait_daemon_ready(
+        fds[0],
+        Duration::from_secs(defs::DAEMON_START_TIMEOUT_SECS),
+    );
+    unsafe { libc::close(fds[0]) };
+    if ready == Some(b'R') {
+        info!("[daemon] detached child pid={pid} reported ready");
+        return Ok(());
+    }
+    warn!(
+        "[daemon] detached child pid={pid} not ready within {}s (read={ready:?}); killing session",
+        defs::DAEMON_START_TIMEOUT_SECS
+    );
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+        libc::kill(pid, libc::SIGKILL);
+        let mut status = 0i32;
+        libc::waitpid(pid, &mut status, 0);
+    }
+    bail!(
+        "daemon startup did not become ready within {}s; child session killed",
+        defs::DAEMON_START_TIMEOUT_SECS
+    );
+}
+
 /// `apd daemon` entry point.
 pub fn run(superkey: Option<SecretKey>) -> Result<()> {
+    run_with_ready(superkey, None)
+}
+
+fn run_with_ready(superkey: Option<SecretKey>, mut ready_fd: Option<RawFd>) -> Result<()> {
     if !supercall::is_root() {
         // Silent: the rc may have started us before the manager deployed
         // (first-boot window, 时序稿 §3.4). Do not spam logs, do not crash.
@@ -384,6 +527,14 @@ pub fn run(superkey: Option<SecretKey>) -> Result<()> {
     // than waiting for the first restart event.
     thread::sleep(Duration::from_millis(50));
     publish_subsystem_state();
+
+    // Startup complete: release the bounded launcher. From here on the daemon
+    // is intentionally long-lived; the parent must NOT kill it on success.
+    if let Some(fd) = ready_fd.take() {
+        let byte = b'R';
+        let _ = unsafe { libc::write(fd, byte.as_ptr() as *const libc::c_void, 1) };
+        unsafe { libc::close(fd) };
+    }
 
     // (5) Stay alive. Init restarts us if we ever return/crash.
     info!(
@@ -498,13 +649,22 @@ pub fn ensure_socket_name() -> Result<String> {
 
 fn run_auth_socket() -> Result<()> {
     let name = socket_name();
-    let listener = bind_abstract(&name)
+    let listener_raw = bind_abstract(&name)
         .with_context(|| format!("bind abstract socket @{name} (daemon must be root)"))?;
+    // OwnedFd closes the listener on every return/panic path; a leaked listener
+    // would make supervisor rebinds fail with EADDRINUSE until GaveUp.
+    let listener = unsafe { OwnedFd::from_raw_fd(listener_raw) };
     info!("[daemon] auth socket listening on @{name}");
 
     loop {
-        let fd = unsafe { libc::accept(listener, std::ptr::null_mut(), std::ptr::null_mut()) };
-        if fd < 0 {
+        let raw = unsafe {
+            libc::accept(
+                listener.as_raw_fd(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if raw < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -513,11 +673,26 @@ fn run_auth_socket() -> Result<()> {
             thread::sleep(Duration::from_secs(1));
             continue;
         }
-        thread::spawn(move || {
-            if let Err(e) = handle_client(fd) {
-                warn!("[daemon] client session error: {e:#}");
-            }
-        });
+        // Own the accepted fd immediately so a rejected/spawn-failed connection
+        // cannot leak.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let Some(permit) = ConnectionPermit::try_acquire() else {
+            warn!("[daemon] auth connection cap reached ({MAX_AUTH_CONNECTIONS}); rejecting new connection");
+            drop(fd);
+            continue;
+        };
+        let spawned = thread::Builder::new()
+            .name("spr-auth".to_string())
+            .spawn(move || {
+                let _permit = permit;
+                if let Err(e) = handle_client(fd) {
+                    warn!("[daemon] client session error: {e:#}");
+                }
+            });
+        if let Err(e) = spawned {
+            // The closure (and its OwnedFd/permit) was dropped by spawn's error path.
+            warn!("[daemon] cannot spawn auth worker: {e}");
+        }
     }
 }
 
@@ -584,9 +759,8 @@ fn peer_uid(fd: RawFd) -> io::Result<u32> {
     }
 }
 
-fn handle_client(fd: RawFd) -> Result<()> {
-    // SAFETY: fd is owned by this function (accept() transferred ownership).
-    let mut stream = unsafe { UnixStream::from_raw_fd(fd) };
+fn handle_client(fd: OwnedFd) -> Result<()> {
+    let mut stream: UnixStream = fd.into();
 
     let uid = peer_uid(stream.as_raw_fd()).context("read peer credentials")?;
     let request = read_request(&mut stream)?;
@@ -1202,5 +1376,44 @@ mod tests {
         let suffix = &a["sproot-".len()..];
         assert_eq!(suffix.len(), 12);
         assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn auth_connection_permits_are_bounded_and_released() {
+        let before = ACTIVE_AUTH_CONNECTIONS.load(Ordering::SeqCst);
+        let mut held = Vec::new();
+        while let Some(p) = ConnectionPermit::try_acquire() {
+            held.push(p);
+        }
+        assert_eq!(held.len(), MAX_AUTH_CONNECTIONS);
+        assert!(ConnectionPermit::try_acquire().is_none(), "cap must reject the next connection");
+        held.pop();
+        let again = ConnectionPermit::try_acquire().expect("dropping a permit must free one slot");
+        drop(again);
+        drop(held);
+        assert_eq!(ACTIVE_AUTH_CONNECTIONS.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn daemon_ready_pipe_is_bounded_and_detects_eof() {
+        // UnixStream::pair gives a portable host pipe-like fd without any
+        // device-only calls; wait_daemon_ready only needs poll+read on the fd.
+        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(
+            wait_daemon_ready(reader.as_raw_fd(), Duration::from_millis(30)),
+            None,
+            "no readiness byte must time out"
+        );
+        writer.write_all(b"R").unwrap();
+        assert_eq!(
+            wait_daemon_ready(reader.as_raw_fd(), Duration::from_millis(500)),
+            Some(b'R')
+        );
+        drop(writer);
+        assert_eq!(
+            wait_daemon_ready(reader.as_raw_fd(), Duration::from_millis(500)),
+            None,
+            "closed child end must surface EOF promptly, not wait for timeout"
+        );
     }
 }

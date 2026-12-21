@@ -61,6 +61,10 @@ enum Commands {
         /// run the read-only self-check and exit instead of daemonising
         #[arg(long)]
         selftest: bool,
+        /// fork a detached session, wait (bounded) for readiness, then return;
+        /// used by the manager's root-exec launcher. init rc keeps foreground mode.
+        #[arg(long)]
+        detach: bool,
     },
 
     /// First-install deployment: install AP/busybox/key/hidden su/allow list.
@@ -400,9 +404,11 @@ pub fn run() -> Result<()> {
 
         Commands::UidListener => event::start_uid_listener(),
 
-        Commands::Daemon { selftest } => {
+        Commands::Daemon { selftest, detach } => {
             if selftest {
                 selftest::run(false)
+            } else if detach {
+                daemon::run_detached(superkey.clone())
             } else {
                 daemon::run(superkey.clone())
             }

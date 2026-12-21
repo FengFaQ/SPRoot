@@ -643,6 +643,43 @@ pub fn exec_script_bounded<T: AsRef<Path>>(
 
 /// [`exec_script_bounded`] with the full three-state budget decision.
 pub fn run_script<T: AsRef<Path>>(path: T, wait: bool, budget: ScriptBudget) -> Result<()> {
+    run_script_mode(path, wait, budget, false)
+}
+
+/// Pure verdict for a finished/timed-out script. Stage scripts are best-effort
+/// (`strict=false`); a user-triggered module action must surface failure.
+fn strict_script_verdict(
+    strict: bool,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    path: &Path,
+    effective: Duration,
+) -> Result<()> {
+    if !strict || (!timed_out && exit_code == Some(0)) {
+        return Ok(());
+    }
+    if timed_out {
+        bail!(
+            "script timed out after {:.1}s: {}",
+            effective.as_secs_f64(),
+            path.display()
+        );
+    }
+    bail!(
+        "script exited with non-zero status {}: {}",
+        exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "signal".to_string()),
+        path.display()
+    )
+}
+
+fn run_script_mode<T: AsRef<Path>>(
+    path: T,
+    wait: bool,
+    budget: ScriptBudget,
+    strict: bool,
+) -> Result<()> {
     // APD-1 (BUG-APD-1 fix, 2026-11-12): Skip must happen BEFORE any spawn. A
     // skip that reaches the spawn path is not a skip — it is a full-timeout run
     // with a lying log line, which is exactly the bug the budget was meant to
@@ -712,14 +749,23 @@ pub fn run_script<T: AsRef<Path>>(path: T, wait: bool, budget: ScriptBudget) -> 
             .spawn()
             .map_err(|err| anyhow!("Failed to exec {}: {}", path.as_ref().display(), err))?;
         match wait_timeout(&mut child, effective)? {
-            Some(_) => Ok(()),
+            Some(status) => {
+                if strict && !status.success() {
+                    warn!(
+                        "strict script failed (exit={:?}): {}",
+                        status.code(),
+                        path.as_ref().display()
+                    );
+                }
+                strict_script_verdict(strict, status.code(), false, path.as_ref(), effective)
+            }
             None => {
                 warn!(
                     "script timed out after {:.1}s, process group killed: {}",
                     effective.as_secs_f64(),
                     path.as_ref().display()
                 );
-                Ok(())
+                strict_script_verdict(strict, None, true, path.as_ref(), effective)
             }
         }
     } else {
@@ -1664,7 +1710,15 @@ pub fn read_module_prop(module_path: &Path) -> Result<HashMap<String, String>> {
 pub fn run_action(id: &str) -> Result<()> {
     let action_script_path = format!("/data/adb/modules/{}/action.sh", id);
     if Path::new(&action_script_path).exists() {
-        let _ = exec_script(&action_script_path, true);
+        // 用户触发的 action 必须严格：非零退出/超时向上返回错误，CLI 非 0，
+        // 管理器的「执行结果」才不会再显示 exit=0 假成功。布局阶段脚本仍走
+        // run_script 的 best-effort 路径，不因单个模块失败阻断开机。
+        run_script_mode(
+            &action_script_path,
+            true,
+            ScriptBudget::Default,
+            true,
+        )?;
     } else {
         //if no action.sh, try to run lua action
         lua::run_lua(id, "action", false, true).map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -2651,6 +2705,24 @@ mod tests {
             r2.is_err(),
             "exec_script_bounded(Some(t)) must still mean run (got {r2:?})"
         );
+    }
+
+    #[test]
+    fn strict_action_verdict_surfaces_failure_but_stage_scripts_stay_best_effort() {
+        let path = Path::new("/tmp/action.sh");
+        let budget = Duration::from_secs(60);
+        // User-triggered action: only exit 0 succeeds.
+        assert!(strict_script_verdict(true, Some(0), false, path, budget).is_ok());
+        let failed = strict_script_verdict(true, Some(7), false, path, budget)
+            .expect_err("exit 7 must fail the action");
+        assert!(failed.to_string().contains("non-zero status 7"), "{failed:#}");
+        let timed_out = strict_script_verdict(true, None, true, path, budget)
+            .expect_err("timeout must fail the action");
+        assert!(timed_out.to_string().contains("timed out"), "{timed_out:#}");
+        // Boot-stage scripts intentionally remain best-effort: one bad module
+        // must not abort post-fs-data/services or block boot.
+        assert!(strict_script_verdict(false, Some(7), false, path, budget).is_ok());
+        assert!(strict_script_verdict(false, None, true, path, budget).is_ok());
     }
 
     /// The event.rs budgeted closures must hand out Skip once the budget is

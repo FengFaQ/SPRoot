@@ -137,6 +137,10 @@ pub const ALLOW_LIST_LOCK_FILE: &str = concatcp!(WORKING_DIR, "allow_list.lock")
 
 /// Single-instance lock for the resident daemon (`apd daemon`).
 pub const DAEMON_LOCK_FILE: &str = concatcp!(WORKING_DIR, "daemon.lock");
+/// Root-side bound for `apd daemon --detach` to report readiness. If the child
+/// hangs before publishing its snapshot, the parent kills the new session so a
+/// half-started daemon cannot hold `daemon.lock` forever.
+pub const DAEMON_START_TIMEOUT_SECS: u64 = 10;
 
 /// Subsystem health published by the daemon for out-of-process readers
 /// (`apd selftest` runs in a different process, so it cannot read the daemon's
