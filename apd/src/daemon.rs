@@ -35,7 +35,7 @@ use std::{
 use anyhow::{Context, Result};
 use log::{error, info, warn};
 
-use crate::{auth_list, auth_pending, defs, event, secret::SecretKey, supercall, utils};
+use crate::{auth_list, defs, event, secret::SecretKey, supercall, utils};
 
 /// How long the daemon waits for `sys.boot_completed=1` before giving up on the
 /// boot-completed stage (it stays alive and retries on the next poll cycle).
@@ -595,62 +595,17 @@ fn handle_client(fd: RawFd) -> Result<()> {
         return respond(&mut stream, false, "", "empty request", 2, "deny");
     }
 
-    // Authorisation point (contract v1.1 §3.2(a), NEW-DOC-05 §13): SO_PEERCRED
-    // uid + the tri-state table. `allow`/`deny` are immediate. `ask` publishes
-    // a root-only pending request for the manager and waits up to
-    // AUTH_PROMPT_TIMEOUT_SECS; timeout/missing manager still denies as
-    // `ask_pending` — the prompt can never fail open.
+    // Strict whitelist authorisation: SO_PEERCRED uid + the table. Only an
+    // explicit `allow` (or uid 0) proceeds. Unknown uid, legacy ask rows and
+    // unreadable tables are denied immediately and silently — no prompt, no
+    // implicit grant.
     let decision = auth_list::authorize(Some(uid as i32));
+    // One audit event + request_count / last_*_at update per real request.
+    auth_list::record_request(uid as i32, decision, Some(cmd));
     match decision {
-        auth_list::Decision::Allow => {
-            // One audit event + request_count / last_grant_at update per real request.
-            auth_list::record_request(uid as i32, decision, Some(cmd));
-        }
-        auth_list::Decision::AskPending => {
-            let pending = match auth_pending::create_request(uid as i32, cmd) {
-                Ok(pending) => pending,
-                Err(e) => {
-                    warn!("[daemon] cannot publish ask prompt for uid {uid}: {e:#}");
-                    auth_list::record_request(uid as i32, decision, Some(cmd));
-                    return respond(&mut stream, false, "", "ask_pending", 1, "ask_pending");
-                }
-            };
-            info!(
-                "[daemon] waiting for user decision: uid={uid} request={}",
-                pending.id
-            );
-            let answer = auth_pending::wait_for_decision(
-                &pending.id,
-                Duration::from_secs(defs::AUTH_PROMPT_TIMEOUT_SECS),
-            );
-            auth_pending::remove_request(&pending.id);
-            match answer {
-                Some(auth_pending::PromptDecision::Allow) => {
-                    info!("[daemon] user allowed uid {uid} (request {})", pending.id);
-                    auth_list::record_request(uid as i32, auth_list::Decision::Allow, Some(cmd));
-                }
-                Some(auth_pending::PromptDecision::Deny) => {
-                    info!("[daemon] user denied uid {uid} (request {})", pending.id);
-                    auth_list::record_request(uid as i32, auth_list::Decision::Deny, Some(cmd));
-                    return respond(&mut stream, false, "", "", 1, "deny");
-                }
-                None => {
-                    warn!(
-                        "[daemon] ask prompt timed out for uid {uid} (request {}) -> ask_pending",
-                        pending.id
-                    );
-                    auth_list::record_request(
-                        uid as i32,
-                        auth_list::Decision::AskPending,
-                        Some(cmd),
-                    );
-                    return respond(&mut stream, false, "", "ask_pending", 1, "ask_pending");
-                }
-            }
-        }
+        auth_list::Decision::Allow => {}
         auth_list::Decision::Deny => {
-            auth_list::record_request(uid as i32, decision, Some(cmd));
-            warn!("[daemon] denied uid {uid} (state=deny or table unreadable)");
+            warn!("[daemon] denied uid {uid}: not in root whitelist");
             return respond(&mut stream, false, "", "", 1, "deny");
         }
     }
@@ -779,8 +734,7 @@ fn respond(
         "stdout": stdout,
         "stderr": stderr,
         "exit": code,
-        // NEW-DOC-05 §13: allow | deny | ask_pending (additive field; older
-        // clients simply ignore it).
+        // Strict whitelist response: allow | deny.
         "decision": decision,
     });
     stream

@@ -205,7 +205,7 @@ pub fn root_shell() -> Result<()> {
     if decision != crate::auth_list::Decision::Allow {
         // Silent deny: same visible behaviour as SK's silent kernel reject —
         // exit non-zero without explaining (contract §2.3 no information leak).
-        // `ask_pending` is a refusal too: no interactive prompt exists yet.
+        // Strict whitelist: only an explicit allow reaches this shell.
         log::warn!(
             "[root_shell] unauthorized request (decision={})",
             decision.as_str()

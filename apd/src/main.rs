@@ -1,5 +1,4 @@
 mod apd;
-mod auth_pending;
 mod assets;
 mod auth_list;
 mod bootstate;

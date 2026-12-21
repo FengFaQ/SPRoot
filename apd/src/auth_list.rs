@@ -1,13 +1,21 @@
-//! Three-state root authorisation store for SPRoot (NEW-DOC-05 §13).
+//! Strict whitelist root authorisation store for SPRoot.
 //!
 //! The AP-managed table is a **single JSON document**
 //! ([`defs::AUTH_LIST_FILE`], 0600, atomic tmp+rename) with one row per uid and
-//! an explicit tri-state [`AuthState`]: `allow | deny | ask`. `ask` (the
-//! default for an app nobody decided about) means "ask the user"; interactive
-//! prompting is phase 2, so this round the daemon **refuses** an `ask` request
-//! with an explicit `ask_pending` decision and records an audit event — it is
-//! never silently treated as `allow` (that would be a privilege escalation by
-//! omission).
+//! an explicit [`AuthState`]: `allow | deny`. This is a **whitelist**:
+//!
+//! * no row / `deny` → denied immediately and silently (only the audit log is
+//!   updated); there is no automatic prompt and no implicit grant;
+//! * `allow` → only after the user explicitly grants the app in the manager's
+//!   authorisation page;
+//! * uid 0 is the only table-exempt uid (it is already root). The manager is
+//!   the device owner path via its Keystore-held key + `root-exec`, not a
+//!   table row; every other uid — including adb shell (2000) — needs `allow`.
+//!
+//! `ask` existed in an earlier build as the default. It is now a **legacy
+//! on-disk value only**: load normalises every `ask` row to `deny` and the next
+//! `prepare_storage` persists the migration. New rows are always created as
+//! `deny`; the CLI/UI cannot set `ask`.
 //!
 //! ## Migration (upgrade must not lose grants)
 //!
@@ -54,11 +62,13 @@ use crate::{
 };
 
 /// On-disk schema version of the JSON store (bump only with a migration).
-const TABLE_VERSION: u32 = 1;
+/// v2 = strict whitelist: legacy `ask` rows are normalised to `deny`.
+const TABLE_VERSION: u32 = 2;
 
-/// uids the table must never deny (upstream behaviour, contract v1.1 §3.2).
-/// 0 = root itself, 2000 = adb shell.
-const PROTECTED_UIDS: [i32; 2] = [0, 2000];
+/// Only uid 0 (root itself) is inherently allowed. The manager does not rely on
+/// this table — it authenticates with the embedded key through `root-exec`.
+/// adb shell (2000) and every app uid must be explicitly granted.
+const PROTECTED_UIDS: [i32; 1] = [0];
 
 /// Number of newest events kept when the log is trimmed.
 const LOG_KEEP_LINES: usize = 500;
@@ -72,7 +82,9 @@ static LOG_MUTEX: Mutex<()> = Mutex::new(());
 // Model
 // ---------------------------------------------------------------------------
 
-/// Per-uid authorisation state (contract: `allow | deny | ask`).
+/// Per-uid authorisation state. `Allow` is the whitelist; `Deny` is the
+/// default. `Ask` is retained only so v1 stores deserialize and can be
+/// migrated to `Deny`; no public mutation path can create it.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthState {
@@ -96,20 +108,16 @@ impl AuthState {
         match value.trim() {
             "allow" => Ok(AuthState::Allow),
             "deny" => Ok(AuthState::Deny),
-            "ask" => Ok(AuthState::Ask),
-            other => bail!("invalid auth state '{other}' (expected: allow|deny|ask)"),
+            other => bail!("invalid auth state '{other}' (expected: allow|deny)"),
         }
     }
 }
 
-/// Outcome of an authorisation decision. Deliberately distinct from
-/// [`AuthState`]: `AskPending` is the *result* for an `ask` row (the user has
-/// not answered yet), not the stored state.
+/// Outcome of an authorisation decision: strict two-state whitelist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Allow,
     Deny,
-    AskPending,
 }
 
 impl Decision {
@@ -117,7 +125,6 @@ impl Decision {
         match self {
             Decision::Allow => "allow",
             Decision::Deny => "deny",
-            Decision::AskPending => "ask_pending",
         }
     }
 }
@@ -162,7 +169,7 @@ impl AuthEntry {
             package: None,
             label: None,
             app_icon_path: None,
-            state: AuthState::Ask,
+            state: AuthState::Deny,
             last_grant_at: None,
             last_deny_at: None,
             request_count: 0,
@@ -182,7 +189,7 @@ impl AuthEntry {
 }
 
 fn default_state() -> AuthState {
-    AuthState::Ask
+    AuthState::Deny
 }
 
 /// On-disk document: `{"version":1,"entries":[...]}`.
@@ -213,7 +220,7 @@ pub struct AuthEvent {
     /// Table state at decision time (`allow|deny|ask`), when applicable.
     #[serde(default)]
     pub state: Option<String>,
-    /// `allow|deny|ask_pending` for request events.
+    /// `allow|deny` for request events (historical rows may contain `ask_pending`).
     #[serde(default)]
     pub decision: Option<String>,
     /// Previous state for mutation events.
@@ -271,14 +278,14 @@ fn is_protected(uid: i32) -> bool {
     PROTECTED_UIDS.contains(&uid)
 }
 
-/// The decision rule, isolated so the three states can be unit tested without
+/// The decision rule, isolated so the whitelist can be unit tested without
 /// touching `/data`:
 ///
-/// * protected uids (root, adb) → `Allow`;
+/// * protected uid (root itself) → `Allow`;
 /// * unreadable table → `Deny` (fail closed, same visible behaviour as the old
 ///   kernel-side refusal);
-/// * `allow` → `Allow`, `deny` → `Deny`, `ask` → `AskPending`;
-/// * **no row → `AskPending`** (default `ask`, never an implicit allow).
+/// * `allow` → `Allow`;
+/// * **everything else → `Deny`**: `deny`, legacy `ask`, and **no row**.
 fn decide(protected: bool, table_valid: bool, state: Option<AuthState>) -> Decision {
     if protected {
         return Decision::Allow;
@@ -286,11 +293,24 @@ fn decide(protected: bool, table_valid: bool, state: Option<AuthState>) -> Decis
     if !table_valid {
         return Decision::Deny;
     }
-    match state {
-        Some(AuthState::Allow) => Decision::Allow,
-        Some(AuthState::Deny) => Decision::Deny,
-        Some(AuthState::Ask) | None => Decision::AskPending,
+    if state == Some(AuthState::Allow) {
+        Decision::Allow
+    } else {
+        Decision::Deny
     }
+}
+
+/// Normalise legacy v1 `ask` rows to the strict whitelist default (`deny`).
+/// Returns how many rows were rewritten. `allow` and `deny` are untouched.
+fn normalize_legacy_entries(entries: &mut BTreeMap<i32, AuthEntry>) -> usize {
+    let mut rewritten = 0usize;
+    for entry in entries.values_mut() {
+        if entry.state == AuthState::Ask {
+            entry.state = AuthState::Deny;
+            rewritten += 1;
+        }
+    }
+    rewritten
 }
 
 /// Convert the legacy whitelist rows into tri-state entries.
@@ -392,6 +412,8 @@ struct Loaded {
     entries: BTreeMap<i32, AuthEntry>,
     valid: bool,
     migrated: bool,
+    /// Number of legacy `ask` rows rewritten to `deny` in memory (v1 → v2).
+    normalized_ask_rows: usize,
 }
 
 fn store_exists() -> bool {
@@ -403,11 +425,22 @@ fn store_exists() -> bool {
 fn load_store() -> Loaded {
     match fs::read_to_string(defs::AUTH_LIST_FILE) {
         Ok(text) => match serde_json::from_str::<AuthStore>(&text) {
-            Ok(store) => Loaded {
-                entries: store.entries.into_iter().map(|e| (e.uid, e)).collect(),
-                valid: true,
-                migrated: false,
-            },
+            Ok(store) => {
+                let mut entries: BTreeMap<i32, AuthEntry> =
+                    store.entries.into_iter().map(|e| (e.uid, e)).collect();
+                let normalized_ask_rows = normalize_legacy_entries(&mut entries);
+                if normalized_ask_rows > 0 {
+                    warn!(
+                        "[auth] whitelist migration: {normalized_ask_rows} legacy ask row(s) -> deny"
+                    );
+                }
+                Loaded {
+                    entries,
+                    valid: true,
+                    migrated: false,
+                    normalized_ask_rows,
+                }
+            }
             Err(e) => {
                 // Torn/corrupt document: fail closed, never rewrite from it.
                 error!(
@@ -418,6 +451,7 @@ fn load_store() -> Loaded {
                     entries: BTreeMap::new(),
                     valid: false,
                     migrated: false,
+                    normalized_ask_rows: 0,
                 }
             }
         },
@@ -436,12 +470,14 @@ fn load_store() -> Loaded {
                     entries: entries.into_iter().map(|e| (e.uid, e)).collect(),
                     valid: true,
                     migrated: true,
+                    normalized_ask_rows: 0,
                 }
             } else {
                 Loaded {
                     entries: BTreeMap::new(),
                     valid: true,
                     migrated: false,
+                    normalized_ask_rows: 0,
                 }
             }
         }
@@ -454,6 +490,7 @@ fn load_store() -> Loaded {
                 entries: BTreeMap::new(),
                 valid: false,
                 migrated: false,
+                normalized_ask_rows: 0,
             }
         }
     }
@@ -732,7 +769,7 @@ pub fn record_request(uid: i32, decision: Decision, cmd: Option<&str>) {
             entry.request_count = entry.request_count.saturating_add(1);
             match decision {
                 Decision::Allow => entry.touch_grant(ts),
-                Decision::Deny | Decision::AskPending => entry.touch_deny(ts),
+                Decision::Deny => entry.touch_deny(ts),
             }
             if let Err(e) = save(&entries) {
                 error!("[auth] request bookkeeping failed: {e:#}");
@@ -742,7 +779,7 @@ pub fn record_request(uid: i32, decision: Decision, cmd: Option<&str>) {
         }
     }
 
-    // One event per request; the decision string distinguishes deny/ask_pending.
+    // One event per request: allow only for whitelisted uid, otherwise deny.
     append_event(&AuthEvent {
         ts,
         iso: iso8601(ts),
@@ -835,6 +872,8 @@ pub fn stats() -> AuthStats {
             match entry.state {
                 AuthState::Allow => stats.allow += 1,
                 AuthState::Deny => stats.deny += 1,
+                // Only possible for a legacy in-memory value before migration;
+                // decisions already treat it as deny.
                 AuthState::Ask => stats.ask += 1,
             }
         }
@@ -927,8 +966,8 @@ pub fn set_auth(uid: i32, state: Option<AuthState>, exclude: Option<bool>) -> Re
     Ok(change)
 }
 
-/// Set the tri-state only (creates the row with default `ask` + resolved
-/// package when it does not exist yet) and records one `set_state` event.
+/// Set the authorisation state only (creates the row with the default `deny` +
+/// resolved package when it does not exist yet) and records one `set_state` event.
 ///
 /// Thin wrapper kept for API symmetry with [`set_auth`]; the CLI always goes
 /// through `set_auth` (it may also carry `--exclude`).
@@ -1076,7 +1115,7 @@ pub fn refresh_allow_list() {
         warn!("[auth] packages.list unreadable/empty, skipping prune (fail-open)");
     }
 
-    if loaded.migrated || entries.len() != before {
+    if loaded.migrated || loaded.normalized_ask_rows > 0 || entries.len() != before {
         if let Err(e) = save(&entries) {
             error!("[auth] refresh save failed: {e:#}");
             return;
@@ -1097,7 +1136,7 @@ pub fn prepare_storage() -> Result<()> {
             defs::AUTH_LIST_FILE
         );
     }
-    if loaded.migrated || !store_exists() {
+    if loaded.migrated || loaded.normalized_ask_rows > 0 || !store_exists() {
         save(&loaded.entries)?;
         if loaded.migrated {
             record_event(
@@ -1110,6 +1149,20 @@ pub fn prepare_storage() -> Result<()> {
                 Some(format!(
                     "legacy csv imported: {} row(s) (allow=1 && exclude=0 -> allow, others -> deny)",
                     loaded.entries.len()
+                )),
+            );
+        }
+        if loaded.normalized_ask_rows > 0 {
+            record_event(
+                0,
+                None,
+                "migrate",
+                None,
+                None,
+                None,
+                Some(format!(
+                    "strict whitelist migration: {} legacy ask row(s) -> deny",
+                    loaded.normalized_ask_rows
                 )),
             );
         }
@@ -1172,21 +1225,46 @@ mod tests {
         assert!(by_uid[&10103].exclude);
     }
 
-    /// Three-state decision table. The critical negative: an unknown uid (no
-    /// row) is `ask`, **never** `allow`; and `ask` is refused this round.
+    /// Strict whitelist decision table. The critical negatives: an unknown uid
+    /// (no row) and a legacy `ask` row are **deny**, never allow; adb shell
+    /// (2000) is no longer table-exempt.
     #[test]
-    fn decide_is_three_state_and_never_implicit_allow() {
+    fn decide_is_strict_whitelist_and_never_implicit_allow() {
         assert_eq!(decide(true, true, None), Decision::Allow); // protected uid
         assert_eq!(decide(false, true, Some(AuthState::Allow)), Decision::Allow);
         assert_eq!(decide(false, true, Some(AuthState::Deny)), Decision::Deny);
-        assert_eq!(
-            decide(false, true, Some(AuthState::Ask)),
-            Decision::AskPending
-        );
-        assert_eq!(decide(false, true, None), Decision::AskPending);
-        // An unreadable table must deny, not fall through to ask/allow.
+        // Legacy on-disk ask is never interactive and never a grant.
+        assert_eq!(decide(false, true, Some(AuthState::Ask)), Decision::Deny);
+        assert_eq!(decide(false, true, None), Decision::Deny);
+        // An unreadable table must deny, even if a stale row said allow.
         assert_eq!(decide(false, false, None), Decision::Deny);
         assert_eq!(decide(false, false, Some(AuthState::Allow)), Decision::Deny);
+        // Only root itself is protected; manager authenticates via key path,
+        // adb shell must be granted explicitly like any other uid.
+        assert!(is_protected(0));
+        assert!(!is_protected(2000));
+        assert!(!is_protected(10123));
+    }
+
+    #[test]
+    fn legacy_ask_rows_are_normalised_to_deny() {
+        let mut entries = BTreeMap::new();
+        for entry in [
+            entry(10100, AuthState::Allow, false, Some("com.allowed")),
+            entry(10101, AuthState::Deny, false, Some("com.denied")),
+            entry(10102, AuthState::Ask, false, Some("com.legacy.ask")),
+            entry(10103, AuthState::Ask, true, None),
+        ] {
+            entries.insert(entry.uid, entry);
+        }
+        assert_eq!(normalize_legacy_entries(&mut entries), 2);
+        assert_eq!(entries[&10100].state, AuthState::Allow);
+        assert_eq!(entries[&10101].state, AuthState::Deny);
+        assert_eq!(entries[&10102].state, AuthState::Deny);
+        assert_eq!(entries[&10103].state, AuthState::Deny);
+        assert!(entries[&10103].exclude);
+        // Idempotent: a second pass rewrites nothing.
+        assert_eq!(normalize_legacy_entries(&mut entries), 0);
     }
 
     /// Invalid state strings are rejected instead of defaulting.
@@ -1194,8 +1272,7 @@ mod tests {
     fn auth_state_parse_rejects_unknown() {
         assert_eq!(AuthState::parse("allow").unwrap(), AuthState::Allow);
         assert_eq!(AuthState::parse(" deny ").unwrap(), AuthState::Deny);
-        assert_eq!(AuthState::parse("ask").unwrap(), AuthState::Ask);
-        for bad in ["Allow", "grant", "allowed", "", "0", "yes"] {
+        for bad in ["ask", "Allow", "grant", "allowed", "", "0", "yes"] {
             assert!(
                 AuthState::parse(bad).is_err(),
                 "state '{bad}' must be rejected"
@@ -1353,7 +1430,7 @@ mod tests {
         assert!(require_any_change(None, None).is_err());
         assert!(require_any_change(Some(AuthState::Allow), None).is_ok());
         assert!(require_any_change(None, Some(true)).is_ok());
-        assert!(require_any_change(Some(AuthState::Ask), Some(false)).is_ok());
+        assert!(require_any_change(Some(AuthState::Deny), Some(false)).is_ok());
     }
 
     /// `auth set/revoke --json` must expose the exclusion flag (and its
@@ -1363,7 +1440,7 @@ mod tests {
         let change = Change {
             uid: 10100,
             state: "allow".to_string(),
-            previous: "ask".to_string(),
+            previous: "deny".to_string(),
             exclude: true,
             previous_exclude: false,
             package: None,
