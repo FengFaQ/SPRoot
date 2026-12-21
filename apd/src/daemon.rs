@@ -532,7 +532,7 @@ fn run_with_ready(superkey: Option<SecretKey>, mut ready_fd: Option<RawFd>) -> R
     // is intentionally long-lived; the parent must NOT kill it on success.
     if let Some(fd) = ready_fd.take() {
         let byte = b'R';
-        let _ = unsafe { libc::write(fd, byte.as_ptr() as *const libc::c_void, 1) };
+        let _ = unsafe { libc::write(fd, &byte as *const u8 as *const libc::c_void, 1) };
         unsafe { libc::close(fd) };
     }
 

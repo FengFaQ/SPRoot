@@ -769,9 +769,12 @@ fn run_script_mode<T: AsRef<Path>>(
             }
         }
     } else {
-        command.spawn().map(|_| ())
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| anyhow!("Failed to exec {}: {}", path.as_ref().display(), err))
     };
-    result.map_err(|err| anyhow!("Failed to exec {}: {}", path.as_ref().display(), err))
+    result
 }
 
 pub fn exec_stage_script(stage: &str, block: bool) -> Result<()> {

@@ -138,7 +138,7 @@ jobs:
           test ! -e /tmp/kabi.img || { echo "key-abi 拒绝后仍产出 --out"; exit 1; }
           echo "qemu contract: 101/102 + no-output-on-failure + key-abi guard OK"
 
-      - name: Engine hidden self-tests (qemu-user: workdir/keyabi/rcvirtual/doexecve/groups)
+      - name: Engine hidden self-tests (qemu-user - workdir, keyabi, rcvirtual, doexecve, groups)
         # 这些隐藏自检源码注释写着「CI 每次必跑」，但此前 workflow 从未调用它们。
         # 现在逐项真实执行并断言各自的 RESULT 行；qemu 缺席时 contract 步已显式 SKIPPED，
         # 末尾 sentinel 会把 qemu_contract=SKIPPED 标成红/告警，不会静默当绿。
