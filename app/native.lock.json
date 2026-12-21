@@ -4,31 +4,31 @@
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
-    "run_id": 48438827927,
+    "run_id": 50793375652,
     "file": "libskrootpatch.so",
     "target": "libskrootpatch.so",
-    "sha256": "70d82e00b0c80d38c83c02407c585be7b08ee91a0046609a64cb19b10fa10bb4",
-    "size": 3151984,
+    "sha256": "bbe99e8c6ddb203c04152dc43a8367a6e7868ca2a131ae103113d2d28befe022",
+    "size": 3171040,
     "extra_assets": {
-      "ENGINE-META.txt": "d4e6976771e780b5942891524c25169e108434cab136960604e2d770b7da0bad",
-      "SYMBOLS-libskrootpatch.txt": "074ab4c1b89dd51bb333c9a77a4b01d889d303b4d95c306dabe086a5904d110a",
-      "SHA256SUMS": "f7eaaf4a648b27451ca8af2411f96cebcbbcb69dd862f93da8ebf1efe1d359e9"
+      "ENGINE-META.txt": "1848d4f6fa1023df78d7396c17d2eca78748a775da75459e4ef51a683fb89a93",
+      "SYMBOLS-libskrootpatch.txt": "babf92c273ab92389b4cf38cfe13a233fb6683a73c0e12846e9c2930c7a43c8a",
+      "SHA256SUMS": "a3eb6fa7e43923de22afc1b110a7d7dd98f1ff2903edc41a97e2767ae74c4d9f"
     },
-    "commit": "b215ecf735e552344b23f39fd765d1e5fb9769c4",
-    "version": "b215ecf"
+    "commit": "9b105a5f9c810595950d292d80ca92ffde89e207",
+    "version": "9b105a5"
   },
   "apd": {
     "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
     "artifact": "apd-aarch64-latest",
-    "run_id": 50734112585,
+    "run_id": 50792382552,
     "file": "libapd-arm64.so",
     "target": "libapd.so",
-    "sha256": "63435c679221838ad76b22299b29f34027056b642674a1af257df1025b316183",
-    "size": 2248288,
-    "commit": "135637e9a16574d9f7fb02a5b902058c2e4927cc",
-    "version": "135637e",
+    "sha256": "3e486a00d6d1438e0e937b0e547a01e264b86ab4f26728062563f8578256a9ee",
+    "size": 2214032,
+    "commit": "487ac226db57b442d764f39d065154d5c029dfde",
+    "version": "487ac22",
     "extra_assets": {
-      "apd-version.txt": "49d8d20a0bf9d363026f2316ee14575efc3b789f27c0836fd80c514c0862fd35",
+      "apd-version.txt": "6fc8861909d3459ff5f2baa49d60622fe93daab4e6b817e39bcd8dfd33f920b0",
       "apd-capabilities.txt": "8e63fe526e4e2046345dbe91cfde5844ad4e16dfe0eddebe0e414b3cb54c384d"
     }
   },

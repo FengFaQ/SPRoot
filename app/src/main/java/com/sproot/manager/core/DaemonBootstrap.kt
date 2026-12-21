@@ -161,8 +161,11 @@ object DaemonBootstrap {
                 // 引导器：app 域只能 exec nativeLibraryDir；/data/adb/apd 仅作为 root 的目标命令
                 ApdClient.apdBootstrap(context).absolutePath,
                 "--superkey-file", keyFile.absolutePath,
-                "root-exec", "--",
-                DEPLOYED_DAEMON, "--superkey-file", DEPLOYED_KEY, "daemon",
+                // root 侧硬超时：普通 app 无法 kill 已提权子进程，必须由 root-exec 自己兜底。
+                "root-exec", "--timeout", "25", "--",
+                // --detach：root 侧 fork 新 session，最多等 10s 就绪；超时由 root 杀整个
+                // 新 session 并回收，不会留下持 daemon.lock 的半启动进程。
+                DEPLOYED_DAEMON, "--superkey-file", DEPLOYED_KEY, "daemon", "--detach",
             )
             AppLog.info(TAG, "启动 AP 守护（source=$source）：apd root-exec -- $DEPLOYED_DAEMON ... daemon")
             val builder = ProcessBuilder(argv)
@@ -172,7 +175,7 @@ object DaemonBootstrap {
             builder.redirectError(ProcessBuilder.Redirect.to(devNull))
             proc = builder.start()
 
-            // 轮询确认（次数由 startAttempts 决定；daemon 首次启动要做 auth store/事件阶段）
+            // 轮询确认（次数由 startAttempts 决定；--detach 已由 root 侧完成有界启动与清理）
             repeat(startAttempts.coerceIn(1, 6)) { index ->
                 Thread.sleep(400)
                 val p = runCatching { ApdSelfTest.run(context, timeoutSec = PROBE_TIMEOUT_SEC) }.getOrNull() ?: return@repeat

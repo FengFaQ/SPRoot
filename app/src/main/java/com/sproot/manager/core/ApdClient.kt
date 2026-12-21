@@ -2,6 +2,7 @@ package com.sproot.manager.core
 
 import android.content.Context
 import java.io.File
+import java.lang.StringBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
@@ -149,8 +150,10 @@ object ApdClient {
                 val process = ProcessBuilder(argv)
                     .redirectErrorStream(false)
                     .start()
-                val stdout = StringBuilder()
-                val stderr = StringBuilder()
+                // reader 线程写、主线程可能在 join(2000) 超时后读取：必须用线程安全缓冲，
+                // 否则后台子孙仍持有管道时会出现数据竞争/结果损坏。
+                val stdout = StringBuffer()
+                val stderr = StringBuffer()
                 val reader = Thread {
                     runCatching {
                         // BUG-APP-8：截断到上限后必须 drain 到 EOF（读而不存）——
@@ -325,8 +328,8 @@ object ApdClient {
         return runCatching {
             AppLog.info(TAG, "direct: ${argv.joinToString(" ")}")
             val process = ProcessBuilder(argv).redirectErrorStream(false).start()
-            val stdout = StringBuilder()
-            val stderr = StringBuilder()
+            val stdout = StringBuffer()
+            val stderr = StringBuffer()
             val t1 = Thread {
                 runCatching {
                     // BUG-APP-8：drain 到 EOF，超出 2000 行丢弃不存，避免管道满阻塞子进程（假超时）
@@ -389,7 +392,7 @@ object ApdClient {
         val argv = listOf(bin.absolutePath, "version", "--json")
         return runCatching {
             val process = ProcessBuilder(argv).redirectErrorStream(true).start()
-            val stdout = StringBuilder()
+            val stdout = StringBuffer()
             val reader = Thread {
                 runCatching {
                     process.inputStream.bufferedReader().useLines { seq ->

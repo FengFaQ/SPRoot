@@ -161,14 +161,18 @@ class SecretStore private constructor(private val context: Context) {
      * - 合法 47 字符 → 直接返回并缓存；
      * - 旧格式 48 字符 → **一次性自动迁移**：重新生成 47 字符并标记 [migratedFromLegacy]
      *   （人类要求"密钥一机一份固定不变"，不再取前 47 位凑合）；
-     * - 其它长度/解密失败 → 清除密文并返回 null（调用方 getOrCreate 会重新生成）。
+     * - 有密文但 IV 缺失 / 解密失败 / 格式损坏 → **抛异常并保留原密文**。绝不自动换钥：
+     *   瞬时 Keystore 错误或密钥格式异常时，若 getOrCreate 另生成一把并覆盖，本地密钥
+     *   会与已部署 `/data/adb/sproot/key`、已修补内核内嵌密钥永久失配（全部 rootExec 125）。
+     *   只有显式 [rotate] 才允许替换已有密钥。
      */
     @Synchronized
     fun readRootKey(): String? {
         cachedRootKey?.let { return it }
         val cipherText = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
-        val iv = prefs.getString(KEY_IV, null) ?: return null
-        val raw = runCatching {
+        val iv = prefs.getString(KEY_IV, null)
+            ?: throw IllegalStateException("本地存在 Root 密钥密文但缺少 IV；已保留原数据，请勿自动重生成")
+        val raw = try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(
                 Cipher.DECRYPT_MODE,
@@ -177,17 +181,21 @@ class SecretStore private constructor(private val context: Context) {
             )
             val plain = cipher.doFinal(Base64.decode(cipherText, Base64.NO_WRAP))
             String(plain, Charsets.US_ASCII).trim()
-        }.onFailure {
-            AppLog.error(TAG, "读取本地 Root 密钥失败（将重新生成）", it)
-        }.getOrNull() ?: return null
+        } catch (t: Throwable) {
+            AppLog.error(TAG, "读取本地 Root 密钥失败（保留原密文，不自动换钥）", t)
+            throw IllegalStateException(
+                "读取本地 Root 密钥失败：${t.javaClass.simpleName}: ${t.message}；已保留原密文，" +
+                    "请勿重新生成（会导致已修补内核失配），可重启后重试或显式轮换并重新修补刷入",
+                t,
+            )
+        }
 
         return when {
             isValidKey(raw) -> raw.also { cachedRootKey = it }
             raw.length == ENGINE_KEY_LENGTH && raw.all { it in KEY_CHARSET } -> migrateLegacy(raw)
             else -> {
-                AppLog.warn(TAG, "本地密钥格式无效（长度=${raw.length}）→ 清除并重新生成")
-                clearCiphertext()
-                null
+                AppLog.warn(TAG, "本地密钥格式无效（长度=${raw.length}）→ 保留原密文并报错")
+                throw IllegalStateException("本地 Root 密钥格式无效（长度=${raw.length}）；已保留原密文，拒绝自动覆盖")
             }
         }
     }
@@ -233,11 +241,6 @@ class SecretStore private constructor(private val context: Context) {
 
     fun clear() {
         prefs.edit().clear().commit()
-        cachedRootKey = null
-    }
-
-    private fun clearCiphertext() {
-        prefs.edit().remove(KEY_CIPHERTEXT).remove(KEY_IV).commit()
         cachedRootKey = null
     }
 
