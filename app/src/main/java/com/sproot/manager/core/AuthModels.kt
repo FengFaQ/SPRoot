@@ -17,15 +17,16 @@ import android.graphics.drawable.Drawable
  * - 日志：`apd auth log --json --limit N` → 裸数组（最新在前），每项
  *   `{ts, iso, uid, package, event, state, decision, previous, cmd_name, cmd_args, cmd_sha256, detail}`
  *
- * ## 三态语义（Phase 1）
+ * ## 三态语义
  * - `allow`：允许提权；
  * - `deny`：拒绝；
- * - `ask`：**Phase 1 不可交互** —— daemon 挂起请求/弹窗回传尚未实现，**当前等同拒绝**
- *   （日志里会记 `decision=ask_pending`）。UI 只展示、不提供"设成 ask"的操作，并提示改为允许/拒绝。
+ * - `ask`：询问用户。daemon 把请求挂到 root-only 文件卷（`auth_pending/<id>.json`），
+ *   管理器前台轮询 `apd auth pending --json` 并用 [AuthRepository.respond] 回答；
+ *   60 秒内无人应答或管理器不在前台时按 `ask_pending` 拒绝，绝不默认放行。
  *
  * ## 默认态
- * 默认授权态是 `ask` → **新安装应用第一次请求 root 会被拒**。授权页必须明确告知用户，
- * 否则会出现"App 申请不到 root，却不知道为什么"。
+ * 默认授权态是 `ask` → 新安装应用第一次请求 root 会触发管理器询问；
+ * 管理器不在前台或超时未答则被拒。
  */
 enum class AuthState(val wire: String, val label: String) {
     ALLOW("allow", "允许"),
@@ -94,4 +95,14 @@ data class AuthOpResult(
     val supported: Boolean,
     val message: String,
     val raw: String = "",
+)
+
+/** `apd auth pending --json` 的一条待确认 Root 请求（时间已换算为 unix 毫秒）。 */
+data class PendingAuthRequest(
+    val id: String,
+    val uid: Int,
+    val packageName: String?,
+    val command: String,
+    val createdAt: Long,
+    val expiresAt: Long,
 )

@@ -1037,8 +1037,7 @@ private fun AuthDetailPager(
                             AuthStateRow(
                                 state = AuthState.ASK,
                                 selected = app.state == AuthState.ASK,
-                                hint = "Phase 1 不可交互：daemon 挂起请求/弹窗回传未实现，当前等同「拒绝」；请改为允许或拒绝",
-                                enabled = false,
+                                hint = "每次请求时由管理器前台弹出 Root 请求；60 秒未应答或管理器不在前台则拒绝",
                                 onClick = { onSetState(AuthState.ASK) },
                             )
                         }
@@ -1104,7 +1103,6 @@ private fun AuthStateRow(
     selected: Boolean,
     hint: String,
     onClick: () -> Unit,
-    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
@@ -1114,24 +1112,14 @@ private fun AuthStateRow(
     ) {
         RadioButton(
             selected = selected,
-            onClick = { if (enabled) onClick() },
+            onClick = onClick,
         )
         Column(modifier = Modifier.padding(start = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = state.label,
-                    fontSize = 15.sp,
-                    color = if (enabled) colorScheme.onSurface else colorScheme.onSurfaceVariantSummary,
-                )
-                if (!enabled) {
-                    Spacer(Modifier.size(6.dp))
-                    StatusTag(
-                        label = "Phase 1 不可交互",
-                        backgroundColor = colorScheme.tertiaryContainer,
-                        contentColor = colorScheme.onTertiaryContainer,
-                    )
-                }
-            }
+            Text(
+                text = state.label,
+                fontSize = 15.sp,
+                color = colorScheme.onSurface,
+            )
             Text(
                 text = hint,
                 fontSize = 12.sp,

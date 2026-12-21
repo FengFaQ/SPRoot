@@ -40,6 +40,7 @@ import com.sproot.manager.ui.component.bottombar.rememberMiuixNavigationRailStat
 import com.sproot.manager.ui.component.bottombar.rememberNavigationBadgeReporter
 import com.sproot.manager.ui.component.bottombar.useNavigationRail
 import com.sproot.manager.ui.component.miuix.GlassMenuHost
+import com.sproot.manager.ui.components.RootRequestPrompt
 import com.sproot.manager.ui.pages.AboutPager
 import com.sproot.manager.ui.pages.AuthPager
 import com.sproot.manager.ui.pages.ColorPalettePager
@@ -160,6 +161,8 @@ fun AppRoot(modifier: Modifier = Modifier) {
                         onOpenColorPalette = { showColorPalette = true },
                     )
                 }
+                // 全局前台 Root 询问：覆盖主分页与二级页；仅 RESUMED 时轮询 apd auth pending。
+                RootRequestPrompt()
             }
         }
     }
