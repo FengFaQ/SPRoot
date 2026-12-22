@@ -311,6 +311,29 @@ def check_report(report, sha_in, size_in, sha_out, size_out, key):
     return root_key, hidden_prefix, root_key_region
 
 
+def check_manager_uid_embedding(out, manager_uid, hooks, root_key_region=None):
+    token = b"SPROOTAutoAuthMa\x00"
+    hits = find_all(out, token)
+    if not hits:
+        record("V2", "FAIL", "manager-UID 产物中找不到公开认证触发串")
+        return
+    matched = [h for h in hits if h + 36 <= len(out) and int.from_bytes(out[h + 32:h + 36], "little") == manager_uid]
+    if not matched:
+        record("V2", "FAIL", "找到触发串但偏移 32 的内嵌 UID 不等于 report.manager_uid=%d" % manager_uid)
+        return
+    record("V2", "PASS", "manager-UID 认证块存在且内嵌 UID=%d（偏移 %s）" % (manager_uid, [hex(i) for i in matched[:5]]))
+    if root_key_region is not None:
+        try:
+            off = int(root_key_region, 0) if isinstance(root_key_region, str) else int(root_key_region)
+        except (TypeError, ValueError):
+            off = None
+        if off is not None:
+            if any(h == off for h in matched):
+                record("V2", "PASS", "manager-UID 认证块偏移 == report.root_key_region（%s）" % hex(off))
+            else:
+                record("V2", "FAIL", "manager-UID 认证块偏移与 report.root_key_region 不一致")
+
+
 def check_key_embedding(out, key, hooks, root_key_region=None):
     """V-04 密钥内嵌窗口；V-05 落位（弱断言）。"""
     window = key[:47].encode("ascii") + b"\x00"
@@ -848,18 +871,28 @@ def verify_pair(inp, outp, report_path=None, key=None, ndjson=None, quiet=False)
     hooks = []
     root_region = None
     report_loaded = False
+    auth_mode = "root_key"
+    manager_uid = None
     if report_path:
         report = load_json(report_path, "V3", "report")
         if report is not None:
             report_loaded = True
             root_key, _, root_region = check_report(report, sha_in, len(in_bytes), sha_out, len(out_bytes),
                                                     key or report.get("root_key"))
+            auth_mode = report.get("auth_mode") or "root_key"
+            manager_uid = report.get("manager_uid")
             if not key:
                 key = root_key
             hooks = report.get("hook_table") or []
 
     # ---- 密钥 ----
-    if key:
+    if report_loaded and auth_mode == "manager_uid":
+        if not isinstance(manager_uid, int) or manager_uid <= 0:
+            record("V2", "FAIL", "manager_uid 模式 report.manager_uid 非法：%r" % (manager_uid,))
+        else:
+            print("auth: manager_uid=%d（无随机密钥；校验触发串+内嵌 UID）" % manager_uid)
+            check_manager_uid_embedding(out_bytes, manager_uid, hooks, root_region)
+    elif key:
         print("key: 已提供 %d 字符（sha256[:8]=%s，明文不落屏）"
               % (len(key), hashlib.sha256(key.encode()).hexdigest()[:8]))
         if len(key) != 48 or any(not (c.isascii() and c.isalnum()) for c in key):

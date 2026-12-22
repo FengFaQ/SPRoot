@@ -593,7 +593,9 @@ static J build_report(const EngineOptions& opt, const EngineState& st, const std
        //   → 不传 --key 时 V2（密钥内嵌）/V3（root_key 与 --key 一致）/V6（前缀一致性）
        //   静默 SKIP = 空断言（密钥链等于没验）。
        // ★ 安全（V-18 / NEW-DOC-06 §V-18）：本字段含明文密钥 ⇒ report.json 禁止外发/归档。
-       .set("root_key", root_key)
+        .set("root_key", root_key)
+        .set("auth_mode", opt.manager_uid != 0 ? "manager_uid" : "root_key")
+        .set("manager_uid", static_cast<double>(opt.manager_uid))
        .set("root_key_contains_secret", true)   // 机器可读的"禁止外发"标记
        .set("root_key_sensitivity", "contains_secret_do_not_distribute")
        .set("key_spec", std::move(key_spec))
