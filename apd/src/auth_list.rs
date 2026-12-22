@@ -747,10 +747,6 @@ pub fn authorize(request_uid: Option<i32>) -> Decision {
 /// never double counts).
 pub fn record_request(uid: i32, decision: Decision, cmd: Option<&str>) {
     let package = package_for_uid(uid);
-    let (cmd_name, cmd_args, cmd_sha256) = match cmd {
-        Some(command) => sanitize_command(command),
-        None => (None, 0, None),
-    };
     let ts = now_secs();
 
     if !is_protected(uid) {
@@ -758,6 +754,13 @@ pub fn record_request(uid: i32, decision: Decision, cmd: Option<&str>) {
         let loaded = load_store();
         if loaded.valid {
             let mut entries = loaded.entries;
+            // 未授权/无记录的探测请求只写脱敏审计，不插入持久行、不做两次 fsync。
+            // 明确登记为 deny 的行仍更新 last_deny_at / request_count。
+            if decision != Decision::Allow && !entries.contains_key(&uid) {
+                drop(entries);
+                append_request_event(uid, package, decision, ts, cmd);
+                return;
+            }
             let entry = entries.entry(uid).or_insert_with(|| {
                 let mut fresh = AuthEntry::new(uid);
                 fresh.package = package.clone();
@@ -779,7 +782,14 @@ pub fn record_request(uid: i32, decision: Decision, cmd: Option<&str>) {
         }
     }
 
-    // One event per request: allow only for whitelisted uid, otherwise deny.
+    append_request_event(uid, package, decision, ts, cmd);
+}
+
+fn append_request_event(uid: i32, package: Option<String>, decision: Decision, ts: u64, cmd: Option<&str>) {
+    let (cmd_name, cmd_args, cmd_sha256) = match cmd {
+        Some(command) => sanitize_command(command),
+        None => (None, 0, None),
+    };
     append_event(&AuthEvent {
         ts,
         iso: iso8601(ts),

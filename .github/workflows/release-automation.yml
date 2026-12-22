@@ -255,6 +255,14 @@ jobs:
           set -euo pipefail
           OUT="${{ steps.stage.outputs.staged }}"
           TAG="v2-stable"
+          TARGET="${{ steps.meta.outputs.sha }}"
+          CURRENT=$(gh api "/repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null || true)
+          if [ -n "$CURRENT" ] && [ "$CURRENT" != "$TARGET" ]; then
+            if ! git merge-base --is-ancestor "$CURRENT" "$TARGET"; then
+              echo "::notice::跳过滚动 stable：当前 $CURRENT 不是目标 $TARGET 的祖先（防旧构建后完成导致回退）"
+              exit 0
+            fi
+          fi
           {
             echo "## SPRoot 正式版（滚动最新）"
             echo ""

@@ -167,13 +167,20 @@ fun SettingsPager(
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         ArrowPreference(
                             title = "清理工作目录",
-                            summary = cleanMsg ?: "cache/patch：${Capabilities.formatBytes(patchDirBytes)}",
+                            summary = cleanMsg ?: "cache/patch 与 cache/link-patch：${Capabilities.formatBytes(patchDirBytes)}",
                             onClick = {
+                                if (com.sproot.manager.core.PatchPipeline.uiState.value.running) {
+                                    cleanMsg = "修补进行中，暂不能清理工作目录"
+                                    return@ArrowPreference
+                                }
                                 Thread {
-                                    val dir = java.io.File(context.cacheDir, "patch")
-                                    val freed = dirSize(dir)
-                                    dir.deleteRecursively()
-                                    patchDirBytes = dirSize(dir)
+                                    val dirs = listOf(
+                                        java.io.File(context.cacheDir, "patch"),
+                                        java.io.File(context.cacheDir, "link-patch"),
+                                    )
+                                    val freed = dirs.sumOf { dirSize(it) }
+                                    dirs.forEach { it.deleteRecursively() }
+                                    patchDirBytes = dirs.sumOf { dirSize(it) }
                                     cleanMsg = "已清理 ${Capabilities.formatBytes(freed)}"
                                     AppLog.info("Settings", "工作目录清理：释放 ${Capabilities.formatBytes(freed)}")
                                 }.start()

@@ -127,7 +127,8 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 	// 管理器自动认证：公开触发串 + 内核校验调用者 cred->uid == 内嵌 manager_uid。
 	// 不再有随机 root 密钥；只有安装时记录的 manager UID 才能触发提权。
 	char empty_root_key_buf[ROOT_KEY_LEN] = { 0 };
-	static constexpr char kAuthToken[] = "sproot-manager-auth";
+	// 前 16 字节必须与 apd deploy 隐藏目录前缀（兼容 token 的前 16 字符）一致。
+	static constexpr char kAuthToken[] = "SPROOTAutoAuthMa";
 	std::memcpy(empty_root_key_buf, kAuthToken, sizeof(kAuthToken));
 	std::memcpy(empty_root_key_buf + 32, &manager_uid, sizeof(manager_uid));
 

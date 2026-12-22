@@ -2026,7 +2026,13 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     if (!opt.json_sink.empty()) g_ndjson.open(opt.json_sink, std::ios::binary | std::ios::trunc);
 
     EngineState st;
-    std::string root_key = opt.key_from_user ? opt.key : generate_random_str(48);
+    // manager-UID 模式不再生成随机密钥；使用与部署目录兼容的公开 token（48 入参 = 47 token + 填充位），
+    // 实际嵌入内核的是 token+NUL+UID，见 embed 分支。
+    std::string root_key = opt.key_from_user
+        ? opt.key
+        : (opt.manager_uid != 0
+            ? std::string("SPROOTAutoAuthManagerToken") + std::string(22, '0')
+            : generate_random_str(48));
 
     int final_code = E_INTERNAL;
     std::string fail_err, fail_detail;

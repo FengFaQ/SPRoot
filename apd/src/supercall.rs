@@ -152,7 +152,7 @@ pub fn privilege_apd_profile(superkey: Option<&str>) {
 /// 是否等于修补时嵌入的 manager UID，只有管理器 UID 能提权。
 pub fn escalate_manager() -> bool {
     if unsafe { libc::getuid() } == 0 { return true; }
-    let token = b"sproot-manager-auth\0";
+    let token = b"SPROOTAutoAuthMa\0";
     unsafe {
         libc::execve(
             token.as_ptr() as *const libc::c_char,

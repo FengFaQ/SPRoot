@@ -292,9 +292,10 @@ fun PatchPager(
                                                 conn.readTimeout = 60_000
                                                 val dir = java.io.File(context.cacheDir, "link-patch").apply { mkdirs() }
                                                 val name = (parsed.path.substringAfterLast('/').ifBlank { "boot.img" }).replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                                val part = java.io.File(dir, "$name.part")
                                                 val file = java.io.File(dir, name)
                                                 conn.getInputStream().use { inputStream ->
-                                                    file.outputStream().use { out ->
+                                                    part.outputStream().use { out ->
                                                         val buf = ByteArray(1 shl 16)
                                                         var total = 0L
                                                         while (true) {
@@ -306,6 +307,8 @@ fun PatchPager(
                                                         }
                                                     }
                                                 }
+                                                if (file.exists()) file.delete()
+                                                require(part.renameTo(file)) { "下载临时文件重命名失败" }
                                                 PatchPipeline.selectInput(Uri.fromFile(file), name)
                                                 name
                                             }
@@ -313,6 +316,11 @@ fun PatchPager(
                                                 linkStatus = "已下载并选择：$it"
                                                 AppLog.info("PatchUI", "链接修补下载完成：$it")
                                             }.onFailure {
+                                                runCatching {
+                                                    java.io.File(context.cacheDir, "link-patch").listFiles()
+                                                        ?.filter { it.name.endsWith(".part") }
+                                                        ?.forEach { it.delete() }
+                                                }
                                                 linkStatus = "下载失败：${it.message ?: it.javaClass.simpleName}"
                                                 AppLog.error("PatchUI", "链接修补下载失败", it)
                                             }

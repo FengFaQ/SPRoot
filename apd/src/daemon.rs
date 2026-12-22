@@ -799,7 +799,8 @@ fn handle_client(fd: OwnedFd) -> Result<()> {
 
 fn read_request(stream: &mut UnixStream) -> Result<String> {
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        // 未认证首包必须快速到达：10s 慢连接会被 32 个槽位放大为拒绝服务。
+        .set_read_timeout(Some(Duration::from_millis(750)))
         .ok();
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];

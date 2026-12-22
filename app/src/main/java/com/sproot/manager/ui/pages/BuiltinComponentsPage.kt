@@ -70,7 +70,12 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
         Thread {
             val k = key ?: runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull().also { key = it }
             val r = if (k != null) ModuleRepository.list(context, k) else null
-            modules = r?.modules?.associateBy { it.id }.orEmpty()
+            if (r?.ok == true) {
+                modules = r.modules.associateBy { it.id }
+            } else {
+                // 读取失败保留上次可信状态，不能伪装成“全部未安装”。
+                message = r?.message ?: "读取模块状态失败：自动认证不可用"
+            }
             loading = false
         }.start()
     }
