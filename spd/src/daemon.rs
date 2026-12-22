@@ -1464,4 +1464,16 @@ mod tests {
             "closed child end must surface EOF promptly, not wait for timeout"
         );
     }
+
+    #[test]
+    fn uid_connection_permits_are_capped_and_released() {
+        let uid = 0x7fff_ff01;
+        let held: Vec<UidPermit> = (0..MAX_CONNECTIONS_PER_UID)
+            .map(|_| UidPermit::try_acquire(uid).expect("slot below cap"))
+            .collect();
+        assert!(UidPermit::try_acquire(uid).is_none(), "cap must reject overflow");
+        assert!(UidPermit::try_acquire(uid.wrapping_add(1)).is_some(), "other uid unaffected");
+        drop(held);
+        assert!(UidPermit::try_acquire(uid).is_some(), "drop must release slot");
+    }
 }
