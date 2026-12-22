@@ -933,9 +933,8 @@ object PatchPipeline {
             busy.set(false)
             // 链接修补的临时下载文件在管线消费完（成功或失败）后立即清理。
             runCatching {
-                val uri = Uri.parse(sourceUri)
-                if (uri.scheme == "file") {
-                    val f = uri.path?.let { File(it) }
+                if (sourceUri.scheme == "file") {
+                    val f = sourceUri.path?.let { File(it) }
                     if (f?.parentFile?.name == "link-patch") f.delete()
                 }
             }
