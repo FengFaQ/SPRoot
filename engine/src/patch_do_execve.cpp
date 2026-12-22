@@ -162,7 +162,9 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 		// UID gate BEFORE any credential rewrite: compare current cred->uid with embedded UID.
 		a->ldr(x14, ptr(x12, task_struct_cred_offset));
 		a->ldr(w15, ptr(x14, cred_uid_offset));
-		aarch64_asm_adr_x(a, x13, key_offset);
+		// ADR 位移相对当前指令，必须按此处 offset 重新计算（复用循环前的 key_offset 会读错地址）。
+		int uid_token_offset = key_start - a->offset();
+		aarch64_asm_adr_x(a, x13, uid_token_offset);
 		a->ldr(w14, ptr(x13, 32));
 		a->cmp(w15, w14);
 		a->b(CondCode::kNE, label_end);

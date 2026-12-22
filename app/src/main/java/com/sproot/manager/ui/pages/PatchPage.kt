@@ -131,6 +131,7 @@ fun PatchPager(
     var linkStatus by remember { mutableStateOf<String?>(null) }
     var rootAvailable by remember { mutableStateOf(false) }
     var directRequested by remember { mutableStateOf(false) }
+    var directInstalling by remember { mutableStateOf(false) }
     var directMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -140,8 +141,9 @@ fun PatchPager(
         }.start()
     }
     LaunchedEffect(state.stage, directRequested) {
-        if (directRequested && state.stage == PatchStage.DONE && !state.running) {
+        if (directRequested && state.stage == PatchStage.DONE && !state.running && !directInstalling) {
             directRequested = false
+            directInstalling = true
             directMsg = "正在写入 boot 分区…"
             val path = state.outputInternalPath
             Thread {
@@ -152,6 +154,7 @@ fun PatchPager(
                     DirectInstaller.install(context, k, path)
                 }
                 directMsg = out.message
+                directInstalling = false
                 if (!out.ok) AppLog.error("PatchUI", "直接安装失败：${out.message}")
             }.start()
         }
@@ -255,7 +258,7 @@ fun PatchPager(
                             rootAvailable = rootAvailable,
                             directMsg = directMsg,
                             onDirectInstall = {
-                                if (state.running) return@SelectImageCard
+                                if (state.running || directInstalling) return@SelectImageCard
                                 directRequested = true
                                 if (state.stage == PatchStage.DONE) {
                                     directMsg = "准备直接安装…"
@@ -360,8 +363,12 @@ fun PatchPager(
                                 state.stage == PatchStage.DONE -> "重新修补"
                                 else -> "开始修补"
                             },
-                            onClick = { PatchPipeline.start(context) },
-                            enabled = !state.running && state.sourceUri != null,
+                            onClick = {
+                                directRequested = false
+                                directMsg = null
+                                PatchPipeline.start(context)
+                            },
+                            enabled = !state.running && !directInstalling && state.sourceUri != null,
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                         )
                         Spacer(
@@ -436,7 +443,7 @@ private fun SelectImageCard(
         BasicComponent(
             title = if (rootAvailable) "直接安装" else "直接安装（未获得 root）",
             summary = directMsg ?: if (rootAvailable) "修补完成后直接写入当前 boot 分区（重启生效）" else "仅在管理器具备 root 权限时可用",
-            enabled = rootAvailable && !state.running,
+                            enabled = rootAvailable && !state.running && !directInstalling,
             onClick = onDirectInstall,
             startAction = {
                 Icon(

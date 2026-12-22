@@ -5,12 +5,6 @@ import android.content.Context
 /** KSU 式「直接安装」：仅当管理器已具备 root 时显示；把已验证产物写入当前 boot 分区。 */
 object DirectInstaller {
     private const val BUSYBOX = "/data/adb/ap/bin/busybox"
-    private val BOOT_CANDIDATES = listOf(
-        "/dev/block/by-name/boot",
-        "/dev/block/bootdevice/by-name/boot",
-        "/dev/block/by-name/boot_a",
-    )
-
     data class Outcome(val ok: Boolean, val message: String)
 
     /** 探测 root 是否可用（仅 UI 决定是否显示入口）。 */
@@ -29,8 +23,20 @@ object DirectInstaller {
         val image = java.io.File(imagePath)
         if (!image.isFile || image.length() <= 0L) return Outcome(false, "修补产物不存在，无法直接安装")
         if (!hasRoot(context, superKey)) return Outcome(false, "未获得 root，无法直接安装")
+        val slot = ApdClient.rootExec(
+            context, superKey, listOf("/system/bin/getprop", "ro.boot.slot_suffix"), timeoutSec = 10,
+        ).stdout.trim()
+        val candidates = buildList {
+            if (slot == "_a" || slot == "_b") {
+                add("/dev/block/by-name/boot$slot")
+                add("/dev/block/bootdevice/by-name/boot$slot")
+            } else {
+                add("/dev/block/by-name/boot")
+                add("/dev/block/bootdevice/by-name/boot")
+            }
+        }
         // 用 root 侧 busybox test 探测：app 域常因 SELinux 看不到 /dev/block 节点。
-        val target = BOOT_CANDIDATES.firstOrNull { path ->
+        val target = candidates.firstOrNull { path ->
             val probe = ApdClient.rootExec(
                 context = context,
                 superKey = superKey,
@@ -39,6 +45,12 @@ object DirectInstaller {
             )
             probe.ok
         } ?: return Outcome(false, "找不到当前 boot 分区（该设备可能使用非标准分区布局）")
+        val sizeProbe = ApdClient.rootExec(
+            context, superKey, listOf(BUSYBOX, "blockdev", "--getsize64", target), timeoutSec = 10,
+        )
+        val partBytes = sizeProbe.stdout.trim().toLongOrNull()
+            ?: return Outcome(false, "无法读取 $target 分区大小，已拒绝写入")
+        if (image.length() > partBytes) return Outcome(false, "产物 ${image.length()} B 超过分区 $target 容量 $partBytes B")
         val result = ApdClient.rootExec(
             context = context,
             superKey = superKey,
