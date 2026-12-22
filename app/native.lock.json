@@ -4,15 +4,15 @@
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
-    "run_id": 50999357570,
+    "run_id": 51027054226,
     "file": "libskrootpatch.so",
     "target": "libskrootpatch.so",
-    "sha256": "2dadeff02c186541d3a3e4241627477af915e3fdb0c87e08f3d77c96fca6fcf8",
-    "size": 3171400,
+    "sha256": "441e754e55f5ca08c44cbec970502e88fd67b3c6160a424f4c4486252ccf9430",
+    "size": 3171624,
     "extra_assets": {
-      "ENGINE-META.txt": "18b8a0dc2a89f5c8aa900bc3228e1e06b11de6e0ae5b96293bb6c9038135affd",
-      "SYMBOLS-libskrootpatch.txt": "23850a5fea16f604142484429de48a408ecea17d9c28ba15199b921e6cb928e2",
-      "SHA256SUMS": "51aaf7451485ca6c2c5d185dabfa2e07769da591472647f6efb2811f823ed64d"
+      "ENGINE-META.txt": "1d5252003a04e1ee48b6756b75c8340301c9be7a8afcc8cb48c2a20e13a6e3b7",
+      "SYMBOLS-libskrootpatch.txt": "b6a2c248ddbaaa38f14906748b0c8e7b6a47d20f63c516ee9be9644a4d005a52",
+      "SHA256SUMS": "c7ab5e6145695f0e154abc5fcd0b30eff29411692ed9edf9370f319f4bc4a874"
     },
     "commit": "339ad06",
     "version": "339ad06"
@@ -20,15 +20,15 @@
   "apd": {
     "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
     "artifact": "apd-aarch64-latest",
-    "run_id": 50979341334,
+    "run_id": 51027054224,
     "file": "libapd-arm64.so",
     "target": "libapd.so",
-    "sha256": "9e581bfac0c352130e094eb718dc6ee79ca43ba1860fc510081a1d651403307e",
-    "size": 2217888,
+    "sha256": "b90404cddc4f1066294c57453ad17d97a39aa024a3d8e41577e0413a1af1a98a",
+    "size": 2218080,
     "commit": "5da8f3edf6edc7c93a834b665b2bf8e4637dd799",
     "version": "5da8f3e",
     "extra_assets": {
-      "apd-version.txt": "e2eac590f4c0e4bc1349a8dedd86e3254f0bae46516537c9e5cc5e024207f163",
+      "apd-version.txt": "15453a3f001f7f4e8f7f51abd9a1a5369a61a2addde98e7814fae6b2dfc1fa9c",
       "apd-capabilities.txt": "8e63fe526e4e2046345dbe91cfde5844ad4e16dfe0eddebe0e414b3cb54c384d"
     }
   },

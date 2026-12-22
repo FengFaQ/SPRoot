@@ -1,0 +1,28 @@
+# ZS：代码注释清理前的关键约定备份
+
+本目录保存从源码注释中迁出的重要设计约束；代码文件按人类要求保持精简注释。
+
+## 管理器识别（无 Root 密钥）
+- 内核 do_execve 跳板嵌入：公开触发串 `SPROOTAutoAuthMa`（NUL 结尾）+ 偏移 32 处的 `manager_uid`（u32 LE）。
+- 仅当 `cred->uid == manager_uid` 时才清除 cred/seccomp；其他 UID 即使知道触发串也不能提权。
+- ADR 位移相对当前指令，UID 校验处必须重新计算偏移。
+- apd `supercall::escalate_manager()` 执行同一公开触发串；`SecretStore` 返回的 47 字符值仅为旧部署目录命名兼容，不再是秘密。
+- 隐藏目录前缀取该兼容串前 16 字符 `SPROOTAutoAuthMa`，必须与内核认证块前缀一致。
+- 管理器 UID 在修补时写入；重装换 UID 后需重新修补刷入。
+
+## 修补与直接安装
+- 修补流水线先完成引擎、回读、AVB footer（含 64B 原始字节）校验再导出。
+- 引擎 manager-UID 模式报告使用公开兼容 token，不再生成随机 root_key。
+- 直接安装仅在 root 可用时显示；先校验产物存在、当前 slot、分区容量，再 `busybox dd conv=fsync`。
+- 直接安装请求必须一次性消费；普通开始修补会清除残留意图；写入期间互斥禁用。
+- 链接修补仅 http/https，512MB 上限；临时 `.part` 失败清理，成功后由流水线 finally 清理缓存。
+
+## 授权
+- 严格白名单：仅显式 allow 或 uid 0；无记录/deny/历史 ask/表损坏均静默拒绝。
+- 管理器通过 UID 自动认证，不依赖授权表。
+- 未授权无记录请求只写脱敏审计，不创建表行、不做 fsync。
+
+## 版本与提交
+- 提交消息使用连续数字代号（1000、1001…）。
+- APK workflow `sproot-build.yml` run-name 为 `runN-提交代号`；版本 `0.1.N-CI`，每次构建递增。
+- 仅 GitHub Actions 编译；本机只跑 Python 静态门禁。
