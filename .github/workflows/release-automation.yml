@@ -111,8 +111,10 @@ jobs:
             # ② 兜底：最近 7 天内最新同名（无论哪个 commit 产出——它是该
             #    workflow 最近一次成功构建的产物，paths 过滤没跑就是"没变化"）
             if [ -z "${id:-}" ] && [ "$req" = "no" ]; then
+              local pin_run
+              pin_run=$(python3 -c 'import json,sys;d=json.load(open("app/native.lock.json",encoding="utf-8"));m={"skroot-engine-arm64":"engine","magiskboot-arm64":"magiskboot","apd-aarch64-latest":"apd"};print(d[m[sys.argv[1]]]["run_id"])' "$name")
               id=$(gh api "/repos/$REPO/actions/artifacts?name=$name&per_page=100" 2>/dev/null \
-                | python3 -c 'import json,sys,datetime;d=json.load(sys.stdin);cut=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)).isoformat();c=[a for a in d.get("artifacts",[]) if not a.get("expired") and (a.get("workflow_run") or {}).get("head_branch")=="main" and a.get("created_at","")>=cut];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' || true)
+                | python3 -c 'import json,sys;d=json.load(sys.stdin);pin=int(sys.argv[1]);c=[a for a in d.get("artifacts",[]) if not a.get("expired") and (a.get("workflow_run") or {}).get("id")==pin];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' "$pin_run" || true)
               if [ -n "${id:-}" ]; then
                 local src
                 src=$(gh api "/repos/$REPO/actions/artifacts/$id" --jq '.workflow_run.head_sha' 2>/dev/null || true)
