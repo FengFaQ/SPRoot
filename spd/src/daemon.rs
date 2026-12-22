@@ -161,6 +161,39 @@ static AUTH_SOCKET: SubsystemStatus = SubsystemStatus::new("auth_socket");
 /// /proc/net/unix); without a cap every accept spawned a 10s-blocked thread and
 /// could exhaust the daemon. Excess connections are closed immediately.
 const MAX_AUTH_CONNECTIONS: usize = 32;
+const MAX_CONNECTIONS_PER_UID: usize = 8;
+
+static PER_UID_CONNECTIONS: std::sync::Mutex<Option<std::collections::HashMap<u32, usize>>> =
+    std::sync::Mutex::new(None);
+
+struct UidPermit(u32);
+
+impl UidPermit {
+    fn try_acquire(uid: u32) -> Option<Self> {
+        let mut guard = PER_UID_CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(std::collections::HashMap::new);
+        let count = map.get(&uid).copied().unwrap_or(0);
+        if count >= MAX_CONNECTIONS_PER_UID {
+            return None;
+        }
+        map.insert(uid, count + 1);
+        Some(Self(uid))
+    }
+}
+
+impl Drop for UidPermit {
+    fn drop(&mut self) {
+        let mut guard = PER_UID_CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = guard.as_mut() {
+            if let Some(count) = map.get_mut(&self.0) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    map.remove(&self.0);
+                }
+            }
+        }
+    }
+}
 static ACTIVE_AUTH_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 
 struct ConnectionPermit;
@@ -676,6 +709,19 @@ fn run_auth_socket() -> Result<()> {
         // Own the accepted fd immediately so a rejected/spawn-failed connection
         // cannot leak.
         let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let uid = match peer_uid(raw) {
+            Ok(uid) => uid,
+            Err(e) => {
+                warn!("[daemon] auth peer uid unavailable: {e}");
+                drop(fd);
+                continue;
+            }
+        };
+        let Some(uid_permit) = UidPermit::try_acquire(uid) else {
+            warn!("[daemon] per-uid auth connection cap reached ({MAX_CONNECTIONS_PER_UID}); rejecting uid {uid}");
+            drop(fd);
+            continue;
+        };
         let Some(permit) = ConnectionPermit::try_acquire() else {
             warn!("[daemon] auth connection cap reached ({MAX_AUTH_CONNECTIONS}); rejecting new connection");
             drop(fd);
@@ -685,6 +731,7 @@ fn run_auth_socket() -> Result<()> {
             .name("spr-auth".to_string())
             .spawn(move || {
                 let _permit = permit;
+                let _uid_permit = uid_permit;
                 if let Err(e) = handle_client(fd) {
                     warn!("[daemon] client session error: {e:#}");
                 }
