@@ -256,6 +256,7 @@ fun PatchPager(
                             linkBusy = linkBusy,
                             linkStatus = linkStatus,
                             rootAvailable = rootAvailable,
+                            directInstalling = directInstalling,
                             directMsg = directMsg,
                             onDirectInstall = {
                                 if (state.running || directInstalling) return@SelectImageCard
@@ -395,6 +396,7 @@ private fun SelectImageCard(
     linkBusy: Boolean,
     linkStatus: String?,
     rootAvailable: Boolean,
+    directInstalling: Boolean,
     directMsg: String?,
     onDirectInstall: () -> Unit,
     onLinkPatch: () -> Unit,
