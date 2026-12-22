@@ -1,0 +1,495 @@
+name: Build SPRoot Manager APK
+run-name: "run${{ github.run_number }}-${{ inputs.code || github.event.head_commit.message }}"
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'app/**'
+      - '*.kts'
+      - 'gradle/**'
+      - 'gradle.properties'
+      - 'settings.gradle.kts'
+      - 'keystore/**'
+      - 'app/src/**'
+      # rc 自启模板从 apd/assets 现拷（apd/assets/init.sproot.rc），
+      # 不纳入触发路径会导致模板更新后 APK 不重建、静默发出旧模板。
+      - 'apd/assets/**'
+      - '.github/workflows/sproot-build.yml'
+      # 门禁脚本本身改动必须触发重跑（见 apd.yml 同款说明）
+      - 'quality/static/check_rc_template.py'
+      - 'quality/static/check_apk_payload.py'
+      - 'app/native.lock.json'
+  workflow_dispatch:
+    inputs:
+      code:
+        description: "数字提交代号（例如 1000）"
+        required: true
+        default: "1000"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: jetbrains
+          java-version: 21
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install SDK platform/build-tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" || true
+          echo "--- installed ---"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" || true
+      - name: Fetch pinned native libs (app/native.lock.json, reproducible)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DEST=app/src/main/jniLibs/arm64-v8a
+          ASSETS=app/src/main/assets
+          mkdir -p "$DEST" "$ASSETS"
+          LOCK=app/native.lock.json
+          [ -f "$LOCK" ] || { echo "::error::缺少 $LOCK（可复现构建必需）"; exit 1; }
+          echo "--- native.lock.json ---"; cat "$LOCK"
+
+          lock() { python3 -c "import json;d=json.load(open('$LOCK'))['$1'];print(d.get('$2',''))"; }
+
+          fetch_run_artifact() { # $1=run_id $2=artifact name $3=outdir
+            rid="$1"; name="$2"; out="$3"
+            id=$(gh api "/repos/${{ github.repository }}/actions/runs/$rid/artifacts?per_page=100" \
+                  --jq ".artifacts[] | select(.name==\"$name\") | .id" 2>/dev/null | head -1)
+            if [ -z "${id:-}" ]; then echo "::error::run $rid 中找不到 artifact $name"; return 1; fi
+            mkdir -p "$out"
+            gh api "/repos/${{ github.repository }}/actions/artifacts/$id/zip" > "$out.zip"
+            unzip -o -q "$out.zip" -d "$out"
+            echo "downloaded $name (run $rid, artifact id $id)"
+          }
+
+          verify_file() { # $1=file $2=expected sha256 $3=label
+            [ -f "$1" ] || { echo "::error::$3 文件不存在：$1"; exit 1; }
+            got=$(sha256sum "$1" | cut -d' ' -f1)
+            size=$(stat -c %s "$1")
+            if [ "$got" != "$2" ]; then
+              echo "::error::$3 sha256 不匹配：锁定=$2 实际=$got（产物与被锁定的 run 不一致，禁止出包）"
+              exit 1
+            fi
+            echo "OK $3 sha256=$got size=$size（与 native.lock.json 一致）"
+          }
+
+          # BUG-QA-11（2026-11-12 审计）：lock 表里每个 extra_assets 都记了
+          # 独立 sha256，但旧代码只拷贝不校验 —— artifact 内的 META/版本/能力
+          # 清单若内容漂移（同名 run 重发、上游改名后错位），会被原样打进 APK
+          # 而无任何断言拦截。现在逐个 sha256 比对 lock 表：缺失或漂移 → error。
+          # 消费 lock 表里的 extra_assets（键=文件名，值=sha256），不再手抄清单。
+          verify_extra_assets() { # $1=component (engine|apd|magiskboot) $2=artifact dir
+            comp="$1"; dir="$2"
+            # 注意：heredoc 内容整体缩进到与 workflow run 块同级（10 空格），
+            # PYEOF 终止符也带同样缩进 —— 顶格写会提前终止 YAML block scalar
+            # （正是上次 433 行 PYEOF 步的写法）。
+            python3 - "$LOCK" "$comp" "$dir" <<'PY'
+          import hashlib, json, os, sys
+          lock, comp, d = sys.argv[1], sys.argv[2], sys.argv[3]
+          extra = json.load(open(lock)).get(comp, {}).get("extra_assets") or {}
+          if not extra:
+              print("  (%s: lock 表无 extra_assets，跳过)" % comp)
+              sys.exit(0)
+          bad = 0
+          for name, want in sorted(extra.items()):
+              p = os.path.join(d, name)
+              if not os.path.isfile(p):
+                  print("::error::%s extra_assets 缺文件: %s（lock 表已锁定其 sha256）" % (comp, name))
+                  bad += 1
+                  continue
+              got = hashlib.sha256(open(p, "rb").read()).hexdigest()
+              if got != want:
+                  print("::error::%s extra_assets sha256 漂移: %s 锁定=%s 实际=%s（artifact 内容与被锁定 run 不一致，禁止出包）"
+                        % (comp, name, want[:16], got[:16]))
+                  bad += 1
+              else:
+                  print("OK %s extra_assets %s sha256=%s" % (comp, name, got[:16]))
+          sys.exit(1 if bad else 0)
+          PY
+          }
+
+          # ---- engine (JNI) ----
+          E=/tmp/pin-engine
+          fetch_run_artifact "$(lock engine run_id)" "$(lock engine artifact)" "$E"
+          verify_file "$E/$(lock engine file)" "$(lock engine sha256)" "engine JNI"
+          cp -f "$E/$(lock engine file)" "$DEST/$(lock engine target)"
+          verify_extra_assets engine "$E"
+          # 校验材料随包（sha256 已在上面按 lock 表验证过）
+          for m in ENGINE-META.txt SYMBOLS-libskrootpatch.txt SHA256SUMS; do
+            [ -f "$E/$m" ] && cp -f "$E/$m" "$ASSETS/$m" || echo "::warning::engine artifact 缺 $m"
+          done
+
+          # ---- apd ----
+          A=/tmp/pin-apd
+          fetch_run_artifact "$(lock apd run_id)" "$(lock apd artifact)" "$A"
+          verify_file "$A/$(lock apd file)" "$(lock apd sha256)" "apd"
+          cp -f "$A/$(lock apd file)" "$DEST/$(lock apd target)"
+          verify_extra_assets apd "$A"
+          for m in apd-version.txt apd-capabilities.txt; do
+            [ -f "$A/$m" ] && cp -f "$A/$m" "$ASSETS/$m" || echo "::warning::apd artifact 缺 $m"
+          done
+
+          # ---- magiskboot ----
+          M=/tmp/pin-mb
+          fetch_run_artifact "$(lock magiskboot run_id)" "$(lock magiskboot artifact)" "$M"
+          verify_file "$M/$(lock magiskboot file)" "$(lock magiskboot sha256)" "magiskboot"
+          cp -f "$M/$(lock magiskboot file)" "$DEST/$(lock magiskboot target)"
+          verify_extra_assets magiskboot "$M"
+          [ -f "$M/magiskboot-meta.txt" ] && cp -f "$M/magiskboot-meta.txt" "$ASSETS/magiskboot-meta.txt"
+
+          # ---- busybox ----
+          # `apd deploy` 第 3 步从 nativeLibraryDir 取 libbusybox.so 装成
+          # /data/adb/ap/bin/busybox，无它则 deploy bail、所有模块脚本 exec 失败。
+          # 它同样来自 engine.yml（同一份已断言 sha256 的 Magisk APK）。
+          B=/tmp/pin-bb
+          fetch_run_artifact "$(lock busybox run_id)" "$(lock busybox artifact)" "$B"
+          verify_file "$B/$(lock busybox file)" "$(lock busybox sha256)" "busybox"
+          cp -f "$B/$(lock busybox file)" "$DEST/$(lock busybox target)"
+          verify_extra_assets busybox "$B"
+          [ -f "$B/busybox-meta.txt" ] && cp -f "$B/busybox-meta.txt" "$ASSETS/busybox-meta.txt"
+
+          echo "--- jniLibs ---"; ls -la "$DEST"
+          for f in "$DEST"/*.so; do
+            file "$f"
+            MACHINE=$(od -An -tu2 -j18 -N2 "$f" | tr -d ' ')
+            [ "$MACHINE" = "183" ] || { echo "::error::$(basename "$f") 非 AArch64 (machine=$MACHINE)"; exit 1; }
+          done
+          sha256sum "$DEST"/*.so
+
+      - name: Copy authoritative rc template into APK assets
+        run: |
+          set -eu
+          SRC=apd/assets/init.sproot.rc
+          DEST=app/src/main/assets/init.sproot.rc
+          if [ ! -f "$SRC" ]; then echo "::error::缺少权威 rc 模板 $SRC"; exit 1; fi
+          mkdir -p app/src/main/assets
+          cp -f "$SRC" "$DEST"
+          echo "rc template copied: $(stat -c %s "$DEST") bytes"
+
+          # ── 结构化校验（已废弃的四条 grep，务必不要恢复）─────────────────
+          # 旧写法：grep -q "service sproot-apd" / "sys.boot_completed" /
+          #         "oneshot" / "disabled"
+          # 四条**全是子串匹配**，而 init.sproot.rc 的注释里就写着
+          # 「oneshot + disabled：daemon 退出后 init 不会重启它」（:11）和
+          # 「⛔ oneshot」「⛔ disabled」说明（:39-40）。
+          # 实测复现：把 service 块内真正的 oneshot/disabled/override/class
+          # 四行指令**整行删掉**（防 bootloop 的实质内容），旧四条 grep 仍全 PASS
+          # —— 注释替它们过了门禁。这是"假门禁"的典型：删了功能也绿。
+          #
+          # 新判据（quality/static/check_rc_template.py）：先剥离 `#` 注释再按
+          # section 块解析，断言 oneshot/disabled/override/class late_start/
+          # user root/group root 都在 **service sproot-apd 块内**，
+          # 以及 boot_completed 触发器、post-fs-data 的关键 exec 行、
+          # 且 rc 中不得出现明文密钥。注释完全不参与判定。
+          GATE=quality/static/check_rc_template.py
+          [ -f "$GATE" ] || { echo "::error::缺 $GATE（rc 结构化门禁不可缺）"; exit 1; }
+          # 先证明门禁自身可失败（每条断言都在合成坏样本上变红）
+          python3 "$GATE" --self-test
+          # 再校验**将被打进 APK 的那份副本**（不是源文件——防止 cp 出错）
+          python3 "$GATE" "$DEST"
+          echo "rc template structural checks OK"
+
+      - name: Assemble NOTICE assets (single source of truth)
+        run: |
+          set -eu
+          A=app/src/main/assets
+          mkdir -p "$A/licenses"
+          {
+            echo "# SPRoot Manager APK — 第三方声明（与仓库根 NOTICE 同源）"
+            echo
+            cat NOTICE
+            echo
+            echo "---"
+            echo
+            cat "$A/NOTICE-APK.md"
+          } > "$A/NOTICE"
+          cp -f LICENSE "$A/licenses/AGPL-3.0.txt"
+          cp -f "$A/licenses/AGPL-3.0.txt" "$A/licenses/LICENSE"
+          cp -f "$A/NOTICE" "$A/licenses/NOTICE"
+          # 发布门禁要求的必备字样自检（缺一即构建失败）
+          NOTICE_FILE="$A/NOTICE"
+          for phrase in "SKRoot" "All Rights Reserved" "保留所有权利" "AGPL-3.0" "GPL-3.0" "magiskboot" "asmjit" "capstone" "cJSON"; do
+            if grep -q "$phrase" "$NOTICE_FILE"; then
+              echo "NOTICE phrase OK: $phrase"
+            else
+              echo "::error::NOTICE 缺少必备声明字样：$phrase"; exit 1
+            fi
+          done
+          echo "--- assets ---"; ls -la "$A" "$A/licenses"
+          echo "NOTICE bytes=$(stat -c %s "$A/NOTICE")"
+
+      - name: Build release APK
+        env:
+          SOURCE_DATE_EPOCH: ${{ github.event.head_commit.timestamp }}
+        run: |
+          # T8（产物可复现）：把 commit 时间固定为构建时间基准；
+          # native 字节一致由 app/native.lock.json 保证；APK 采用 qa 的「逐条目内容一致」容差判定。
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
+          # 每次新的 APK 构建递增补丁版本：首个新构建 run1 → 0.1.1-CI，下一次 run2 → 0.1.2-CI。
+          # 新工作流文件 sproot-build.yml 使用独立 run_number，从 run1 重新记录；
+          # 每次新的 APK 构建递增补丁版本：run1 → 0.1.1-CI，run2 → 0.1.2-CI。
+          BUILD_SEQ=${GITHUB_RUN_NUMBER}
+          VERSION_NAME="0.1.${BUILD_SEQ}-CI"
+          VERSION_CODE=$(( BUILD_SEQ + 1 ))
+          echo "SPRoot CI version: ${VERSION_NAME} (${VERSION_CODE})"
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace \
+            -PversionNameOverride="${VERSION_NAME}" -PversionCodeOverride="${VERSION_CODE}"
+      - name: Verify APK signature
+        run: |
+          set -e
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | head -20
+
+      - name: Inspect APK native libs (info only)
+        if: always()
+        run: |
+          unzip -l app/build/outputs/apk/release/*.apk | grep -E "lib/arm64-v8a|extractNativeLibs" || true
+          unzip -l app/build/outputs/apk/release/*.apk | grep "lib/arm64-v8a" || echo "WARN: APK 内暂无 jniLibs（等 engine/apd artifact 就绪）"
+
+      - name: Assert APK contains required AArch64 natives
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "APK=$APK"
+          unzip -l "$APK" | grep -E "lib/arm64-v8a" || true
+          MISSING=0
+          for lib in libskrootpatch.so libmagiskboot.so libapd.so libbusybox.so; do
+            if unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib"; then
+              unzip -p "$APK" "lib/arm64-v8a/$lib" > "/tmp/$lib"
+              MACHINE=$(od -An -tu2 -j18 -N2 "/tmp/$lib" | tr -d ' ')
+              SIZE=$(stat -c %s "/tmp/$lib")
+              SHA=$(sha256sum "/tmp/$lib" | cut -d' ' -f1)
+              echo "OK $lib  size=$SIZE  sha256=$SHA  elf_machine=$MACHINE"
+              if [ "$MACHINE" != "183" ]; then echo "::error::$lib 不是 AArch64 ELF"; exit 1; fi
+            else
+              echo "::error::APK 缺少 lib/arm64-v8a/$lib（native 集成未完成，禁止出包）"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" != "0" ]; then exit 1; fi
+          # libskrootpatch.so 必须是 JNI 共享库（ET_DYN），不能是 CLI 可执行文件
+          if file /tmp/libskrootpatch.so | grep -q "shared object"; then
+            echo "OK libskrootpatch.so is a shared object (ET_DYN)"
+          else
+            echo "::error::libskrootpatch.so 不是共享库（可能误放 CLI 可执行文件）"; exit 1
+          fi
+          # JNI ABI 断言：必须导出 me.sproot.patch.NativeEngine 的两个符号
+          if command -v nm >/dev/null 2>&1; then
+            if nm -D --defined-only /tmp/libskrootpatch.so | grep -q "Java_me_sproot_patch_NativeEngine_patch"; then
+              echo "OK JNI symbol patch"
+            else
+              echo "::error::libskrootpatch.so 缺少 Java_me_sproot_patch_NativeEngine_patch"; exit 1
+            fi
+            if nm -D --defined-only /tmp/libskrootpatch.so | grep -q "Java_me_sproot_patch_NativeEngine_engineVersion"; then
+              echo "OK JNI symbol engineVersion"
+            else
+              echo "::error::libskrootpatch.so 缺少 Java_me_sproot_patch_NativeEngine_engineVersion"; exit 1
+            fi
+          else
+            echo "::warning::nm 不可用，跳过 JNI 符号断言"
+          fi
+          # 作废旧名不得出现在 APK
+          if unzip -l "$APK" | grep -q "lib/arm64-v8a/libskpatchjni.so"; then
+            echo "::error::APK 内出现已作废的 libskpatchjni.so"; exit 1
+          fi
+          # NOTICE / 许可证断言：第三方声明与 GPL-3.0、AGPL-3.0 全文必须随包
+          # 内置组件 zip 也必须随包：设置页「内置组件」直接从 assets 读它们，
+          # 漏包的话运行期 assets.open() 当场抛异常（用户只看到安装失败）。
+          for asset in assets/NOTICE assets/init.sproot.rc assets/licenses/NOTICE assets/licenses/LICENSE assets/licenses/GPL-3.0.txt assets/licenses/AGPL-3.0.txt assets/NOTICE-APK.md assets/builtin/neozygisk-v2.4.zip assets/builtin/mountify-205.zip; do
+            if unzip -l "$APK" | grep -q "$asset"; then
+              echo "OK $asset present"
+            else
+              echo "::error::APK 缺少 $asset（第三方声明/许可证文本缺失）"; exit 1
+            fi
+          done
+          NOTICE_TMP=/tmp/notice-from-apk.txt
+          unzip -p "$APK" assets/NOTICE > "$NOTICE_TMP"
+          for phrase in "SKRoot" "All Rights Reserved" "AGPL-3.0" "GPL-3.0" "magiskboot"; do
+            grep -q "$phrase" "$NOTICE_TMP" \
+              && echo "OK NOTICE(from APK) contains: $phrase" \
+              || { echo "::error::APK 的 assets/NOTICE 缺少字样：$phrase"; exit 1; }
+          done
+          # AGPL-3.0 全文断言（LICENSE 应显著大于 20KB 且含 AGPL 标题）
+          unzip -p "$APK" assets/licenses/LICENSE > /tmp/license-from-apk.txt
+          SIZE=$(stat -c %s /tmp/license-from-apk.txt)
+          [ "$SIZE" -gt 20000 ] && echo "OK AGPL full text size=$SIZE" \
+            || { echo "::error::assets/licenses/LICENSE 过小（$SIZE B），疑似非全文"; exit 1; }
+          grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" /tmp/license-from-apk.txt \
+            && echo "OK AGPL header present" \
+            || { echo "::error::LICENSE 缺 AGPL 标题"; exit 1; }
+          # extractNativeLibs 断言（Android 需解压 nativeLibraryDir 才能 exec magiskboot/apd）
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -i "extractNativeLibs" || true
+
+      # 载荷总门禁（T1/T2/T6 静态部分）。LICENSES.md:108 与
+      # docs/NEW-DOC-06:290/291/306/343 一直把它当作已落地门禁引用，但该文件
+      # 此前**从未存在** —— 文档承诺的门禁是空的。此处补实现并真正执行。
+      # 断言：native 齐全 + 仅 arm64-v8a + AArch64/许可全文/随包 rc 结构/
+      #      版本一致性/作废旧名/sha256 锁定/内置组件随包（见脚本 docstring）。
+      # 先跑 --self-test 证明每条断言都能在合成坏 APK 上变红，再校验真 APK。
+      - name: APK payload gate (check_apk_payload.py)
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          GATE=quality/static/check_apk_payload.py
+          [ -f "$GATE" ] || { echo "::error::缺 $GATE（APK 载荷门禁不可缺）"; exit 1; }
+          python3 "$GATE" --self-test
+          # 版本一致性：用本次构建的 apd-version.txt 作为期望 commit 来源
+          EXPECT=""
+          if [ -f app/src/main/assets/apd-version.txt ]; then
+            EXPECT=$(grep -E '^commit=' app/src/main/assets/apd-version.txt | cut -d= -f2- || true)
+          fi
+          if [ -n "$EXPECT" ]; then
+            python3 "$GATE" "$APK" --expect-commit "$EXPECT" --lock app/native.lock.json \
+              --builtin app/builtin-components.json | tee /tmp/apk-payload.log
+          else
+            echo "::warning::APK 内无 assets/apd-version.txt → 跳过 commit 一致性断言"
+            python3 "$GATE" "$APK" --lock app/native.lock.json \
+              --builtin app/builtin-components.json | tee /tmp/apk-payload.log
+          fi
+          grep -q "RESULT: ALL PASS" /tmp/apk-payload.log || {
+            echo "::error::APK 载荷门禁未 ALL PASS"; exit 1; }
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SPRoot-APK
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 自动发布：v2 每次构建成功即把 APK 推到 GitHub Releases（滚动 release）
+  #
+  # - tag 固定 `v2-latest`，标记 prerelease（这是"最新自动构建"，不是稳定版）
+  # - 每次上传 <sha7> 固定副本 + 覆盖 latest 副本 + SHA256SUMS
+  # - 只保留最近 10 个历史副本，避免 asset 无限膨胀
+  # - 任何一步失败即 job 红：发布是最后一公里，不允许静默
+  # ---------------------------------------------------------------------------
+  publish-release:
+    needs: build-apk
+    if: github.event_name == 'push' && github.ref == 'refs/heads/v2'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: SPRoot-APK
+          path: dist
+
+      - name: Stage release files
+        run: |
+          set -euo pipefail
+          SHA7=$(echo "$GITHUB_SHA" | cut -c1-7)
+          APK=$(find dist -name '*.apk' | head -1)
+          test -n "$APK" || { echo "::error::artifact 中找不到 APK"; exit 1; }
+          echo "APK=$APK size=$(stat -c %s "$APK")"
+          mkdir -p out
+          cp -f "$APK" "out/SPRoot-$SHA7-release.apk"
+          cp -f "$APK" "out/SPRoot-latest-release.apk"
+          cd out
+          sha256sum ./*.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "SHA7=$SHA7" >> "$GITHUB_ENV"
+
+      - name: Compose release notes
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          SIZE=$(stat -c %s out/SPRoot-latest-release.apk)
+          SHA256=$(sha256sum out/SPRoot-latest-release.apk | cut -d' ' -f1)
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          COMMIT_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+          {
+            echo "自动构建（v2 分支，每次 push 触发）"
+            echo
+            echo "- commit: [$GITHUB_SHA]($COMMIT_URL)"
+            echo "- 提交信息: ${COMMIT_MSG}"
+            echo "- 构建时间(UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- 运行记录: [$GITHUB_RUN_ID]($RUN_URL)"
+            echo
+            echo "资产说明："
+            echo "- SPRoot-latest-release.apk —— 始终指向最新构建，$SIZE 字节"
+            echo "- SPRoot-${SHA7}-release.apk —— 本次 commit 的固定副本"
+            echo "- SHA256SUMS.txt —— 校验值"
+            echo
+            echo "latest 的 sha256: $SHA256"
+            echo
+            echo "注意：这是每次提交自动产出的预发布件（prerelease），未经真机验证。" \
+                 "刷机前请阅读仓库 docs/HANDOFF-2026-11-08.md 的刷入与回滚说明：" \
+                 "只刷 boot/init_boot，切勿执行 vbmeta 相关命令或 --disable-verification。"
+          } > /tmp/notes.md
+          cat /tmp/notes.md
+
+      - name: Publish to rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG=v2-latest
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG 已存在：追加/覆盖资产"
+            gh release upload "$TAG" out/*.apk out/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --notes-file /tmp/notes.md
+          else
+            echo "创建 release $TAG"
+            gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
+              --title "SPRoot Manager — v2 自动构建（最新）" \
+              --notes-file /tmp/notes.md \
+              --prerelease \
+              --target "$GITHUB_SHA"
+          fi
+          gh release view "$TAG" --json tagName,url,assets --jq '{tagName,url,assets:[.assets[].name]}'
+
+      - name: Prune old per-commit APKs (keep latest 10)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG=v2-latest
+          KEEP=10
+          gh api "/repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id > /tmp/relid
+          RELID=$(cat /tmp/relid)
+          gh api "/repos/$GITHUB_REPOSITORY/releases/$RELID/assets?per_page=100" > /tmp/assets.json
+          python3 - "$KEEP" <<'PYEOF' > /tmp/to_delete.txt
+          import json, re, sys
+          keep = int(sys.argv[1])
+          data = json.load(open('/tmp/assets.json'))
+          pat = re.compile(r'^SPRoot-[0-9a-f]{7}-release\.apk$')
+          items = [a for a in data if pat.match(a['name'])]
+          items.sort(key=lambda a: a['created_at'])
+          for a in items[:-keep] if len(items) > keep else []:
+              print(a['id'], a['name'])
+          PYEOF
+          if [ -s /tmp/to_delete.txt ]; then
+            while read -r aid name; do
+              echo "删除旧资产: $name (id=$aid)"
+              gh api -X DELETE "/repos/$GITHUB_REPOSITORY/releases/assets/$aid" || true
+            done < /tmp/to_delete.txt
+          else
+            echo "无需清理（历史副本未超过 $KEEP 个）"
+          fi
+
+      - name: Job summary
+        run: |
+          {
+            echo "### APK 已发布到 Releases"
+            echo ""
+            echo "- Release: [$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v2-latest]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v2-latest)"
+            echo "- 本次资产: SPRoot-${SHA7}-release.apk（同时更新 SPRoot-latest-release.apk）"
+            echo "- 校验值: SHA256SUMS.txt"
+          } >> "$GITHUB_STEP_SUMMARY"

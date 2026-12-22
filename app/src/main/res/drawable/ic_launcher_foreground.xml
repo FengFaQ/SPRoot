@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  关于页 hero 用的自适应图标前景：几何化 SP 盾牌。
+  与 drawable/ic_launcher.xml 同一图形，缩到 66dp 安全区内（外边留 21dp 空白），
+  这样放在 88dp 白盒里 `requiredSize(140.dp)` 放大时不会裁到边缘。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="55"
+        android:scaleX="0.62"
+        android:scaleY="0.62">
+        <path
+            android:fillColor="#3482FF"
+            android:pathData="M54,10 L92,26 L92,54 C92,76 76,92 54,100 C32,92 16,76 16,54 L16,26 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M54,28 L74,36 L74,54 C74,66 66,76 54,82 C42,76 34,66 34,54 L34,36 Z" />
+        <path
+            android:fillColor="#3482FF"
+            android:pathData="M50,44 L58,44 L58,72 L50,72 Z M44,50 L64,50 L64,58 L44,58 Z" />
+    </group>
+</vector>

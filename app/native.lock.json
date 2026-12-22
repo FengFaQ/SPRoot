@@ -1,0 +1,61 @@
+{
+  "_comment": "SPRoot Manager 原生二进制锁定表（可复现构建）。CI 只按本文件精确下载并校验 sha256，不在 latest artifact 上浮动。任何升级须显式修改本文件并单独 commit。",
+  "_updated": "2026-12-21",
+  "engine": {
+    "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
+    "artifact": "skroot-engine-arm64",
+    "run_id": 50956080822,
+    "file": "libskrootpatch.so",
+    "target": "libskrootpatch.so",
+    "sha256": "bbe99e8c6ddb203c04152dc43a8367a6e7868ca2a131ae103113d2d28befe022",
+    "size": 3171040,
+    "extra_assets": {
+      "ENGINE-META.txt": "1848d4f6fa1023df78d7396c17d2eca78748a775da75459e4ef51a683fb89a93",
+      "SYMBOLS-libskrootpatch.txt": "babf92c273ab92389b4cf38cfe13a233fb6683a73c0e12846e9c2930c7a43c8a",
+      "SHA256SUMS": "a3eb6fa7e43923de22afc1b110a7d7dd98f1ff2903edc41a97e2767ae74c4d9f"
+    },
+    "commit": "9b105a5f9c810595950d292d80ca92ffde89e207",
+    "version": "9b105a5"
+  },
+  "apd": {
+    "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
+    "artifact": "apd-aarch64-latest",
+    "run_id": 50956085724,
+    "file": "libapd-arm64.so",
+    "target": "libapd.so",
+    "sha256": "7bc985dd40a665cd6e43777ad45ab04598ab67a0da84f02d8554b235064dc57f",
+    "size": 2219040,
+    "commit": "5da8f3edf6edc7c93a834b665b2bf8e4637dd799",
+    "version": "5da8f3e",
+    "extra_assets": {
+      "apd-version.txt": "94c9e7db8d7c6bd7a9a3c9ca3a94b34511799f2ab97112653f2f6498f78346f2",
+      "apd-capabilities.txt": "8e63fe526e4e2046345dbe91cfde5844ad4e16dfe0eddebe0e414b3cb54c384d"
+    }
+  },
+  "magiskboot": {
+    "description": "Magisk v31.1 magiskboot（aarch64 静态可执行 ELF，保持 lib*.so 命名以便解压到 nativeLibraryDir 后执行）",
+    "artifact": "magiskboot-arm64",
+    "run_id": 50956080822,
+    "file": "magiskboot",
+    "target": "libmagiskboot.so",
+    "sha256": "97e9ec75731103d31c9e1effca7a50c6444309ce8f78c2ec27e9fe721da4bb54",
+    "size": 988984,
+    "version": "31.1",
+    "extra_assets": {
+      "magiskboot-meta.txt": "b94d6c3e0c1912889827c278ef570fc7de9ada5948794cada12ceb069164e451"
+    }
+  },
+  "busybox": {
+    "description": "Magisk v31.1 里的 busybox（aarch64 静态 ELF，无 PT_INTERP/NEEDED）。apd deploy step 3 从 nativeLibraryDir 取它装成 /data/adb/ap/bin/busybox；它是所有模块脚本（customize.sh / post-fs-data.sh / service.sh 等）的唯一解释器，缺它则 deploy bail、module install 一律失败",
+    "artifact": "busybox-arm64",
+    "run_id": 50956080822,
+    "file": "libbusybox.so",
+    "target": "libbusybox.so",
+    "sha256": "4d60ab3f5a59ebb2ca863f2f514e6924401b581e9b64f602665c008177626651",
+    "size": 1710600,
+    "version": "31.1",
+    "extra_assets": {
+      "busybox-meta.txt": "a660cadc8ea4d69fec02e5ec08d0040d8a5dabfb4b21ee2882b8de1f10ac51a9"
+    }
+  }
+}

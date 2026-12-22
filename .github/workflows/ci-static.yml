@@ -1,0 +1,179 @@
+# SPRoot 静态质量门禁（D7）
+#
+# 目的：v2 每次 push 都跑 quality/static/ 下的静态检查脚本（与 apk/apd/engine/licenses/release
+# 五个工作流不重复：本工作流只做「源码静态一致性」，不构建任何产物、不下载 artifact）：
+#   - check_licenses.py    许可标注漂移（LIC-DRIFT）；sha256 比对同时接受原始字节与
+#                           CRLF→LF 归一化字节（否则 Windows 检出必假红、CI 全绿），
+#                           --self-test 用 LF/CRLF 两种检出 + 篡改/缺 LICENSE 负样本证明
+#   - check_error_codes.py 错误码表一致性（docs §6.1 ↔ Models.kt/ApdClient.kt）
+#   - verify_patch.py --help   修补产物校验脚本 argparse 契约可用
+#   - verify_patch.py --self-test  合成夹具自检：V1~V7/BI/RB 每条断言都必须在
+#                               「已知坏样本」上 FAIL、在「已知好样本」上 PASS，
+#                               任一断言退化成永远 PASS → 本工作流红（AVB-3 空断言防线）
+#   - check_kt_syntax.py     Kotlin 字符串/三引号/括号配对 + 嵌套双引号（推前自检 #1）
+#   - check_kt_signatures.py Kotlin 具名参数 vs 函数定义签名（推前自检 #2）
+#   - check_kt_imports.py    Kotlin 跨包缺 import（推前自检 #3）
+#   - check_builtin_assets.py 内置模块物料校验（清单 ↔ 磁盘 ↔ Kotlin 表 三方一致，可复现防漂移）
+#   - check_module_json_schema.py `apd module list --json` 字段集三方对齐
+#                               （apd emit ↔ 文档 §3.1.1 ↔ 客户端 fromMap）
+# 三个 check_kt_* 的背景：连发两次「CI 才暴露的低级编译错误」后固化的本地自检，
+# 现在作为门禁拦住**所有**改 app/ 的提交（不只靠人记得跑）。
+#
+# 约定：三个脚本**必须存在且必须跑通**（缺失或退出码 != 0 → 本工作流红）。
+name: ci-static
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-static-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python syntax check (quality/static)
+        run: |
+          set -e
+          [ -d quality/static ] || { echo "::error::quality/static 目录不存在"; exit 1; }
+          python3 -m compileall -q quality/static
+          echo "compileall OK"
+
+      - name: Kotlin 源码推前自检（syntax / signatures / imports）
+        run: |
+          set -e
+          for f in check_kt_syntax.py check_kt_signatures.py check_kt_imports.py; do
+            [ -f "quality/static/$f" ] || {
+              echo "::error::quality/static/$f 缺失（客户端推前自检门禁不可缺）"; exit 1; }
+            python3 "quality/static/$f"
+            echo "$f PASS"
+          done
+          # check_kt_syntax.py 自己出过一次假绿（2026-12-10，run 48479158002）：
+          # 进入块注释时没把 depth 置 1，于是 KDoc 里写一句 `扫 \`apd/**\` 零命中`
+          # 就再开一层、结尾 `*/` 只关内层，检查器认为干净而编译器报
+          # `Unclosed comment`。自检里的第一条用例钉的就是这个形态。
+          python3 quality/static/check_kt_syntax.py --self-test
+
+      - name: 局部函数调用早于声明（kt_local_fn_order，Kotlin 硬错误）
+        run: |
+          set -e
+          # 上面三个 check_kt_* 都抓不到这一类：`fun` 写在 return 之后的局部函数、
+          # 但被前面的分支调用 → Kotlin 报 Unresolved reference（2026-12-09 真事故）。
+          [ -f tools/kt_local_fn_order.py ] || {
+            echo "::error::tools/kt_local_fn_order.py 缺失（局部函数顺序门禁不可缺）"; exit 1; }
+          python3 tools/kt_local_fn_order.py --self-test
+          python3 tools/kt_local_fn_order.py
+          echo "kt_local_fn_order.py PASS"
+
+      - name: check_licenses.py (LIC-DRIFT)
+        run: |
+          set -e
+          [ -f quality/static/check_licenses.py ] || {
+            echo "::error::quality/static/check_licenses.py 缺失（补丁链必须保留许可门禁）"; exit 1; }
+          python3 quality/static/check_licenses.py --self-test
+          python3 quality/static/check_licenses.py
+          echo "check_licenses.py PASS"
+
+      - name: check_error_codes.py (G-04 错误码一致性)
+        run: |
+          set -e
+          [ -f quality/static/check_error_codes.py ] || {
+            echo "::error::quality/static/check_error_codes.py 缺失（错误码门禁不可缺）"; exit 1; }
+          python3 quality/static/check_error_codes.py
+          echo "check_error_codes.py PASS"
+
+      - name: check_builtin_assets.py (内置模块物料)
+        run: |
+          set -e
+          [ -f quality/static/check_builtin_assets.py ] || {
+            echo "::error::check_builtin_assets.py 缺失（内置组件可复现门禁不可缺）"; exit 1; }
+          python3 quality/static/check_builtin_assets.py --self-test
+          python3 quality/static/check_builtin_assets.py
+          echo "check_builtin_assets.py PASS"
+
+      - name: check_module_json_schema.py (模块列表 schema 三方对齐)
+        run: |
+          set -e
+          # `apd module list --json` 的字段集是硬契约，但客户端 fromMap 对缺键一律回退
+          # 占位值 —— 后端少给字段不会崩、只会静默少一个按钮（撤销卸载 / 运行 action /
+          # META 徽章）。本门禁把「apd emit 的键集」「文档 §3.1.1 字段表」「客户端解析的键集」
+          # 三方对齐，任一侧单方面变动即变红。
+          [ -f quality/static/check_module_json_schema.py ] || {
+            echo "::error::check_module_json_schema.py 缺失（模块列表契约门禁不可缺）"; exit 1; }
+          python3 quality/static/check_module_json_schema.py --self-test
+          python3 quality/static/check_module_json_schema.py
+          echo "check_module_json_schema.py PASS"
+
+      - name: check_device_crash_regressions.py (真机崩溃回归门禁)
+        run: |
+          set -e
+          # THREAD-1 Toast 跨线程 / KEYABI-1 引擎密钥 48→47 契约错配。
+          # 两者都是编译器与既有静态检查抓不到、只在真机运行期炸的缺陷：
+          #   crash-20261111-065108-576.txt / sproot-log-20261111-065108.txt
+          [ -f quality/static/check_device_crash_regressions.py ] || {
+            echo "::error::check_device_crash_regressions.py 缺失（真机崩溃回归门禁不可缺）"; exit 1; }
+          # 先验门禁自身有效（坏样本必须变红），再验产物
+          python3 quality/static/check_device_crash_regressions.py --self-test
+          python3 quality/static/check_device_crash_regressions.py
+          echo "check_device_crash_regressions.py PASS"
+
+      - name: check_ci_wiring.py (门禁接线自检)
+        run: |
+          set -e
+          # 本项目多次出现「门禁存在但从未跑」的静默失效：
+          #   verify_patch.py 只跑 --help 整整一代、apk.yml 漏 apd/assets/** 导致
+          #   模板更新后 APK 不重建、改门禁脚本不触发重跑。CI 全绿但门禁没执行。
+          # 本步骤校验：每个门禁都被调用、paths 含脚本路径、有自检的必须带 --self-test、
+          # ci-static 保持无 paths 兜底。
+          [ -f quality/static/check_ci_wiring.py ] || {
+            echo "::error::check_ci_wiring.py 缺失（门禁接线自检不可缺）"; exit 1; }
+          pip install --quiet pyyaml
+          # 先验本门禁四条判据自身有效（坏样本必须变红），再验真实接线
+          python3 quality/static/check_ci_wiring.py --self-test
+          python3 quality/static/check_ci_wiring.py
+          echo "check_ci_wiring.py PASS"
+
+      - name: verify_patch.py --help (argparse 契约)
+        run: |
+          set -e
+          [ -f quality/static/verify_patch.py ] || {
+            echo "::error::quality/static/verify_patch.py 缺失（产物校验器不可缺）"; exit 1; }
+          python3 quality/static/verify_patch.py --help > /dev/null
+          echo "verify_patch.py --help PASS"
+
+      # V1~V7 / BI / RB 共 400+ 行断言需要 --in/--out/--report 才会执行；只跑 --help
+      # 等于从未验证过任何一条真实断言（AVB-3 空断言事故的同类风险）。
+      # --self-test 用内存合成夹具把每条断言跑「正样本必须 PASS + 负样本必须变红」，
+      # 任一断言退化成永远 PASS → 本步骤红。这是硬门禁，不可降级为 warn。
+      - name: verify_patch.py --self-test (断言真实性门禁)
+        run: |
+          set -e
+          [ -f quality/static/verify_patch.py ] || {
+            echo "::error::quality/static/verify_patch.py 缺失（产物校验器不可缺）"; exit 1; }
+          python3 quality/static/verify_patch.py --self-test
+          echo "verify_patch.py --self-test PASS（每条断言均在负样本上变红）"
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### ci-static 结果" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          for f in quality/static/*.py; do
+            [ -f "$f" ] && echo "- \`$f\` ($(stat -c %s "$f") B)" >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -1,0 +1,279 @@
+# SPRoot AP binary (apd/, Rust) CI — v2 layout.
+#
+# Project rule: NO local cross-compilation; every arm64 artifact is built here
+# on GitHub Actions. Locally only `cargo check` is allowed as a fast syntax gate
+# (never a deliverable, never an arm64 binary).
+#
+# Produces dist/libapd.so (aarch64 PIE executable; packaged into the APK's
+# jniLibs/arm64-v8a and executed from nativeLibraryDir), asserts the ELF header
+# is EM_AARCH64 + ET_DYN, and uploads artifact + sha256.
+
+name: apd (Rust, aarch64-android)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "apd/**"
+      - ".github/workflows/apd.yml"
+      # 能力门禁脚本本身改动必须触发重跑：否则把门禁改坏（或改强）不会有任何
+      # 反馈，正是「门禁形同虚设」的成因之一。
+      - "quality/static/check_apd_capabilities.py"
+      # 同理：单测可跑性门禁（tools/apd_test_audit.py）也是本工作流的硬门禁，
+      # 但它住在 tools/ 而不是 quality/static/，所以 check_ci_wiring.py 的 WIRE-1
+      # 扫不到它 —— 必须在这里手工接线，否则改了门禁本身不会重跑。
+      - "tools/apd_test_audit.py"
+  pull_request:
+    branches: [ main ]
+    paths:
+      - "apd/**"
+      - ".github/workflows/apd.yml"
+      - "quality/static/check_apd_capabilities.py"
+      - "tools/apd_test_audit.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apd:
+    name: build libapd.so (aarch64-linux-android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apd
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Rust toolchain + cross target (edition 2024 needs a recent stable).
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apd
+          key: apd-aarch64
+
+      # Android NDK provides the clang linker + sysroot for the target.
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Configure cross linker / C compiler
+        run: |
+          set -euo pipefail
+          NDK_BIN="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="${NDK_BIN}/aarch64-linux-android24-clang"
+          if [ ! -x "$CC" ]; then
+            echo "toolchain missing: $CC"; ls "$NDK_BIN"; exit 1
+          fi
+          {
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${CC}"
+            echo "CC_aarch64_linux_android=${CC}"
+            echo "CXX_aarch64_linux_android=${NDK_BIN}/aarch64-linux-android24-clang++"
+            echo "AR_aarch64_linux_android=${NDK_BIN}/llvm-ar"
+            echo "RANLIB_aarch64_linux_android=${NDK_BIN}/llvm-ranlib"
+            echo "STRIP_aarch64_linux_android=${NDK_BIN}/llvm-strip"
+          } >> "$GITHUB_ENV"
+
+      # Fast syntax gate on the host first, so a typo fails in seconds.
+      - name: Host syntax check
+        run: cargo check --locked
+
+      # `cargo check` only type-checks the lib and bin targets. `#[cfg(test)]
+      # mod tests` and `apd/tests/*.rs` are NOT in that set, so before this step
+      # existed the suite had never been compiled by CI, let alone run: 138
+      # tests whose only witness was the author's machine, after which they
+      # survived on the assumption that nobody touched them. A green report and
+      # a suite that never ran are indistinguishable — which is exactly the
+      # silent failure mode this repo treats as the worst kind.
+      #
+      # These run on the Linux host (not the android target) because 137 of the
+      # 138 are pure logic — pure functions, temp-dir scratch, in-memory IO. The
+      # one exception, `avb_probe_works_on_a_real_block_device`, skips loudly
+      # when there is no /dev/loop*, so it degrades to "not covered" rather than
+      # "green". `tools/apd_test_audit.py` re-derives that split from source.
+      - name: Unit tests (host)
+        run: cargo test --locked
+
+      # `cargo test` green only proves "whatever is in the suite ran". It says
+      # nothing about whether the suite still covers what it claims: a test that
+      # quietly starts touching the device turns red (good), but a test *deleted*
+      # or *degraded to a SKIP-everything* stub turns the report greener while
+      # covering less. The gate below pins the split between "runs on host" and
+      # "cannot run on host" in BOTH directions: a new device-dependent test that
+      # is not registered fails the gate, and a registered entry that no longer
+      # is device-dependent also fails it. Self-test first, so the gate itself is
+      # never silently a no-op.
+      # `defaults.run.working-directory` is `apd`, hence the `../` paths and the
+      # explicit `--root ..` (the gate resolves `apd/src` from the repo root, and
+      # would otherwise look for `apd/apd/src` and report "0 tests").
+      - name: Test split gate (tools/apd_test_audit.py)
+        run: |
+          set -euo pipefail
+          GATE=../tools/apd_test_audit.py
+          [ -f "$GATE" ] || { echo "::error::缺 $GATE（单测可跑性门禁不可缺）"; exit 1; }
+          python3 "$GATE" --self-test
+          python3 "$GATE" --gate --root ..
+
+      # License-clean build path: prop-rs/prop-rs-android have an UNKNOWN license
+      # (release blocker for AGPL-3.0) and are behind the `resetprop` feature.
+      # This step proves a build without that feature keeps compiling, so a
+      # license-clean artifact can always be produced.
+      - name: Clean build check (no default features)
+        run: cargo check --locked --no-default-features --target aarch64-linux-android
+
+      # Real deliverable: cross-compiled release binary for arm64 Android.
+      - name: Cross build (release)
+        run: cargo build --release --locked --target aarch64-linux-android
+
+      - name: Stage artifact as libapd.so (+ fixed-name copy + version manifest)
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          SRC="target/aarch64-linux-android/release/apd"
+          test -f "$SRC"
+          cp "$SRC" ../dist/libapd.so
+          # Size attribution (qa asks "why did the binary shrink?"): symbol sizes
+          # BEFORE strip (strip removes the table), section sizes AFTER strip.
+          NDK_TOOLCHAIN="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$NDK_TOOLCHAIN/llvm-nm" --size-sort --print-size "$SRC" 2>/dev/null | tail -40 | tee ../dist/apd-size-symbols.txt || true
+          "${STRIP_aarch64_linux_android}" ../dist/libapd.so
+          "$NDK_TOOLCHAIN/llvm-size" -A ../dist/libapd.so | tee ../dist/apd-size-sections.txt
+          "$NDK_TOOLCHAIN/llvm-size" ../dist/libapd.so | tee -a ../dist/apd-size-sections.txt
+          # Fixed-name copy for the app CI: download this artifact and put it in
+          # newapp/app/src/main/jniLibs/arm64-v8a/libapd.so (version pinned by
+          # apd-version.txt).
+          cp ../dist/libapd.so ../dist/libapd-arm64.so
+          ls -l ../dist/libapd.so
+          ( cd ../dist && sha256sum libapd.so | tee libapd.so.sha256 )
+          file ../dist/libapd.so | tee ../dist/libapd.elf-info.txt
+          # Version manifest: the manager compares this against the deployed
+          # /data/adb/apd (`apd version --json` -> commit field) to detect skew.
+          digest=$(sha256sum ../dist/libapd.so | cut -d' ' -f1)
+          size=$(stat -c%s ../dist/libapd.so)
+          version=$(git describe --tags --always 2>/dev/null || echo 0.0.0)
+          commit_short=$(git rev-parse --short=12 HEAD)
+          {
+            echo "name=apd"
+            echo "version=${version}"
+            echo "commit=${GITHUB_SHA}"
+            echo "commit_short=${commit_short}"
+            echo "ref=${GITHUB_REF_NAME}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "size_bytes=${size}"
+            echo "sha256=${digest}"
+          } > ../dist/apd-version.txt
+          cat ../dist/apd-version.txt
+
+      # ELF assertion: ELFCLASS64 + little-endian + ET_DYN (PIE) + EM_AARCH64.
+      - name: Assert ELF is aarch64 PIE
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import struct
+
+          path = "../dist/libapd.so"
+          with open(path, "rb") as f:
+              ident = f.read(20)
+
+          assert ident[:4] == b"\x7fELF", "not an ELF file"
+          ei_class, ei_data = ident[4], ident[5]
+          e_type, e_machine = struct.unpack("<HH", ident[16:20])
+          print(f"class={ei_class} data={ei_data} e_type={e_type} e_machine={e_machine}")
+
+          assert ei_class == 2, "not ELFCLASS64"
+          assert ei_data == 1, "not little-endian"
+          assert e_type == 3, "not ET_DYN (PIE executable expected)"
+          assert e_machine == 183, "not EM_AARCH64 (183)"
+          print("ELF assertion passed: aarch64 PIE")
+          PY
+
+      # ────────────────────────────────────────────────────────────────────
+      # Feature-presence gate: the size work (P1 dep removal + P2 opt-level=z)
+      # must never silently drop a capability.
+      #
+      # 已废弃的旧写法（务必不要恢复）：对 dist/libapd.so 做 `grep -aq -- "<marker>"`。
+      # 两个方向都实测失效：
+      #   ① **假绿**：`grep -a` 只要字节序列出现过一次就算过。从 apd/src/cli.rs
+      #      删掉 `Undeploy`（enum variant + dispatch arm）后重新交叉编译，
+      #      `grep -aq undeploy` 仍然 PASS —— 命中的是 selftest 的状态串
+      #      `"undeployed"`，与子命令无关。功能删除完全检测不到。
+      #   ② **假红**：旧 markers 里的 `vbmeta_untouched` 在当前源码里已不存在
+      #      （AVB 改成实测三态 avb_ok/avb_no_footer/avb_unobservable，旧字面量
+      #      只剩注释 + #[cfg(test)]，不进 release 二进制）→ 门禁在**正确代码**
+      #      上必然红。假红会和假绿一样让人放弃门禁。
+      #
+      # 新判据（见 quality/static/check_apd_capabilities.py）：
+      #   L1 CLI about 契约：14 个子命令的 clap doc-comment 文本必须在场
+      #      （strip 前后都在；删掉子命令 → 其 about 消失 → 变红）；
+      #   L2 能力代号组：AVB 三态必须**三个同时**在场（只留一个 = 三态被削平）；
+      #   L3 过期字面量不得复活（vbmeta_untouched 出现即红）；
+      #   + --verify-vs-source：门禁内嵌契约必须与 apd/src/cli.rs 事实一致，
+      #      从机制上杜绝「门禁与代码脱节」这类事故。
+      - name: Capability assertions (no feature loss from size work)
+        run: |
+          set -euo pipefail
+          GATE=../quality/static/check_apd_capabilities.py
+          [ -f "$GATE" ] || { echo "::error::缺 $GATE（能力门禁不可缺）"; exit 1; }
+
+          # 0) 门禁**自身**先自检：每条断言都必须在合成坏样本上变红。
+          #    否则「门禁永远 PASS」等价于没有门禁（AVB-3 空断言事故防线）。
+          python3 "$GATE" --self-test
+
+          # 1) 契约必须与源码事实一致（防 vbmeta_untouched 那类脱节）
+          python3 "$GATE" --verify-vs-source . 
+
+          # 2) 对真实产物做能力断言（L1 about 契约 + L2 代号组 + L3 过期字面量）
+          python3 "$GATE" ../dist/libapd.so | tee ../dist/apd-capabilities.txt
+
+      # Per-commit artifact (immutable, keeps history in the UI).
+      # BUG-QA-13：14 天 → 90 天（与下方 -latest 同步）。release.yml 的
+      # fetch_artifact 按 head_sha 检索本 artifact；native.lock.json 也可能
+      # 锁定 per-commit run_id —— 14 天过期会让锁定它的构建突然无源可下。
+      - name: Upload artifact (commit-pinned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: apd-aarch64-${{ github.sha }}
+          path: |
+            dist/libapd.so
+            dist/libapd.so.sha256
+            dist/libapd.elf-info.txt
+            dist/apd-version.txt
+            dist/apd-size-sections.txt
+            dist/apd-size-symbols.txt
+            dist/apd-capabilities.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      # Fixed-name artifact for the app CI: stable download path + manifest.
+      # Client usage: gh run download -n apd-aarch64-latest -R FengFaQ/SPRoot
+      # BUG-QA-13：retention 14 天 → 90 天。app/native.lock.json 的 apd 段锁定
+      # 的是本 artifact 的 run_id；14 天后 artifact 过期，APK CI 从第 15 天起
+      # 必红（上游 apd 没发新版时尤其如此），团队会被迫手改 lock 绕过。90 天
+      # 覆盖 lock 表平均升级周期；到期前 lock 必须已随 apd 升级换 run。
+      - name: Upload artifact (fixed name for app CI)
+        uses: actions/upload-artifact@v4
+        with:
+          name: apd-aarch64-latest
+          path: |
+            dist/libapd-arm64.so
+            dist/apd-version.txt
+            dist/apd-size-sections.txt
+            dist/apd-size-symbols.txt
+            dist/apd-capabilities.txt
+          if-no-files-found: error
+          retention-days: 90

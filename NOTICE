@@ -1,0 +1,124 @@
+# SPRoot NOTICE — 第三方组件与许可
+
+本仓库包含/分发以下第三方组件。**修改或再分发前请阅读本清单与各组件许可证原文。**
+
+## 1. SKRoot 内核修补引擎核心（proprietary）
+
+- 来源：`upstream/SKRoot-linuxKernelRoot/**`（上游基线 master@943382cd），其 `Lite_version/src/patch_kernel_root/**`
+  被 vendor 到 `engine/src/analyze/`、`engine/src/patch_*.cpp`、`engine/src/3rdparty/aarch64_*.h`。
+- 许可证：**上游仓库未附 LICENSE/COPYING，源文件无版权头 → 默认 All rights reserved（proprietary，无 SPDX）**。
+- 授权状态：**项目所有人已确认「有作者授权，可以调用」**（2026-11-08），故本项目内部可编译、可自用；
+  **对外分发（APK/二进制）前仍需保存上游书面授权凭证**。详见 `docs/NEW-DOC-02-修补引擎本地化方案.md` §12。
+
+> **逐文件清单（含 sha256 指纹与可复现校验命令）见仓库根 [`LICENSES.md`](LICENSES.md) §2**：
+> 其中 15 个文件经 `diff` 核实与上游 **逐字节完全相同**，1 个（`skroot_patch_main.cpp`）为改造衍生。
+> **上述内容版权归 SKRoot 原作者所有（All Rights Reserved），本项目未改动其许可状态，AGPL-3.0 不适用于该部分。**
+
+## 2. asmjit（Zlib License）
+
+- 位置：`engine/src/3rdparty/asmjit2-src/`（AArch64 汇编器，引擎跳板字节由此生成）。
+- 许可证：**Zlib**（`engine/src/3rdparty/asmjit2-src/LICENSE.md`，宽松，保留版权声明即可）。
+- SPDX：`Zlib`
+
+## 3. Capstone 5.0.7（BSD-3-Clause）
+
+- 位置：`engine/src/3rdparty/capstone-5.0.7/`（AArch64 反汇编，仅仓库包含 `include/` 与 `src/` 子集）。
+- 许可证：**BSD-3-Clause**（上游 capstone 许可）。本仓子集未随附 LICENSE 文本，**分发前需补入**上游
+  `LICENSE.TXT`/`LICENSE_LLVM.TXT`。
+- SPDX：`BSD-3-Clause`
+
+## 4. cJSON（MIT）
+
+- 位置：`engine/src/3rdparty/cJSON/`（引擎 report.json / NDJSON 序列化）。
+- 许可证：**MIT**。本仓仅含 `cJSON.cpp`/`cJSON.h`，**分发前需补入**上游 `LICENSE`。
+- SPDX：`MIT`
+
+## 5. Magisk / magiskboot（GPL-3.0）
+
+- 使用方式：CI 从 Magisk 官方 release **v31.1** 下载 `Magisk-v31.1.apk`
+  （sha256 `89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7`），解出
+  `lib/arm64-v8a/libmagiskboot.so`（988,984 B，sha256
+  `97e9ec75731103d31c9e1effca7a50c6444309ce8f78c2ec27e9fe721da4bb54`），重命名 `magiskboot` 后随工具链/APK 分发。
+- 许可证：**GPL-3.0**。magiskboot 作为**独立可执行程序**与本项目聚合分发，不传染本项目自有代码；
+  义务：①随分发物提供 **GPL-3.0 全文**；②标注来源（Magisk v31.1 官方 release URL）与二进制 sha256；
+  ③若修改 magiskboot 源码则须公开修改。
+- SPDX：`GPL-3.0-only`
+- 机器可读元数据：CI 产物 `magiskboot-meta.txt`（版本/来源/sha256）。
+
+## 6. 旧 APatch 管理器代码（GPL-3.0，仅历史参考）
+
+- 位置：`app/`（旧 APatch 衍生管理器，含 `app/LICENSE` = **GPL-3.0**）。
+- 新管理器若**复用其代码**则整体须 GPL-3.0 开源；若仅作设计参考、未复制代码，则不受其传染。
+  当前新管理器的许可待项目所有人确定。
+
+## 6.1 KernelSU（GPL-3.0）— UI 参考实现（已复制代码）
+
+本项目管理器的 **UI 层**参照 [KernelSU](https://github.com/tiann/KernelSU) 的 **miuix 实现**重写。
+人类决策（2026-11-09）："完全照抄 KSU 的 miuix UI 实现，只关心 miuix 那套，设置项换成我们自己的。"
+
+- 上游许可：**GPL-3.0**（与本项目 AGPL-3.0 **兼容**；GPL-3.0 ⇄ AGPL-3.0 可组合作品按 AGPL-3.0 分发）
+- 对应源码：`https://github.com/tiann/KernelSU`（参考时 clone 的浅克隆，路径 `manager/app/src/main/java/me/weishu/kernelsu/ui/`）
+- 复制的文件（按上游结构改写落位到本项目 `app/src/main/java/com/sproot/manager/ui/`）：
+
+| 上游文件（KernelSU） | 性质 |
+|---|---|
+| `ui/theme/{MiuixTheme,Colors,Type,ThemeExt}.kt` | 参考结构与色板 |
+| `ui/component/bottombar/{BottomBarMiuix,NavigationRailMiuix}.kt` | 复制 |
+| `ui/component/miuix/WarningCard.kt` | 复制 |
+| `ui/component/statustag/StatusTagMiuix.kt` | 复制 |
+| `ui/component/dialog/DialogMiuix.kt` | 复制 |
+| `ui/screen/home/HomeMiuix.kt` | 版式复制（业务内容替换为 SPRoot） |
+| `ui/screen/install/InstallMiuix.kt` | 版式复制 |
+| `ui/screen/flash/FlashMiuix.kt` | 版式复制 |
+| `ui/screen/module/ModuleMiuix.kt` | 版式复制 |
+| `ui/screen/settings/SettingsMiuix.kt` | 版式复制（设置项全部替换为 SPRoot 自有项） |
+| `ui/screen/about/AboutMiuix.kt` | 版式复制 |
+
+- 未复制：KernelSU 的业务逻辑（模块管理/kernel 修补/su 授权等一律未取，本项目业务为自研）
+- 未取 Material 版实现（本项目固定 miuix，无 Material/Miuix 双模式切换）
+- **GPL-3.0 义务**：①随分发物提供 GPL-3.0 全文（APK 内 `assets/licenses/GPL-3.0.txt` 已含）；
+  ②标注来源（本节）；③若修改上游文件则说明——本项目为**改写落位**（包名/主题键/文案不同），
+  修改内容即本仓库 `app/` 下的对应文件，完整源码随本仓库提供。
+
+## 7. 构建/测试期依赖（不随产物分发或按各自许可）
+
+| 组件 | 用途 | 许可 |
+|---|---|---|
+| Android NDK r27c（clang/llvm-objdump/llvm-strip） | 交叉编译工具链 | Apache-2.0 + LLVM 例外 |
+| qemu-user（qemu-aarch64/aarch64-static） | 无真机运行时验证（CI/本地） | GPL-2.0（仅测试工具，不随产品分发） |
+| Kotlin / Jetpack Compose / miuix / libsu 等 | 客户端（由 Gradle 依赖管理） | 各自许可（见依赖树） |
+
+## 8. AP 二进制 `apd` 的 Rust 第三方依赖（115 个，除下列标记项外全部 permissive）
+
+- **权威明细**：`apd/THIRD_PARTY_LICENSES.md`（由 `Cargo.lock` + `cargo metadata --filter-platform aarch64-linux-android` 生成；按 name/version/license/source 全量列出，含生成方法与汇总表）。
+- **汇总**（组合许可按项计次，故计数和 > 包数）：MIT 100 · Apache-2.0 88 · Zlib 5 · Unlicense 5 · ISC 2 · LLVM-exception 2 · BSD-3-Clause 1 · BSL-1.0 1 · CC0-1.0 1 · Unicode-3.0 1 · **UNKNOWN 2**。
+- **结论**：除 §8.1/§8.2 标记项外，全部为宽松许可（MIT/Apache-2.0/BSD/ISC/Zlib/Unlicense/BSL-1.0/CC0/Unicode-3.0），与本项目 AGPL-3.0 **兼容**；随 APK / AP 二进制分发时保留各自版权与许可声明。
+- 其他 git 依赖已核实：`ap_policy`(policy crate) = **Apache-2.0**（附 LICENSE）；`java-properties`(pin `42a4aa9`) = **MIT**（附 LICENSE）。
+
+### 8.1 已移除的不兼容依赖（GPL-2.0-only）
+
+| package | version | license | source | 处置 |
+|---|---|---|---|---|
+| `extattr` | 1.0.0 | **GPL-2.0-only** | crates.io | **已移除**：GPL-2.0-only 与 AGPL-3.0 不兼容；已用 raw `libc` 的 `lsetxattr`/`lgetxattr` 等价替换（`apd/src/restorecon.rs`，wire 行为不变），并从 `Cargo.toml` / `Cargo.lock` 移除 |
+
+### 8.2 ⚠️ 阻断项：2 个 UNKNOWN 许可（**公开发布前必须闭环**）
+
+| package | version | license | source | 状态 |
+|---|---|---|---|---|
+| `prop-rs` | 0.2.0 | **UNKNOWN** | git（`AndroidPatch/restprops` @ `6f57231…`） | 上游仓库**无 LICENSE 文件**、`Cargo.toml` 无 `license` 字段 |
+| `prop-rs-android` | 0.2.0 | **UNKNOWN** | git（同上） | 同上；为 **`resetprop`** 功能依赖（bionic property area 操作），不易替换 |
+
+**工程处置（已落地，2026-11-08，lead 裁决）**：不删 `resetprop`、不阻塞开发，改为**可选 feature 隔离**：
+- `apd/Cargo.toml`：`[features] default = ["resetprop"]`、`resetprop = ["dep:prop-rs", "dep:prop-rs-android"]`，两个 crate 均 `optional = true`；
+- `apd/src/resetprop.rs` 改为 façade：启用 feature 时编译真实实现（`resetprop_prop_rs.rs`）；`--no-default-features` 时编译 stub，遇到该子命令**显式报「feature 未启用」**（不静默降级）；
+- `.github/workflows/apd.yml` 每次 CI 执行 `cargo check --locked --no-default-features --target aarch64-linux-android`（**仅编译校验，不替换发布产物**），防止干净路径腐化；
+- **发布策略：对外公开发布必须使用 `--no-default-features` 构建**（依赖树内不含 UNKNOWN）；默认构建（含 resetprop）仅限内部/自用，不作为 release candidate。
+
+**仍未闭环（人类 2026-11-09 待办）**：`prop-rs` **授权或自研替代 二选一**，与 SKRoot 授权一并归档。
+
+**门禁**：闭环前，**含 `resetprop`（默认 feature）的产物不得公开发布**；`quality/static/check_licenses.py` 只校验 `LICENSES.md` 指纹、**检查不到 UNKNOWN**，必须在人工发布清单中勾选（见 `docs/NEW-DOC-01` §11.3 / §11.4）。
+
+## 免责声明
+
+本项目为**内核级 Root 修补**工具，修改 boot 镜像可能导致设备**无法开机、数据丢失、保修失效**。
+所有使用风险由使用者承担。刷机前务必备份原厂镜像并确认可回滚（见 `docs/NEW-DOC-02` §7.4）。

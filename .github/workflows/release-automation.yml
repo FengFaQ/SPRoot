@@ -1,0 +1,307 @@
+# SPRoot 发布自动化
+#
+# 双轨制（2026-11-13 重构，替代旧 release-gate 的人工发布模式）：
+#
+#   job 1  pre-release —— 每次成功构建后自动创建 pre-release：
+#     - tag: pre-<short-sha>
+#     - 标记 pre-release，changelog（更新日志）只写在 pre 里
+#     - 附件：APK / skroot-patch / libskrootpatch.so / magiskboot / apd / 校验和
+#
+#   job 2  rolling-stable —— 把"正式版"指向最新：
+#     - tag: v2-stable（固定 tag，强制移动到最新成功构建的 commit）
+#     - **不含 changelog**（更新日志只在 pre），正文只写"指向 pre-<sha>"
+#     - 标记 pre-release=false（GitHub 把它排在 Releases 顶部的 Latest 位置）
+#     - 用户语义："正式版始终指向最新构建"
+#
+# 门禁：本工作流只做基本完整性断言（LIC 存在、APK AArch64、无 x86-64 混入），
+#       保留旧 release-gate 的 LIC/ARCH/VER 精神但精简；engine 再许可确认门禁
+#       按用户决定（2026-11-13）对 pre 与 stable 均**免除**。
+#
+# 触发：push 到 main（本工作流所在分支）成功跑完 build 链后自动执行；
+#       也可手动触发（跳过等待构建，直接聚合最新可用 artifacts）。
+
+name: Release automation
+
+on:
+  workflow_run:
+    workflows: ["Build SPRoot Manager APK"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "强制发布（忽略 completed 检查）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Auto pre-release + rolling stable
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # 必须取完整历史：workflow_run 的目标可能是"刚完成构建、但 main 已前进"的
+          # 上一个 commit。fetch-depth: 1 时该对象不在本地，git tag -f 会报
+          # nonexistent object（2026-12-21 run 50734691281 真实失败）。
+          fetch-depth: 0
+
+      - name: Resolve target commit
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            # 手动触发不依赖事件携带的 commit（可能是任意 commit）：直接找最近一次
+            # 成功的 APK 构建，后续收集/打 tag/发布全部用这同一个 SHA。
+            SHA=$(gh api "/repos/$REPO/actions/workflows/sproot-build.yml/runs?status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha')
+            test -n "$SHA" || { echo "::error::找不到任何成功的 APK 构建"; exit 1; }
+            echo "兜底目标（最近成功 APK 构建）: $SHA"
+          else
+            SHA="${{ github.event.workflow_run.head_sha }}"
+          fi
+          test -n "$SHA" || { echo "::error::目标 commit 为空"; exit 1; }
+          git cat-file -e "${SHA}^{commit}" || { echo "::error::本地缺少目标 commit $SHA 的对象"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=${SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "发布目标 commit: $SHA"
+
+      - name: Collect artifacts for this commit
+        id: collect
+        run: |
+          set -euo pipefail
+          SHA="${{ steps.meta.outputs.sha }}"
+          WORK="$RUNNER_TEMP/release"
+          mkdir -p "$WORK"
+          echo "work=$WORK" >> "$GITHUB_OUTPUT"
+
+          # APK 必需（硬性）；engine/magiskboot/apd 可选——paths 过滤器下
+          # 未改 engine/apd 的 commit 不会有对应 artifact。
+          # 查找顺序：①本轮 commit 的 artifact（严格 head_sha 匹配）
+          #          ②最近 7 天内任意成功 run 的同名 artifact（兜底：
+          #            paths 过滤跳过的 commit 复用上一轮产物——产物内容
+          #            与该 artifact 的源 commit 一致，pre 里注明来源）
+          fetch_artifact() { # $1=name $2=destdir $3=required(yes/no) $4=wait_secs
+            local name="$1" dest="$2" req="$3" deadline=$(( $(date +%s) + $4 ))
+            mkdir -p "$dest"
+            local id
+            # ① 严格匹配本轮 commit
+            id=$(gh api "/repos/$REPO/actions/artifacts?name=$name&per_page=100" 2>/dev/null \
+              | python3 -c 'import json,sys;d=json.load(sys.stdin);c=[a for a in d.get("artifacts",[]) if (a.get("workflow_run") or {}).get("head_sha")==sys.argv[1] and not a.get("expired")];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' "$SHA" || true)
+            # ② 兜底：最近 7 天内最新同名（无论哪个 commit 产出——它是该
+            #    workflow 最近一次成功构建的产物，paths 过滤没跑就是"没变化"）
+            if [ -z "${id:-}" ] && [ "$req" = "no" ]; then
+              id=$(gh api "/repos/$REPO/actions/artifacts?name=$name&per_page=100" 2>/dev/null \
+                | python3 -c 'import json,sys;d=json.load(sys.stdin);c=[a for a in d.get("artifacts",[]) if not a.get("expired")];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' || true)
+              if [ -n "${id:-}" ]; then
+                local src
+                src=$(gh api "/repos/$REPO/actions/artifacts/$id" --jq '.workflow_run.head_sha' 2>/dev/null || true)
+                echo "::notice::$name 本轮未触发，复用最近产物（来自 ${src:0:7}）"
+                echo "reused_${name}=${src}" >> "$GITHUB_OUTPUT"
+              fi
+            fi
+            while :; do
+              if [ -n "${id:-}" ] && gh api "/repos/$REPO/actions/artifacts/$id/zip" > "/tmp/$name.zip" 2>/dev/null \
+                 && unzip -o -q "/tmp/$name.zip" -d "$dest"; then
+                echo "OK $name (artifact $id)"
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                if [ "$req" = "yes" ]; then
+                  echo "::error::必需 artifact '$name' for $SHA 未出现"
+                  return 1
+                fi
+                echo "::notice::可选 artifact '$name' 不存在，跳过"
+                return 0
+              fi
+              if [ "$req" = "no" ]; then
+                echo "::notice::可选 artifact '$name' 不存在，跳过"
+                return 0
+              fi
+              echo "… waiting for $name"
+              sleep 20
+            done
+          }
+
+          fetch_artifact SPRoot-APK          "$WORK/apk"        yes 1200
+          fetch_artifact skroot-engine-arm64 "$WORK/engine"     no  0
+          fetch_artifact magiskboot-arm64    "$WORK/magiskboot" no  0
+          fetch_artifact apd-aarch64-latest  "$WORK/apd"        no  0
+
+      - name: Assert — LIC files exist & APK is AArch64-only
+        run: |
+          set -euo pipefail
+          WORK="${{ steps.collect.outputs.work }}"
+          for f in LICENSE LICENSES.md NOTICE; do
+            test -s "$f" || { echo "::error::缺少 $f"; exit 1; }
+          done
+          APK=$(find "$WORK/apk" -name '*.apk' | head -1)
+          test -n "$APK" || { echo "::error::APK artifact 为空"; exit 1; }
+          mkdir -p "$WORK/apkx"
+          unzip -o -q "$APK" 'lib/*' -d "$WORK/apkx"
+          BAD=$(find "$WORK/apkx/lib" -type f ! -path '*arm64-v8a*' | wc -l)
+          [ "$BAD" -eq 0 ] || { echo "::error::APK 含非 arm64-v8a native $BAD 个"; exit 1; }
+          while IFS= read -r f; do
+            machine=$(od -An -tu2 -j18 -N2 "$f" | tr -d ' \n')
+            [ "$machine" = "183" ] || { echo "::error::$f 非 AArch64"; exit 1; }
+          done < <(find "$WORK/apkx/lib" -type f)
+          echo "OK: APK AArch64-only, LIC files present"
+
+      - name: Stage release files
+        id: stage
+        run: |
+          set -euo pipefail
+          WORK="${{ steps.collect.outputs.work }}"
+          SHORT="${{ steps.meta.outputs.short }}"
+          OUT="$RUNNER_TEMP/staged"
+          mkdir -p "$OUT"
+          APK=$(find "$WORK/apk" -name '*.apk' | head -1)
+          cp "$APK" "$OUT/SPRoot-${SHORT}.apk"
+          # artifact zip 解包后文件在目录顶层（实测 engine artifact：
+          # skroot-patch / libskrootpatch.so 直接位于 $WORK/engine/ 下，无子目录）
+          # 可选 artifact：文件存在才拷贝（collect 步已注明跳过原因）
+          find "$WORK/engine"     -maxdepth 2 -name 'skroot-patch'      -exec cp {} "$OUT/skroot-patch-${SHORT}" \; -quit
+          find "$WORK/engine"     -maxdepth 2 -name 'libskrootpatch.so' -exec cp {} "$OUT/libskrootpatch-${SHORT}.so" \; -quit
+          find "$WORK/magiskboot" -maxdepth 2 -type f -name 'magiskboot*' ! -name '*.txt' ! -name '*.zip' -exec cp {} "$OUT/magiskboot-${SHORT}" \; -quit
+          find "$WORK/apd"        -maxdepth 2 -name 'libapd*.so'        -exec cp {} "$OUT/libapd-${SHORT}.so" \; -quit
+          MISSING=""
+          [ -f "$OUT/skroot-patch-${SHORT}" ]      || MISSING="$MISSING skroot-patch"
+          [ -f "$OUT/libskrootpatch-${SHORT}.so" ] || MISSING="$MISSING libskrootpatch.so"
+          [ -f "$OUT/magiskboot-${SHORT}" ]        || MISSING="$MISSING magiskboot"
+          [ -f "$OUT/libapd-${SHORT}.so" ]         || MISSING="$MISSING libapd.so"
+          if [ -n "$MISSING" ]; then
+            echo "::notice::本轮未包含:$MISSING（对应 workflow 未触发，paths 过滤正常行为）"
+          fi
+          # 校验和
+          ( cd "$OUT" && sha256sum --tag ./* > SHA256SUMS-${SHORT}.txt )
+          # 更新日志（只属于 pre）
+          {
+            echo "## SPRoot pre-release \`pre-$SHORT\`"
+            echo ""
+            echo "- **构建时间**: ${{ steps.meta.outputs.date }} (UTC)"
+            echo "- **commit**: [$SHORT](https://github.com/$REPO/commit/${{ steps.meta.outputs.sha }})"
+            if [ -n "$MISSING" ]; then
+              echo "- **本轮未包含**:$(echo "$MISSING" | sed 's/  / `/g; s/^ `/ `/; s/$/`/')（对应 workflow 本轮未触发）"
+            fi
+            echo ""
+            echo "### 本次包含的变更"
+            echo ""
+            gh api "/repos/$REPO/commits/${{ steps.meta.outputs.sha }}" --jq '.commit.message' | head -40 || true
+            echo ""
+            echo "### 附件校验"
+            echo '```'
+            cat "$OUT/SHA256SUMS-${SHORT}.txt"
+            echo '```'
+            echo ""
+            echo "> ⚠️ pre-release：自动构建，未经真机验证。稳定性以真机测试为准。"
+            echo "> 引擎含 SKRoot 上游代码（见 LICENSES.md），分发请遵循其标注。"
+          } > "$OUT/CHANGELOG-pre-${SHORT}.md"
+          echo "staged=$OUT" >> "$GITHUB_OUTPUT"
+          ls -la "$OUT"
+
+      - name: Create / update pre-release
+        env:
+          SHORT: ${{ steps.meta.outputs.short }}
+        run: |
+          set -euo pipefail
+          OUT="${{ steps.stage.outputs.staged }}"
+          TAG="pre-${SHORT}"
+          # 同 sha 重跑必须幂等：更新已有 release 并 --clobber 覆盖附件，不删除重建。
+          # 2026-12-21 手动 workflow_dispatch 实测：旧脚本删除已有 pre-e9c8ae3 后，
+          # gh release create 被 GITHUB_TOKEN 以 HTTP 403 Resource not accessible by
+          # integration 拒绝（run 50735862105；改 edit 后 run 50736061640 因 release
+          # 已不存在仍走 create 而同样 403）。workflow_run 自动发布不受影响；
+          # 手动触发需由具备 Releases 写权限的用户凭据补发，不能依赖 GITHUB_TOKEN 创建。
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
+              --prerelease \
+              --notes-file "$OUT/CHANGELOG-pre-${SHORT}.md"
+          else
+            gh release create "$TAG" \
+              --target "${{ steps.meta.outputs.sha }}" \
+              --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
+              --prerelease \
+              --notes-file "$OUT/CHANGELOG-pre-${SHORT}.md"
+          fi
+          # 传附件
+          find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" {} --clobber \;
+          echo "OK pre-release $TAG"
+
+      - name: Move rolling stable (v2-stable) to this build
+        env:
+          SHORT: ${{ steps.meta.outputs.short }}
+        run: |
+          set -euo pipefail
+          OUT="${{ steps.stage.outputs.staged }}"
+          TAG="v2-stable"
+          {
+            echo "## SPRoot 正式版（滚动最新）"
+            echo ""
+            echo "此 Release **始终指向最新一次成功构建**（滚动更新，不含更新日志）。"
+            echo ""
+            echo "- **当前指向**: [pre-$SHORT](https://github.com/$REPO/releases/tag/pre-$SHORT)（commit [\`$SHORT\`](https://github.com/$REPO/commit/${{ steps.meta.outputs.sha }})）"
+            echo "- **发布时间**: ${{ steps.meta.outputs.date }} UTC"
+            echo "- **更新日志**: 见对应 pre-release 页"
+            echo ""
+            echo "### 下载"
+            echo ""
+            for f in "$OUT"/*; do
+              echo "- \`$(basename "$f")\`"
+            done
+            echo ""
+            echo "> ⚠️ 引擎含 SKRoot 上游代码（见 LICENSES.md），分发请遵循其标注。"
+          } > /tmp/stable-notes.md
+          # 移动 tag 到本 commit（强制）
+          git tag -f "$TAG" "${{ steps.meta.outputs.sha }}"
+          git push origin "refs/tags/$TAG" --force
+          # release 存在则改指向，否则创建
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "SPRoot 正式版（滚动最新）— pre-$SHORT" \
+              --notes-file /tmp/stable-notes.md \
+              --latest
+            # 清旧附件、传新附件
+            for old in $(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null); do
+              gh release delete-asset "$TAG" "$old" --yes 2>/dev/null || true
+            done
+          else
+            gh release create "$TAG" \
+              --target "${{ steps.meta.outputs.sha }}" \
+              --title "SPRoot 正式版（滚动最新）— pre-$SHORT" \
+              --latest \
+              --notes-file /tmp/stable-notes.md
+          fi
+          find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" {} --clobber \;
+          echo "OK stable $TAG → pre-$SHORT"
+
+      - name: Summary
+        run: |
+          SHORT="${{ steps.meta.outputs.short }}"
+          {
+            echo "## 发布完成"
+            echo ""
+            echo "- pre-release: [pre-$SHORT](https://github.com/$REPO/releases/tag/pre-$SHORT)"
+            echo "- rolling stable: [v2-stable](https://github.com/$REPO/releases/tag/v2-stable) → pre-$SHORT"
+            echo "- commit: ${{ steps.meta.outputs.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
