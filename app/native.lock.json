@@ -4,31 +4,31 @@
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
-    "run_id": 50956080822,
+    "run_id": 50979341134,
     "file": "libskrootpatch.so",
     "target": "libskrootpatch.so",
-    "sha256": "bbe99e8c6ddb203c04152dc43a8367a6e7868ca2a131ae103113d2d28befe022",
-    "size": 3171040,
+    "sha256": "910e4a13c24932287db5488b012d7b1915c45e60d3f181f4cc3d81c6b5b3c365",
+    "size": 3171384,
     "extra_assets": {
-      "ENGINE-META.txt": "1848d4f6fa1023df78d7396c17d2eca78748a775da75459e4ef51a683fb89a93",
-      "SYMBOLS-libskrootpatch.txt": "babf92c273ab92389b4cf38cfe13a233fb6683a73c0e12846e9c2930c7a43c8a",
-      "SHA256SUMS": "a3eb6fa7e43923de22afc1b110a7d7dd98f1ff2903edc41a97e2767ae74c4d9f"
+      "ENGINE-META.txt": "95e12831ec047759e47bd2d57908495f14d405b6c8003b8fb7ceae2626b82f1a",
+      "SYMBOLS-libskrootpatch.txt": "ffd8e2f4f2cc957b4d698a95e1081232b28c8b212a0edc9aa3e31ba6365c8f2f",
+      "SHA256SUMS": "b969915e4a80c20507fe97ba63c8418f5491fc0c2021bb2ed6705241a60570df"
     },
-    "commit": "9b105a5f9c810595950d292d80ca92ffde89e207",
-    "version": "9b105a5"
+    "commit": "339ad06",
+    "version": "339ad06"
   },
   "apd": {
     "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
     "artifact": "apd-aarch64-latest",
-    "run_id": 50956085724,
+    "run_id": 50979341334,
     "file": "libapd-arm64.so",
     "target": "libapd.so",
-    "sha256": "7bc985dd40a665cd6e43777ad45ab04598ab67a0da84f02d8554b235064dc57f",
-    "size": 2219040,
+    "sha256": "9e581bfac0c352130e094eb718dc6ee79ca43ba1860fc510081a1d651403307e",
+    "size": 2217888,
     "commit": "5da8f3edf6edc7c93a834b665b2bf8e4637dd799",
     "version": "5da8f3e",
     "extra_assets": {
-      "apd-version.txt": "94c9e7db8d7c6bd7a9a3c9ca3a94b34511799f2ab97112653f2f6498f78346f2",
+      "apd-version.txt": "e2eac590f4c0e4bc1349a8dedd86e3254f0bae46516537c9e5cc5e024207f163",
       "apd-capabilities.txt": "8e63fe526e4e2046345dbe91cfde5844ad4e16dfe0eddebe0e414b3cb54c384d"
     }
   },
