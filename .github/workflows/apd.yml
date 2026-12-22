@@ -14,8 +14,8 @@ on:
   push:
     branches: [ main ]
     paths:
-- "apd/**"
-- "spd/**"
+      - "apd/**"
+      - "spd/**"
       - ".github/workflows/apd.yml"
       # 能力门禁脚本本身改动必须触发重跑：否则把门禁改坏（或改强）不会有任何
       # 反馈，正是「门禁形同虚设」的成因之一。
@@ -27,8 +27,8 @@ on:
   pull_request:
     branches: [ main ]
     paths:
-- "apd/**"
-- "spd/**"
+      - "apd/**"
+      - "spd/**"
       - ".github/workflows/apd.yml"
       - "quality/static/check_apd_capabilities.py"
       - "tools/apd_test_audit.py"
