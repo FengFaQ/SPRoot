@@ -107,12 +107,12 @@ jobs:
             local id
             # ① 严格匹配本轮 commit
             id=$(gh api "/repos/$REPO/actions/artifacts?name=$name&per_page=100" 2>/dev/null \
-              | python3 -c 'import json,sys;d=json.load(sys.stdin);c=[a for a in d.get("artifacts",[]) if (a.get("workflow_run") or {}).get("head_sha")==sys.argv[1] and not a.get("expired")];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' "$SHA" || true)
+              | python3 -c 'import json,sys;d=json.load(sys.stdin);c=[a for a in d.get("artifacts",[]) if (a.get("workflow_run") or {}).get("head_sha")==sys.argv[1] and (a.get("workflow_run") or {}).get("conclusion")=="success" and not a.get("expired")];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' "$SHA" || true)
             # ② 兜底：最近 7 天内最新同名（无论哪个 commit 产出——它是该
             #    workflow 最近一次成功构建的产物，paths 过滤没跑就是"没变化"）
             if [ -z "${id:-}" ] && [ "$req" = "no" ]; then
               id=$(gh api "/repos/$REPO/actions/artifacts?name=$name&per_page=100" 2>/dev/null \
-                | python3 -c 'import json,sys;d=json.load(sys.stdin);c=[a for a in d.get("artifacts",[]) if not a.get("expired")];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' || true)
+                | python3 -c 'import json,sys,datetime;d=json.load(sys.stdin);cut=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)).isoformat();c=[a for a in d.get("artifacts",[]) if not a.get("expired") and (a.get("workflow_run") or {}).get("conclusion")=="success" and (a.get("workflow_run") or {}).get("head_branch")=="main" and a.get("created_at","")>=cut];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' || true)
               if [ -n "${id:-}" ]; then
                 local src
                 src=$(gh api "/repos/$REPO/actions/artifacts/$id" --jq '.workflow_run.head_sha' 2>/dev/null || true)
