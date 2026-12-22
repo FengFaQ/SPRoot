@@ -29,8 +29,15 @@ object DirectInstaller {
         val image = java.io.File(imagePath)
         if (!image.isFile || image.length() <= 0L) return Outcome(false, "修补产物不存在，无法直接安装")
         if (!hasRoot(context, superKey)) return Outcome(false, "未获得 root，无法直接安装")
+        // 用 root 侧 busybox test 探测：app 域常因 SELinux 看不到 /dev/block 节点。
         val target = BOOT_CANDIDATES.firstOrNull { path ->
-            runCatching { java.io.File(path).exists() }.getOrDefault(false)
+            val probe = ApdClient.rootExec(
+                context = context,
+                superKey = superKey,
+                command = listOf(BUSYBOX, "test", "-e", path),
+                timeoutSec = 10,
+            )
+            probe.ok
         } ?: return Outcome(false, "找不到当前 boot 分区（该设备可能使用非标准分区布局）")
         val result = ApdClient.rootExec(
             context = context,

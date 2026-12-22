@@ -133,11 +133,16 @@ object ApdClient {
         return rootLock.withLockCompat {
             // 引导器永远是 nativeLibraryDir/libapd.so（SELinux：app 域不得 exec /data/adb/*）
             val bin = apdBootstrap(context)
-            val keyFile = writeKeyFile(context, superKey)
+            // 新 manager-UID 认证不需要为每次 root-exec 写临时凭据；仅首次 deploy 仍兼容旧 apd
+            // 的 --superkey-file 目录命名流程。省去高频命令的磁盘写/删与密钥材料处理。
+            val needCompatFile = command.any { it == "deploy" }
+            val keyFile = if (needCompatFile) writeKeyFile(context, superKey) else null
             try {
                 // --superkey-file 是 apd 顶层参数（clap）：必须放在子命令 root-exec 之前，
                 // 否则 `apd root-exec --superkey-file ...` 会以 rc=2（unexpected argument）直接失败。
-                val argv = mutableListOf(bin.absolutePath, "--superkey-file", keyFile.absolutePath, "root-exec")
+                val argv = mutableListOf(bin.absolutePath)
+                keyFile?.let { argv += listOf("--superkey-file", it.absolutePath) }
+                argv += "root-exec"
                 uid?.let { argv += listOf("--uid", it.toString()) }
                 sContext?.let { argv += listOf("--scontext", it) }
                 timeoutSec?.let { argv += listOf("--timeout", it.toString()) }
@@ -209,8 +214,8 @@ object ApdClient {
                 )
             } finally {
                 // 契约要求：调用返回后立即删除临时密钥文件
-                if (!keyFile.delete()) {
-                    AppLog.warn(TAG, "临时密钥文件删除失败：${keyFile.absolutePath}（下次启动清理）")
+                if (keyFile != null && !keyFile.delete()) {
+                    AppLog.warn(TAG, "兼容临时文件删除失败：${keyFile.absolutePath}（下次启动清理）")
                 }
             }
         }
