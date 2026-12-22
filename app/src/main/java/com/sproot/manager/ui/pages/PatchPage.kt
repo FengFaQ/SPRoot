@@ -77,11 +77,13 @@ import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.Folder
+import top.yukonga.miuix.kmp.icon.symbol.Link
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import kotlin.text.Regex
 
 /**
  * 修补页（主页触发的二级页）—— 人类指令 2026-11-10 C「大幅精简」后的形态：
@@ -121,6 +123,8 @@ fun PatchPager(
 
     var showErrorDetail by remember { mutableStateOf(true) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var linkBusy by remember { mutableStateOf(false) }
+    var linkStatus by remember { mutableStateOf<String?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) {
@@ -215,6 +219,61 @@ fun PatchPager(
                             state = state,
                             onPick = { picker.launch(arrayOf("*/*")) },
                             onPickInitBoot = { initBootPicker.launch(arrayOf("*/*")) },
+                            linkBusy = linkBusy,
+                            linkStatus = linkStatus,
+                            onLinkPatch = {
+                                val input = android.widget.EditText(context).apply {
+                                    hint = "https://…/boot.img"
+                                    inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
+                                }
+                                android.app.AlertDialog.Builder(context)
+                                    .setTitle("链接修补")
+                                    .setMessage("输入 boot.img / init_boot.img 的直接下载链接（仅 https/http）")
+                                    .setView(input)
+                                    .setNegativeButton("取消", null)
+                                    .setPositiveButton("下载并选择") { _, _ ->
+                                        val url = input.text.toString().trim()
+                                        if (url.isEmpty() || linkBusy) return@setPositiveButton
+                                        linkBusy = true
+                                        linkStatus = "正在下载…"
+                                        Thread {
+                                            val result = runCatching {
+                                                val parsed = java.net.URI(url).toURL()
+                                                require(parsed.protocol == "https" || parsed.protocol == "http") { "仅支持 http/https" }
+                                                val conn = parsed.openConnection()
+                                                conn.connectTimeout = 15_000
+                                                conn.readTimeout = 60_000
+                                                val dir = java.io.File(context.cacheDir, "link-patch").apply { mkdirs() }
+                                                val name = (parsed.path.substringAfterLast('/').ifBlank { "boot.img" }).replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                                val file = java.io.File(dir, name)
+                                                conn.getInputStream().use { inputStream ->
+                                                    file.outputStream().use { out ->
+                                                        val buf = ByteArray(1 shl 16)
+                                                        var total = 0L
+                                                        while (true) {
+                                                            val n = inputStream.read(buf)
+                                                            if (n <= 0) break
+                                                            total += n
+                                                            require(total <= 512L * 1024 * 1024) { "文件超过 512MB 上限" }
+                                                            out.write(buf, 0, n)
+                                                        }
+                                                    }
+                                                }
+                                                PatchPipeline.selectInput(Uri.fromFile(file), name)
+                                                name
+                                            }
+                                            result.onSuccess {
+                                                linkStatus = "已下载并选择：$it"
+                                                AppLog.info("PatchUI", "链接修补下载完成：$it")
+                                            }.onFailure {
+                                                linkStatus = "下载失败：${it.message ?: it.javaClass.simpleName}"
+                                                AppLog.error("PatchUI", "链接修补下载失败", it)
+                                            }
+                                            linkBusy = false
+                                        }.start()
+                                    }
+                                    .show()
+                            },
                             onReset = { showResetConfirm = true },
                         )
                         ProgressCard(state = state)
@@ -283,6 +342,9 @@ private fun SelectImageCard(
     state: PatchUiState,
     onPick: () -> Unit,
     onPickInitBoot: () -> Unit,
+    linkBusy: Boolean,
+    linkStatus: String?,
+    onLinkPatch: () -> Unit,
     onReset: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -306,6 +368,19 @@ private fun SelectImageCard(
             startAction = {
                 Icon(
                     imageVector = MiuixIcons.Symbol.Folder.toImageVector(),
+                    contentDescription = null,
+                    tint = colorScheme.onSurface,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+            },
+        )
+        BasicComponent(
+            title = if (linkBusy) "链接修补（下载中…）" else "链接修补",
+            summary = linkStatus ?: "从 http/https 链接下载 boot.img 后修补",
+            onClick = { if (!linkBusy) onLinkPatch() },
+            startAction = {
+                Icon(
+                    imageVector = MiuixIcons.Symbol.Link.toImageVector(),
                     contentDescription = null,
                     tint = colorScheme.onSurface,
                     modifier = Modifier.padding(end = 12.dp),
