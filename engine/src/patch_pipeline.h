@@ -13,6 +13,7 @@ struct PatchKernelOffset {
 	size_t cred_offset = 0;
 	size_t cred_uid_offset = 0;
 	size_t seccomp_offset = 0;
+	uint32_t manager_uid = 0;
 	uint64_t huawei_kti_addr = 0;
 };
 

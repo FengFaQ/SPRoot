@@ -18,7 +18,7 @@ public:
 	~PatchDoExecve();
 
 	size_t patch_do_execve(const SymbolRegion& hook_func_start_region, size_t task_struct_cred_offset, size_t task_struct_seccomp_offset,
-		std::vector<patch_bytes_data>& vec_out_patch_bytes_data);
+		std::vector<patch_bytes_data>& vec_out_patch_bytes_data, uint32_t manager_uid = 0, size_t cred_uid_offset = 0);
 
 	// R1：候选解析是否成功（符号在且通过序言白名单）。false 时 patch_do_execve
 	// 前置短路返回 0，管线报 E202（替代上游 IF_EXIT exit(0) 伪成功）。

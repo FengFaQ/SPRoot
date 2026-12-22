@@ -69,6 +69,7 @@ struct EngineOptions {
     std::string json_sink;     // --json NDJSON 落盘（可空）
     std::string key;
     bool key_from_user = false;
+    uint32_t manager_uid = 0;
     // 密钥 ABI（P0 防错，见 NEW-DOC-02 §7.6）：
     //   本引擎只实现 47 字符 + NUL（key[0..46] 写入跳板，第 48 字节恒 0）。
     //   Skroot-Next 用「48 字节无 NUL、按输入长度比较」，两套**不可混用**。
@@ -1552,6 +1553,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         if (a == "--in") { opt.in_path = need("--in"); have_in = true; }
         else if (a == "--out") { opt.out_path = need("--out"); have_out = true; }
         else if (a == "--key") { opt.key = need("--key"); opt.key_from_user = true; have_key = true; }
+        else if (a == "--manager-uid") { opt.manager_uid = static_cast<uint32_t>(std::strtoul(need("--manager-uid"), nullptr, 10)); }
         else if (a == "--key-abi") { opt.key_abi = need("--key-abi"); }
         else if (a == "--dump-symbols") { opt.dump_symbols = true; }
         else if (a == "--assume-kernel-version") { opt.assume_kernel_version = need("--assume-kernel-version"); }
@@ -1963,7 +1965,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         return rc;
     }
 
-    if (!have_in || !have_out || !have_key) {
+    if (!have_in || !have_out || (!have_key && opt.manager_uid == 0)) {
         std::cerr << "E101: missing required args (--in/--out/--gen-key|--key)\n";
         J e; e.set("error", "E101: missing required args");
         emit_result(E_USAGE, std::move(e));
@@ -2146,8 +2148,9 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     {
         if (!parser_cred_offset(st.file_buf, sym.sys_getuid, off.cred_offset))
             return fail(E_OFFSET_DERIVE, "E210: cred offset derivation failed", "anchor=sys_getuid");
-        if (!parse_cred_uid_offset(st.file_buf, sym.sys_getuid, off.cred_offset, off.cred_uid_offset))
-            return fail(E_OFFSET_DERIVE, "E210: cred uid offset derivation failed", "anchor=sys_getuid");
+    if (!parse_cred_uid_offset(st.file_buf, sym.sys_getuid, off.cred_offset, off.cred_uid_offset))
+        return fail(E_OFFSET_DERIVE, "E210: cred uid offset derivation failed", "anchor=sys_getuid");
+    off.manager_uid = opt.manager_uid;
         if (!parser_seccomp_offset(st.file_buf, sym.prctl_get_seccomp, off.seccomp_offset))
             return fail(E_OFFSET_DERIVE, "E210: seccomp offset derivation failed", "anchor=prctl_get_seccomp");
         parser_huawei_kti_addr(st.file_buf, sym.kti_randomize_init, off.huawei_kti_addr);
@@ -2226,9 +2229,16 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     emit_progress("embed_key", 80, "input=48 stored=47+NUL(48B)");
     {
         std::string embed;
-        if (!embed_key_bytes(root_key, embed))
+        if (opt.manager_uid != 0) {
+            // 新机制：公开触发串 + 内嵌 manager UID；内核校验调用者 uid 后提权。
+            embed.assign(48, '\0');
+            const char token[] = "sproot-manager-auth";
+            std::memcpy(embed.data(), token, sizeof(token));
+            std::memcpy(embed.data() + 32, &opt.manager_uid, sizeof(opt.manager_uid));
+        } else if (!embed_key_bytes(root_key, embed)) {
             return fail(E_INTERNAL, "E250: key ABI derivation failed",
                         "root_key shorter than 47 chars (valid_key should have rejected it)");
+        }
         patch_data(st.file_buf, pr.root_key_start, (void*)embed.data(), embed.size(), vec_patch);
         st.groups.push_back({ "embed_key", "root_key(47+NUL)", pr.root_key_start, key_blob_first, vec_patch.size() });
     }

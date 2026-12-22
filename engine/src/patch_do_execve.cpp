@@ -110,7 +110,7 @@ int PatchDoExecve::get_need_write_cap_cnt() {
 }
 
 size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region, size_t task_struct_cred_offset, size_t task_struct_seccomp_offset,
-	std::vector<patch_bytes_data>& vec_out_patch_bytes_data) {
+	std::vector<patch_bytes_data>& vec_out_patch_bytes_data, uint32_t manager_uid, size_t cred_uid_offset) {
 
 	// R1：候选全空（或全被序言白名单拒绝）→ 前置短路返回 0；管线据 valid()==false
 	// 报 E202（替代上游 IF_EXIT exit(0) 的 rc-0 伪成功）。
@@ -124,7 +124,12 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 	int cap_cnt = get_need_write_cap_cnt();
 
 	size_t hook_jump_back_addr = m_doexecve_reg_param.do_execve_addr + 4;
+	// 管理器自动认证：公开触发串 + 内核校验调用者 cred->uid == 内嵌 manager_uid。
+	// 不再有随机 root 密钥；只有安装时记录的 manager UID 才能触发提权。
 	char empty_root_key_buf[ROOT_KEY_LEN] = { 0 };
+	static constexpr char kAuthToken[] = "sproot-manager-auth";
+	std::memcpy(empty_root_key_buf, kAuthToken, sizeof(kAuthToken));
+	std::memcpy(empty_root_key_buf + 32, &manager_uid, sizeof(manager_uid));
 
 	size_t restore_insn_offset = 0;
 	std::vector<uint8_t> bytes = assemble_aarch64([=, &restore_insn_offset](asmjit::a64::Assembler* a) {
@@ -154,6 +159,13 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 		a->b(CondCode::kNE, label_end);
 		a->cbnz(w15, label_cycle_name);
 		emit_get_current(a, x12);
+		// UID gate BEFORE any credential rewrite: compare current cred->uid with embedded UID.
+		a->ldr(x14, ptr(x12, task_struct_cred_offset));
+		a->ldr(w15, ptr(x14, cred_uid_offset));
+		aarch64_asm_adr_x(a, x13, key_offset);
+		a->ldr(w14, ptr(x13, 32));
+		a->cmp(w15, w14);
+		a->b(CondCode::kNE, label_end);
 		a->ldr(x14, ptr(x12, task_struct_cred_offset));
 		a->add(x14, x14, Imm(cred_result.atomic_usage_size));
 		a->str(xzr, ptr(x14).post(8));

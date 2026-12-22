@@ -389,9 +389,8 @@ pub fn run() -> Result<()> {
 
     log::info!("command: {:?}", cli.command);
 
-    if let Some(key) = superkey.as_ref() {
-        supercall::privilege_apd_profile(Some(key.as_str()));
-    }
+    // 新机制：始终走 manager-UID 自动认证；旧的 superkey 参数仅作部署目录兼容保留，不再参与鉴权。
+    supercall::privilege_apd_profile(superkey.as_ref().map(secret::SecretKey::as_str));
 
     let result = match cli.command {
         Commands::PostFsData => {

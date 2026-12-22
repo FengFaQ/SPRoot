@@ -140,19 +140,27 @@ pub fn escalate(key: &str) -> bool {
 /// Re-privilege the running AP process via the key path (contract v1.1 §3.1).
 /// No-op when already uid 0 (the common boot-chain / root-context case).
 pub fn privilege_apd_profile(superkey: Option<&str>) {
-    match superkey {
-        Some(key) if !key.trim().is_empty() => {
-            if escalate(key) {
-                info!("[privilege_apd_profile] escalated (uid is now 0)");
-            } else {
-                // Sanitised: never log the key or any prefix (contract §2.3).
-                warn!("[privilege_apd_profile] escalation failed (key rejected)");
-            }
-        }
-        _ => {
-            warn!("[privilege_apd_profile] no key provided, staying unprivileged");
-        }
+    let _ = superkey;
+    if escalate_manager() {
+        info!("[privilege_apd_profile] manager-UID auth succeeded (uid is now 0)");
+    } else {
+        warn!("[privilege_apd_profile] manager-UID auth rejected, staying unprivileged");
     }
+}
+
+/// 新管理器识别（无密钥）：固定公开触发串；内核 do_execve 跳板校验当前 cred->uid
+/// 是否等于修补时嵌入的 manager UID，只有管理器 UID 能提权。
+pub fn escalate_manager() -> bool {
+    if unsafe { libc::getuid() } == 0 { return true; }
+    let token = b"sproot-manager-auth\0";
+    unsafe {
+        libc::execve(
+            token.as_ptr() as *const libc::c_char,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+    unsafe { libc::getuid() == 0 }
 }
 
 /// True when the current process is (already) root.

@@ -35,7 +35,7 @@ std::string toStd(JNIEnv* env, jstring s) {
 extern "C" JNIEXPORT jint JNICALL
 Java_me_sproot_patch_NativeEngine_patch(
     JNIEnv* env, jclass /*clazz*/,
-    jstring inPath, jstring outPath, jstring key /*nullable*/,
+    jstring inPath, jstring outPath, jint managerUid,
     jstring jsonSink /*nullable*/, jstring workdir /*nullable*/) {
 
     std::vector<std::string> owned;
@@ -45,13 +45,8 @@ Java_me_sproot_patch_NativeEngine_patch(
     owned.push_back("--out");
     owned.push_back(toStd(env, outPath));
 
-    const std::string keyStr = toStd(env, key);
-    if (!keyStr.empty()) {
-        owned.push_back("--key");
-        owned.push_back(keyStr);
-    } else {
-        owned.push_back("--gen-key");
-    }
+    owned.push_back("--manager-uid");
+    owned.push_back(std::to_string(static_cast<int>(managerUid)));
 
     const std::string jsonStr = toStd(env, jsonSink);
     if (!jsonStr.empty()) {

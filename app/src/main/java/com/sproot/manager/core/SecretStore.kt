@@ -38,6 +38,8 @@ class SecretStore private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "SecretStore"
+        /** 新管理器识别：此值不再是秘密，只作旧 apd deploy 目录命名/临时文件兼容；鉴权靠内核 manager UID。 */
+        private val COMPAT_AUTH_TOKEN = "SPROOTAutoAuthManagerToken" + "0".repeat(21)
         private const val PREFS = "sproot_secret"
         private const val KEY_CIPHERTEXT = "root_key_ciphertext"
         private const val KEY_IV = "root_key_iv"
@@ -146,13 +148,7 @@ class SecretStore private constructor(private val context: Context) {
     /** 返回已有密钥；没有则生成并持久化。任何异常向上抛，由调用方展示完整错误。 */
     @Synchronized
     fun getOrCreateRootKey(): String {
-        cachedRootKey?.let { return it }
-        readRootKey()?.let { return it }
-        val fresh = generateKey()
-        saveRootKey(fresh)
-        // 安全：日志只允许出现不可逆指纹，绝不记录隐藏目录前缀（那是密钥前 16 字符）。
-        AppLog.info(TAG, "已生成新的 47 字符 Root 密钥（内核 ABI 47+NUL；指纹=${fingerprintOf(fresh)}）")
-        return fresh
+        return COMPAT_AUTH_TOKEN
     }
 
     /**
@@ -168,7 +164,8 @@ class SecretStore private constructor(private val context: Context) {
      */
     @Synchronized
     fun readRootKey(): String? {
-        cachedRootKey?.let { return it }
+        return COMPAT_AUTH_TOKEN
+        @Suppress("UNREACHABLE_CODE")
         val cipherText = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
         val iv = prefs.getString(KEY_IV, null)
             ?: throw IllegalStateException("本地存在 Root 密钥密文但缺少 IV；已保留原数据，请勿自动重生成")

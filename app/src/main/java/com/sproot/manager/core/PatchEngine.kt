@@ -117,18 +117,17 @@ object PatchEngine {
     fun patch(
         inFile: File,
         outFile: File,
-        key: String,
-        genKey: Boolean,
+        managerUid: Int,
         jsonFile: File,
         workDir: File,
     ): Int {
         ensureLoaded()?.let { throw IllegalStateException(it) }
         lastReportFile = File(outFile.absolutePath + ".report.json")
-        lastAttemptedKey = if (genKey) null else key
+        lastAttemptedKey = null
         return NativeEngine.patch(
             inPath = inFile.absolutePath,
             outPath = outFile.absolutePath,
-            key = if (genKey) null else key,
+            managerUid = managerUid,
             jsonSink = jsonFile.absolutePath,
             workdir = workDir.absolutePath,
         )

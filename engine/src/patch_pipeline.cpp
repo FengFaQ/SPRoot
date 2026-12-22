@@ -118,7 +118,7 @@ PatchKernelResult patch_kernel_handler(const std::vector<char>& file_buf, const 
 		PATCH_AND_CONSUME(next_empty_region, 4);
 		r.root_key_start = next_empty_region.offset;
 		size_t g0 = vec_patch_bytes_data.size();
-		PATCH_AND_CONSUME(next_empty_region, patchDoExecve.patch_do_execve(next_empty_region, off.cred_offset, off.seccomp_offset, vec_patch_bytes_data));
+		PATCH_AND_CONSUME(next_empty_region, patchDoExecve.patch_do_execve(next_empty_region, off.cred_offset, off.seccomp_offset, vec_patch_bytes_data, off.manager_uid, off.cred_uid_offset));
 		mark("do_execve", "do_execveat_common", next_empty_region.offset, g0);
 		g0 = vec_patch_bytes_data.size();
 		PATCH_AND_CONSUME(next_empty_region, patchFilldir64.patch_filldir64_root_key_guide(r.root_key_start, next_empty_region, vec_patch_bytes_data));
@@ -158,7 +158,7 @@ PatchKernelResult patch_kernel_handler(const std::vector<char>& file_buf, const 
 		mark("drm_puts_coredump", "__drm_puts_coredump", sym.__drm_puts_coredump.offset, g0);
 		r.root_key_start = sym.die.offset;
 		g0 = vec_patch_bytes_data.size();
-		PATCH_AND_CONSUME(sym.die, patchDoExecve.patch_do_execve(sym.die, off.cred_offset, off.seccomp_offset, vec_patch_bytes_data));
+		PATCH_AND_CONSUME(sym.die, patchDoExecve.patch_do_execve(sym.die, off.cred_offset, off.seccomp_offset, vec_patch_bytes_data, off.manager_uid, off.cred_uid_offset));
 		mark("do_execve", "do_execveat_common", sym.die.offset, g0);
 		g0 = vec_patch_bytes_data.size();
 		PATCH_AND_CONSUME(sym.die, patchFilldir64.patch_filldir64_root_key_guide(r.root_key_start, sym.die, vec_patch_bytes_data));

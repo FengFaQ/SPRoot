@@ -28,7 +28,7 @@ object NativeEngine {
     external fun patch(
         inPath: String,
         outPath: String,
-        key: String?,
+        managerUid: Int,
         jsonSink: String?,
         workdir: String?,
     ): Int

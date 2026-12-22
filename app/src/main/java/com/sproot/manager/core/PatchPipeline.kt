@@ -329,10 +329,8 @@ object PatchPipeline {
                 PatchEngine.patch(
                     inFile = kernelRaw,
                     outFile = patched,
-                    // 引擎 --key 入参 ABI = 48 字符（引擎丢弃第 48 位后写 47+NUL）；
-                    // 本地存储/apd/内核比对一律 47 字符，见 SecretStore 头部注释。
-                    key = SecretStore.engineKeyOf(key),
-                    genKey = false,
+            // 新管理器识别：把管理器自身 UID 写入内核跳板，只有该 UID 能触发提权。
+            managerUid = android.os.Process.myUid(),
                     jsonFile = jsonFile,
                     workDir = workDir!!,
                 )
