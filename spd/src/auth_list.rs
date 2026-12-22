@@ -764,6 +764,17 @@ pub fn record_request(uid: i32, decision: Decision, cmd: Option<&str>) {
             // 明确登记为 deny 的行仍更新 last_deny_at / request_count。
             if decision != Decision::Allow && !entries.contains_key(&uid) {
                 drop(entries);
+                // Rate-limit anonymous/unrecorded deny audit to at most one event per UID per second.
+                static LAST_UNKNOWN_DENY: std::sync::Mutex<Option<(i32, u64)>> = std::sync::Mutex::new(None);
+                {
+                    let mut last = LAST_UNKNOWN_DENY.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((last_uid, last_ts)) = *last {
+                        if last_uid == uid && ts.saturating_sub(last_ts) < 1 {
+                            return;
+                        }
+                    }
+                    *last = Some((uid, ts));
+                }
                 append_request_event(uid, package, decision, ts, cmd);
                 return;
             }
