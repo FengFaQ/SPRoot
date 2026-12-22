@@ -45,7 +45,6 @@ import com.sproot.manager.ui.pages.AuthPager
 import com.sproot.manager.ui.pages.BuiltinComponentsPager
 import com.sproot.manager.ui.pages.ColorPalettePager
 import com.sproot.manager.ui.pages.HomePager
-import com.sproot.manager.ui.pages.ModulePager
 import com.sproot.manager.ui.pages.PatchPager
 import com.sproot.manager.ui.pages.SettingsPager
 import com.sproot.manager.ui.theme.AppSettings
@@ -66,7 +65,7 @@ import kotlin.math.abs
 
 /** 主分页数量（首页 / 授权 / 模块 / 设置）。修补/刷入是首页触发的二级页，不是 Tab。 */
 private object MainPagerConfig {
-    const val PAGE_COUNT = 4
+    const val PAGE_COUNT = 3
 }
 
 /**
@@ -237,11 +236,6 @@ private fun MainScreen(
                         )
 
                         1 -> AuthPager(
-                            bottomInnerPadding = bottomInnerPadding,
-                            isCurrentPage = isCurrentPage,
-                        )
-
-                        2 -> ModulePager(
                             bottomInnerPadding = bottomInnerPadding,
                             isCurrentPage = isCurrentPage,
                         )

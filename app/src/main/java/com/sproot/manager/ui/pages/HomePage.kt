@@ -89,9 +89,8 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  * ```
  * Scaffold(GlassTopAppBar)                    ← 玻璃顶栏（progressiveBlur + rail 局部量）
  *  └─ LazyColumn(12dp 横向边距, 12dp 卡片间距, overscroll = null)
- *      ├─ WarningCard ×N                       ← 引擎/密钥/守护/失败态
  *      ├─ StatusCard                           ← 已激活绿卡 / 未修补·待刷入·失败大横幅
- *      ├─ InfoCard   管理器版本大横幅 + 设备信息卡 + 安全状态卡
+ *      ├─ InfoCard   设备信息卡（含管理器版本行）+ 安全状态卡
  *      └─ ActionLinks                          ← 修补内核 / 关于 SPRoot
  * ```
  *
@@ -160,7 +159,6 @@ fun HomePager(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        HomeWarnings(snapshot = snapshot)
                         StatusCard(snapshot = snapshot, onClick = onGoPatch)
                         InfoCard(snapshot = snapshot, modifier = Modifier.fillMaxWidth())
                         ActionLinks(
@@ -255,40 +253,11 @@ data class HomeSnapshot(
     }
 }
 
-/** 提示区：照 KSU 把「要用户注意的」放在状态卡上方，正常初始态用 Notice 而不是红。 */
-@Composable
-private fun HomeWarnings(snapshot: HomeSnapshot) {
-    if (!snapshot.loaded) return
-    // ① 引擎缺失/未加载（阻断修补）
-    val engine = snapshot.engine
-    if (engine == null || !engine.loaded) {
-        WarningCard(
-            message = "修补引擎未就绪：" + (engine?.detail ?: "无法读取引擎状态"),
-            level = WarningLevel.Error,
-        )
-    }
-    // ② 上次修补失败（错误常驻提示，详情在修补页）
-    if (snapshot.install.status == InstallState.Status.ERROR) {
-        WarningCard(
-            message = "上次修补失败：" + (snapshot.install.note ?: "详情见修补页"),
-            level = WarningLevel.Error,
-        )
-    }
-    // ⑤ AP 守护自启动失败（失败必须可见，不静默）
-    val daemon = snapshot.daemon
-    if (daemon != null && daemon.state == DaemonBootstrap.State.FAILED) {
-        WarningCard(
-            message = "AP 守护自启动失败：" + daemon.message,
-            level = WarningLevel.Error,
-        )
-    }
-}
-
 /**
  * 状态卡 —— 三分支与 KSU 同构：
- *  1. 已激活：彩色大卡 + 左上 22sp 状态 + 左下模式标签 + 右下 110dp 半透明大图标；
+ *  1. 已激活：彩色大卡 + 左上 22sp 状态 + 右下 110dp 半透明大图标（无 GKI 字符）；
  *  2. 失败：红卡 + [BasicComponent]（错误图标 + 原因）；
- *  3. 未修补/待刷入/失败：恢复 132dp 大横幅（22sp 状态 + 管理器/引擎版本 + GKI 标签 + 110dp 图标）。
+ *  3. 未修补/待刷入/失败：恢复 132dp 大横幅（22sp 状态 + 管理器/引擎版本 + 110dp 图标，无 GKI 字符）。
  */
 @Composable
 private fun StatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
@@ -336,12 +305,6 @@ private fun InactiveStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
                 )
             }
             Box(
-                modifier = Modifier.fillMaxSize().padding(16.dp, 10.dp),
-                contentAlignment = Alignment.BottomStart,
-            ) {
-                Text(text = "GKI", fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            }
-            Box(
                 modifier = Modifier.fillMaxSize().padding(16.dp, 14.dp),
                 contentAlignment = Alignment.TopStart,
             ) {
@@ -372,8 +335,6 @@ private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     val engineVersion = snapshot.engine?.version ?: "未加载"
     // 文案照抄 KSU 中文资源 R.string.home_working。
     val workingText = "工作中"
-    // SPRoot 只有 GKI 动态修补一种工作模式
-    val workingMode = "GKI"
 
     Row(
         modifier = Modifier
@@ -416,19 +377,6 @@ private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
                         } else {
                             Color(0xFF36D167)
                         },
-                    )
-                }
-                // 左下模式标签
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp, 10.dp),
-                    contentAlignment = Alignment.BottomStart,
-                ) {
-                    Text(
-                        text = workingMode,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
                     )
                 }
                 // 左上状态 + 版本行
@@ -486,35 +434,13 @@ private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
 @Composable
 private fun InfoCard(snapshot: HomeSnapshot, modifier: Modifier = Modifier) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 管理器版本大横幅：独立全宽卡片，修复此前只剩小号 InfoText、视觉上“消失”的问题。
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Symbol.Tags.toImageVector(weight = SymbolWeights.Medium),
-                    contentDescription = "管理器版本",
-                    modifier = Modifier.padding(end = 16.dp).size(36.dp),
-                    tint = colorScheme.primary,
-                )
-                Column {
-                    Text(
-                        text = "管理器版本",
-                        fontSize = 15.sp,
-                        color = colorScheme.onSurfaceVariantSummary,
-                    )
-                    Text(
-                        text = "${BuildConfig.VERSION_NAME}（${BuildConfig.BUILD_TYPE}）",
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.onSurface,
-                    )
-                }
-            }
-        }
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
+                InfoText(
+                    icon = MiuixIcons.Symbol.Tags.toImageVector(weight = SymbolWeights.Medium),
+                    title = "管理器版本",
+                    content = "${BuildConfig.VERSION_NAME}（${BuildConfig.BUILD_TYPE}）",
+                )
                 InfoText(
                     icon = MiuixIcons.Symbol.Processor.toImageVector(weight = SymbolWeights.Medium),
                     title = "内核",

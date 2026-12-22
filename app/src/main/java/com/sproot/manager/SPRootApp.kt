@@ -38,8 +38,15 @@ class SPRootApp : Application() {
         // 已部署但未运行 → 通过 root-exec 拉起 daemon。结果落 SharedPreferences，主页只读展示。
         // ① 全捕获：任何异常都不得冒泡到线程默认处理器/主线程。
         Thread {
-            runCatching { DaemonBootstrap.ensure(this, "cold_start") }
-                .onFailure { AppLog.warn("App", "冷启动自引导异常（不影响使用）：${it.message}") }
+            // 启动时仅在「未修补」状态主动请求 root / 自动配置；已修补状态由 init rc / 上次部署负责，
+            // 不在每次打开管理器时重复申请 root 权限。
+            val status = com.sproot.manager.core.InstallState.load(this).status
+            if (status == com.sproot.manager.core.InstallState.Status.UNPATCHED) {
+                runCatching { DaemonBootstrap.ensure(this, "cold_start_unpatched") }
+                    .onFailure { AppLog.warn("App", "冷启动 root 请求/自引导异常（不影响使用）：${it.message}") }
+            } else {
+                AppLog.info("App", "启动状态=${status.name}，跳过主动 root 请求")
+            }
         }.apply { isDaemon = true }.start()
     }
 }

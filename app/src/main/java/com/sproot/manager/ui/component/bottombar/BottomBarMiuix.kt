@@ -68,7 +68,7 @@ internal fun rememberNavigationBadge(
     index: Int,
     state: NavigationBadgeState,
 ): (@Composable () -> Unit)? {
-    if (index != BottomBarDestination.Auth.ordinal && index != BottomBarDestination.Module.ordinal) return null
+    if (index != BottomBarDestination.Auth.ordinal) return null
     val currentState by rememberUpdatedState(state)
     return remember(index) { { navigationBadgeFor(index, currentState)?.invoke() } }
 }
