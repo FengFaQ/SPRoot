@@ -23,7 +23,9 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AppSettings
 import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
+import top.yukonga.miuix.kmp.icon.symbol.OuterScreenApps
 import top.yukonga.miuix.kmp.icon.symbol.PrivacySecurity
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
 
@@ -162,6 +164,9 @@ internal fun badgeFor(index: Int, state: NavigationBadgeState): NavBadge? = when
     BottomBarDestination.Auth.ordinal ->
         state.pendingAuthCount.takeIf { it > 0 }?.let { NavBadge(it, BadgeTone.Alert) }
 
+    BottomBarDestination.Module.ordinal ->
+        state.moduleEnabledCount.takeIf { it > 0 }?.let { NavBadge(it, BadgeTone.Accent) }
+
     else -> null
 }
 
@@ -185,10 +190,11 @@ fun BottomBar(
 
 /**
  * 底部导航目的地。SPRoot 把 KSU 的「超级用户」换成「授权」（root 授权名单），
- * 其余为首页 / 设置；模块页已按人类要求移除。图标全部来自 miuix symbol 可变字重集。
+ * 其余三个（首页 / 模块 / 设置）一一对应。图标全部来自 miuix symbol 可变字重集。
  */
 enum class BottomBarDestination(val label: String, val icon: ImageVector) {
     Home("首页", MiuixIcons.Symbol.HomeScreen.toImageVector()),
     Auth("授权", MiuixIcons.Symbol.PrivacySecurity.toImageVector()),
+    Module("模块", MiuixIcons.Symbol.OuterScreenApps.toImageVector(weight = SymbolWeights.Max)),
     Setting("设置", MiuixIcons.Symbol.AppSettings.toImageVector()),
 }

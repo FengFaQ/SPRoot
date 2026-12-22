@@ -156,6 +156,7 @@ object PatchPipeline {
             startedAt = System.currentTimeMillis(),
             finishedAt = 0L,
             outputPath = null,
+            outputInternalPath = null,
             outputSha256 = null,
             outputBytes = 0L,
             initBootOutputPath = null,
@@ -881,6 +882,7 @@ object PatchPipeline {
                 },
                 running = false,
                 outputPath = exported.displayPath,
+                outputInternalPath = newBoot.absolutePath,
                 outputSha256 = outSha,
                 outputBytes = newBoot.length(),
                 initBootOutputPath = state.value.initBootOutputPath,
@@ -933,7 +935,7 @@ object PatchPipeline {
             busy.set(false)
             if (workDir != null) {
                 val failed = state.value.stage == PatchStage.FAILED
-                if (!failed) {
+                if (!failed && state.value.outputInternalPath == null) {
                     AppLog.info(TAG, "清理工作目录：${workDir.absolutePath}")
                     runCatching { workDir.deleteRecursively() }
                 } else {

@@ -52,6 +52,8 @@ import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.Capabilities
 import com.sproot.manager.core.EnginePhase
 import com.sproot.manager.core.Exporter
+import com.sproot.manager.core.DirectInstaller
+import com.sproot.manager.core.SecretStore
 import com.sproot.manager.core.PatchPipeline
 import com.sproot.manager.core.PatchStage
 import com.sproot.manager.core.PatchUiState
@@ -78,6 +80,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.Folder
 import top.yukonga.miuix.kmp.icon.symbol.Link
+import top.yukonga.miuix.kmp.icon.symbol.SystemUpdate
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -125,6 +128,33 @@ fun PatchPager(
     var showResetConfirm by remember { mutableStateOf(false) }
     var linkBusy by remember { mutableStateOf(false) }
     var linkStatus by remember { mutableStateOf<String?>(null) }
+    var rootAvailable by remember { mutableStateOf(false) }
+    var directRequested by remember { mutableStateOf(false) }
+    var directMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        Thread {
+            val k = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull() ?: return@Thread
+            rootAvailable = DirectInstaller.hasRoot(context, k)
+        }.start()
+    }
+    LaunchedEffect(state.stage, directRequested) {
+        if (directRequested && state.stage == PatchStage.DONE && !state.running) {
+            directRequested = false
+            directMsg = "正在写入 boot 分区…"
+            val path = state.outputInternalPath
+            Thread {
+                val k = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
+                val out = if (k == null || path == null) {
+                    DirectInstaller.Outcome(false, "自动认证不可用或产物路径缺失")
+                } else {
+                    DirectInstaller.install(context, k, path)
+                }
+                directMsg = out.message
+                if (!out.ok) AppLog.error("PatchUI", "直接安装失败：${out.message}")
+            }.start()
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) {
@@ -221,6 +251,18 @@ fun PatchPager(
                             onPickInitBoot = { initBootPicker.launch(arrayOf("*/*")) },
                             linkBusy = linkBusy,
                             linkStatus = linkStatus,
+                            rootAvailable = rootAvailable,
+                            directMsg = directMsg,
+                            onDirectInstall = {
+                                if (state.running) return@SelectImageCard
+                                directRequested = true
+                                if (state.stage == PatchStage.DONE) {
+                                    directMsg = "准备直接安装…"
+                                } else {
+                                    directMsg = "先修补，完成后自动写入 boot 分区…"
+                                    PatchPipeline.start(context)
+                                }
+                            },
                             onLinkPatch = {
                                 val input = android.widget.EditText(context).apply {
                                     hint = "https://…/boot.img"
@@ -344,6 +386,9 @@ private fun SelectImageCard(
     onPickInitBoot: () -> Unit,
     linkBusy: Boolean,
     linkStatus: String?,
+    rootAvailable: Boolean,
+    directMsg: String?,
+    onDirectInstall: () -> Unit,
     onLinkPatch: () -> Unit,
     onReset: () -> Unit,
 ) {
@@ -381,6 +426,20 @@ private fun SelectImageCard(
             startAction = {
                 Icon(
                     imageVector = MiuixIcons.Symbol.Link.toImageVector(),
+                    contentDescription = null,
+                    tint = colorScheme.onSurface,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+            },
+        )
+        BasicComponent(
+            title = if (rootAvailable) "直接安装" else "直接安装（未获得 root）",
+            summary = directMsg ?: if (rootAvailable) "修补完成后直接写入当前 boot 分区（重启生效）" else "仅在管理器具备 root 权限时可用",
+            enabled = rootAvailable && !state.running,
+            onClick = onDirectInstall,
+            startAction = {
+                Icon(
+                    imageVector = MiuixIcons.Symbol.SystemUpdate.toImageVector(),
                     contentDescription = null,
                     tint = colorScheme.onSurface,
                     modifier = Modifier.padding(end = 12.dp),

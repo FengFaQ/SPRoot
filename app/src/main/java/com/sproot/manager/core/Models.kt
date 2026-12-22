@@ -70,6 +70,8 @@ data class PatchUiState(
     val initBootBytes: Long = 0L,
     val workDir: String? = null,
     val outputPath: String? = null,
+    /** 本次修补产物的应用内真实路径（供 root 直接安装 dd 使用；成功后工作目录才清理）。 */
+    val outputInternalPath: String? = null,
     val outputSha256: String? = null,
     val outputBytes: Long = 0L,
     val kernelBytes: Long = 0L,

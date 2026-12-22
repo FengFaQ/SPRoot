@@ -594,9 +594,7 @@ fun ModulePager(
                         overscrollEffect = null,
                     ) {
                         if (modules.isEmpty()) {
-                            item {
-                                EmptyState(searchEmpty = false)
-                            }
+                            // 人类要求：模块页保留，但删除「尚未安装任何模块…点击右下角 + …」空态提示。
                         } else if (filtered.isEmpty()) {
                             item {
                                 EmptyState(searchEmpty = true)
