@@ -629,6 +629,7 @@ fn append_event(event: &AuthEvent) {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
+    let mut wrote = false;
     match OpenOptions::new()
         .create(true)
         .append(true)
@@ -640,8 +641,13 @@ fn append_event(event: &AuthEvent) {
         Ok(mut file) => {
             let _ = file.write_all(line.as_bytes());
             let _ = file.write_all(b"\n");
+            wrote = true;
         }
         Err(e) => warn!("[auth] audit log append failed: {e}"),
+    }
+    drop(_guard);
+    if wrote {
+        trim_log_if_needed();
     }
 }
 
