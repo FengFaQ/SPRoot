@@ -54,7 +54,7 @@ android {
         applicationId = "com.sproot.manager"
         minSdk = 26
         targetSdk = 37
-        // 版本号：源码基线 0.1.0-CI；APK workflow 每次新构建传 -PversionNameOverride=0.1.N-CI。
+        // 版本号：源码基线 0.1.0-CI；sproot-build.yml 每次新构建传 -PversionNameOverride=0.1.N-CI。
         val ciVersionName = providers.gradleProperty("versionNameOverride").orNull?.takeIf { it.isNotBlank() }
         val ciVersionCode = providers.gradleProperty("versionCodeOverride").orNull?.toIntOrNull()
         versionCode = ciVersionCode ?: 1

@@ -23,6 +23,7 @@
 | [06-verification.md](06-verification.md) | 验证记录：每一类验证怎么跑、当前输出、CI run 号 |
 | [07-session-2026-12-21.md](07-session-2026-12-21.md) | 继续对齐 KSU 授权/模块/主页；补全交互式 Root 询问（apd + 管理器）；修 artifact 过期与 release 浅克隆 |
 | [08-session-2026-12-21-whitelist-audit.md](08-session-2026-12-21-whitelist-audit.md) | 改为严格白名单（默认 deny、仅手动 allow）；管理器/守护/引擎/修补链安全审查修复与最终 APK |
+| [09-session-2026-12-22-ui-settings-versioning.md](09-session-2026-12-22-ui-settings-versioning.md) | 首页横幅、设置精简/内置组件页、自动配置与自动认证托管、0.1.x-CI 版本与 runN-code 编号、清理 GitHub 历史 |
 
 ## 怎么读
 
