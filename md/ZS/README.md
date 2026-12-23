@@ -114,3 +114,12 @@
 - `prune_modules_bounded(deadline)`：待卸载模块的 `uninstall.sh` 使用剩余预算（最多 60s），预算耗尽则跳过并 warn；`prune_modules()` 保持兼容。
 - Lua：`run_lua_bounded` 使用 mlua hook 每 10000 条指令检查截止时间，超时返回 Lua runtime error；`wait=false` 时放到后台线程异步执行；post-fs-data 与 post-mount 的 Lua 超时取自剩余预算，daemon 的 service 阶段不再阻塞主线程。`exec_stage_lua` 默认 60s 超时。
 - `v2-stable` → `d259f57`（`run44-1075`）。
+
+
+## 第七轮启动预算收尾（提交 1077–1078）
+
+- metamodule：`exec_mount_script_bounded`、`exec_metauninstall_script_bounded`、`exec_stage_script_bounded` 接受剩余预算；预算耗尽时跳过并 warn；`metauninstall.sh` 与 `exec_mount_script` 不再固定等 60 秒。原有未带 bounded 的入口保留 60 秒默认。
+- event：post-fs-data 的 metamodule mount 使用 `budget.timeout_for_script`；post-mount 通过 `run_stage_budgeted` 传预算给 metamodule 与 Lua。
+- `prune_modules_bounded` 的 metamodule 卸载脚本也受 deadline 约束。
+- 旧版本残留：`prune_modules` 开头清理 `modules/` 下符合 `<name>.old-<pid>-<nanos>` 的垃圾目录，删除失败仅 warn。
+- `v2-stable` → `40ecdbd`（`run45-1078`）。
