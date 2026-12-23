@@ -48,7 +48,6 @@ import gh  # noqa: E402
 LOCK = Path(__file__).resolve().parent.parent / "app" / "native.lock.json"
 
 
-# --------------------------------------------------------------------------- 下载
 class _StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
     """artifact zip 会 302 到 Azure Blob；把 Authorization 带过去会被拒。"""
 
@@ -102,7 +101,6 @@ def pick_file(blob: bytes, wanted: str) -> bytes:
     raise KeyError(f"zip 内没有 {wanted}，实际内容：{names}")
 
 
-# --------------------------------------------------------------------------- 子命令
 def cmd_list(args) -> int:
     token = gh.get_token()
     print(f"{'artifact':<34} {'run':<13} {'大小':>10}  过期  创建时间")
@@ -216,3 +214,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

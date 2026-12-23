@@ -57,22 +57,15 @@ import sys
 
 DEFAULT_ROOT = "app/src/main/java"
 
-# ── THREAD-1 ────────────────────────────────────────────────────────────────
-# 后台执行上下文出现标志
 BG_OPEN_RE = re.compile(r"\bThread\s*\{|Executors\.new\w+\(|\.execute\s*\{|CoroutineScope\(Dispatchers\.IO\)")
-# 主线程切回标志（出现即视为安全）
 MAIN_HOP_RE = re.compile(
     r"Looper\.getMainLooper\(\)|runOnUiThread|withContext\(\s*Dispatchers\.Main|"
     r"Handler\(\s*Looper\.getMainLooper\(\)|post\s*\{"
 )
 TOAST_RE = re.compile(r"Toast\.makeText\s*\(")
 
-# ── KEYABI-1 ────────────────────────────────────────────────────────────────
-# 48 字符来源：引擎回传的密钥
 KEYABI_SOURCE_RE = re.compile(r"lastRootKey\s*\(\s*\)")
-# 47 契约函数的调用（含链式 `?.let { kernelKeyOf(it) }` 形态）
 KEYABI_SINK_RE = re.compile(r"\b(?:kernelKeyOf|engineKeyOf)\s*\(")
-# 允许：中间有归一
 KEYABI_OK_RE = re.compile(r"normalizeEngineKey\s*\(")
 
 
@@ -103,13 +96,11 @@ def check_thread_toast(path: str) -> list:
     if lines is None:
         return problems
 
-    # 找每个 `Thread {` 或 `.execute {` 的起始行，配对到块结束（用花括号深度）。
     for start, raw in enumerate(lines):
         code = _strip_line_comment(raw)
         m = BG_OPEN_RE.search(code)
         if not m:
             continue
-        # 从 `{` 位置开始数深度，跟踪到配对的 `}`
         depth = 0
         started = False
         block = []
@@ -124,7 +115,6 @@ def check_thread_toast(path: str) -> list:
             block.append((i + 1, lines[i]))
             if started and depth <= 0:
                 break
-        # 在块内找 Toast，且之前没有主线程切回
         seen_main_hop = False
         for lineno, text in block:
             t = _strip_line_comment(text)
@@ -159,7 +149,6 @@ def check_engine_key_abi(path: str) -> list:
     if lines is None:
         return problems
 
-    # 组装「语句」：以行尾不是 , ( ?. ?: = + 且括号/花括号配平作为语句边界。
     stmt = []
     stmt_start = 0
     depth = 0
@@ -173,7 +162,6 @@ def check_engine_key_abi(path: str) -> list:
                 depth += 1
             elif ch in ")}]":
                 depth -= 1
-        # 语句是否结束：括号配平 且 行尾不是续行标记
         tail = code.rstrip()
         continues = bool(re.search(r"[,(\[=+.]$", tail)) or tail.endswith("?")
         if depth <= 0 and not continues:
@@ -194,8 +182,6 @@ def check_engine_key_abi(path: str) -> list:
     return problems
 
 
-# ── BUSY-1 ──────────────────────────────────────────────────────────────────
-# busy 标志（AtomicBoolean.compareAndSet 串行闸门）+ 同函数内的 try/finally 恢复
 BUSY_GATE_RE = re.compile(r"busy\.compareAndSet\s*\(\s*false\s*,\s*true\s*\)")
 BUSY_RELEASE_RE = re.compile(r"busy\.set\s*\(\s*false\s*\)")
 FUN_DECL_RE = re.compile(r"^\s*(?:private\s+|internal\s+|public\s+|protected\s+)?"
@@ -244,13 +230,12 @@ def check_busy_finally_coverage(path: str) -> list:
         return problems
     text = "\n".join(lines)
     if not BUSY_GATE_RE.search(text):
-        return problems  # 本文件不用 busy 闸门
+        return problems
     for fname, start, end in _extract_function_blocks(lines):
         body = lines[start:end + 1]
         body_text = "\n".join(body)
         if not BUSY_GATE_RE.search(body_text):
             continue
-        # 找 finally { 的行（该函数内）
         finally_line = None
         depth = 0
         j = 0
@@ -261,20 +246,13 @@ def check_busy_finally_coverage(path: str) -> list:
                 break
             j += 1
         if finally_line is None:
-            # 无 finally 模式：允许"每个非闸门 return 紧邻之前显式 busy.set(false)"
-            # （如 start() 的 early-return 分支）；检查每个 return 前 3 行内是否有释放。
             gate_line = None
             for k in range(0, len(body)):
                 if BUSY_GATE_RE.search(_strip_line_comment(body[k])):
                     gate_line = k
                     break
             for k in range(0, len(body)):
-                # 放行两类不持有闸门的 return：
-                # ① 闸门行自身的 compareAndSet 失败快速退出；
-                # ② 闸门行之后紧随的 if(!gate) 块内 return（compareAndSet 失败分支，
-                #    例如 start() 的 `if (current.running || !busy.compareAndSet(...)) return`）。
                 if gate_line is not None and k <= gate_line + 2:
-                    # 只放行闸门行与其 if 条件块（缩进更深且在闸门行后的前 2 行内）
                     if k == gate_line:
                         continue
                     gate_indent = len(body[gate_line]) - len(body[gate_line].lstrip())
@@ -293,7 +271,6 @@ def check_busy_finally_coverage(path: str) -> list:
                             % (fname, start + k + 1),
                         ))
             continue
-        # try { 的行（finally 之前最后一个 try）
         try_line = None
         for k in range(finally_line - 1, -1, -1):
             if re.search(r"(?:^|[=\(\)\s])try\s*\{", _strip_line_comment(body[k])):
@@ -305,8 +282,6 @@ def check_busy_finally_coverage(path: str) -> list:
                 "BUSY-1：函数 %s 使用 busy 闸门且有 finally，但找不到配对的 try 块" % fname,
             ))
             continue
-        # try 之前（函数头到 try_line）出现裸 return → 会跳过 finally，判 FAIL。
-        # 例外：闸门行自身（busy.compareAndSet 失败快速退出）不持有闸门，放行。
         gate_line = None
         for k in range(0, try_line):
             if BUSY_GATE_RE.search(_strip_line_comment(body[k])):
@@ -324,7 +299,6 @@ def check_busy_finally_coverage(path: str) -> list:
                     "修补/操作入口整个进程内锁死。修法：把这段逻辑挪进 try 内首个出口。"
                     % (fname, start + k + 1),
                 ))
-        # finally 块内必须有 busy.set(false)
         finally_text = "\n".join(body[finally_line:])
         if not BUSY_RELEASE_RE.search(finally_text):
             problems.append((
@@ -334,13 +308,10 @@ def check_busy_finally_coverage(path: str) -> list:
     return problems
 
 
-# ── EXPORT-1 / EXPORT-2 ─────────────────────────────────────────────────────
 EXPORT_CALL_RE = re.compile(r"Exporter\.exportToDownloads\s*\(")
-# 校验步骤的标志行（导出必须发生在最后一个校验之后）
 VERIFY_MARK_RE = re.compile(
     r"回读校验通过|checkAvb\s*\(|kernelReadbackSha\s*\(|verifyProduct\s*\("
 )
-# EXPORT-2：导出调用链上必须有权限检查（Exporter 自身或调用文件内）
 PERM_CHECK_RE = re.compile(
     r"needsLegacyStoragePermission|checkSelfPermission.*WRITE_EXTERNAL_STORAGE"
 )
@@ -368,8 +339,6 @@ def check_export_order_and_permission(path: str) -> list:
     if not export_lines:
         return problems
 
-    # EXPORT-2（文件级）：权限检查可以在调用文件内，也可以在 Exporter.kt 自身
-    # （needsLegacyStoragePermission 定义在那里，供调用方导出前查询）。
     def _has_perm_check(file_path, text_lines):
         return bool(PERM_CHECK_RE.search("\n".join(_strip_line_comment(l) for l in text_lines)))
 
@@ -385,7 +354,6 @@ def check_export_order_and_permission(path: str) -> list:
                 "必抛 SecurityException，且失败文案无法区分「缺权限」与其它 IO 失败。",
             ))
 
-    # EXPORT-1（仅针对流水线主文件 execute 函数）
     if not path.replace("\\", "/").endswith("core/PatchPipeline.kt"):
         return problems
     blocks = _extract_function_blocks(lines)
@@ -412,12 +380,8 @@ def check_export_order_and_permission(path: str) -> list:
     return problems
 
 
-# ── KEYFP-1 ─────────────────────────────────────────────────────────────────
-# 密钥指纹口径锚点 + 序列化完整性 + 记录点覆盖（真机 125 根因诊断，2026-11-13）
 FINGERPRINT_DEF_RE = re.compile(r"fun\s+fingerprintOf\s*\(")
-# InstallState 序列化 key（lead 补充 A：save/load 双向都要出现）
 KEYFP_PREFS_KEY = '"key_fingerprint"'
-# 记录点：markPatchedPendingFlash 调用处必须带 keyFingerprint 实参
 MARKPATCHED_CALL_RE = re.compile(r"InstallState\.markPatchedPendingFlash\s*\(")
 
 
@@ -460,7 +424,6 @@ def check_key_fingerprint_anchors(path: str) -> list:
             problems.append((0, "KEYFP-1：InstallState.kt 未持久化 \"key_fingerprint\"——"
                                 "修补密钥指纹从不落盘，KeyMatch 只能永远 NO_RECORD"))
         else:
-            # save() 与 load() 双向：各出现一次才算完整（lead 补充 A）
             save_zone = text[text.find("fun save("):text.find("fun markPatching(")]
             load_zone = text[text.find("fun load("):text.find("fun save(")]
             for side, zone in (("load()", load_zone), ("save()", save_zone)):
@@ -473,7 +436,6 @@ def check_key_fingerprint_anchors(path: str) -> list:
 
     if fname == "PatchPipeline.kt":
         for m in MARKPATCHED_CALL_RE.finditer(text):
-            # 调用体内（下一个平衡右括号前）必须出现 keyFingerprint = 实参
             call_start = m.start()
             i = text.find("(", call_start)
             depth = 0
@@ -520,7 +482,6 @@ def main(argv=None) -> int:
                 continue
             total += 1
             path = os.path.join(dirpath, name)
-            # 坏编码/读不了 → 明确 FAIL，不静默跳过（跳过 = 漏检 = 假绿）
             if _read_lines(path) is None:
                 bad += 1
                 print("%s:0: READ-1：无法按 UTF-8 读取（门禁无法判定，按失败处理）" % path)
@@ -539,7 +500,6 @@ def main(argv=None) -> int:
     return 0 if bad == 0 else 1
 
 
-# ───────────────────────────── 自检 ────────────────────────────────────────
 _GOOD_THREAD = """\
 package x
 fun ok(ctx: android.content.Context) {
@@ -575,7 +535,6 @@ fun bad() {
 }
 """
 
-# KEYFP 夹具（3 断言 × 正/负）；文件名决定触发哪条断言（用 _run_keyfp_snippet）
 _GOOD_FINGERPRINT = """\
 package x
 class SecretStore {
@@ -713,8 +672,6 @@ object Pipeline {
 }
 """
 
-# EXPORT 夹具：模拟 PatchPipeline 的形态（文件名不影响——检查走 path 参数），
-# 这里只测 EXPORT-2（权限检查）与 EXPORT-1（顺序），用 _run_snippet_export(path) 控制文件名。
 _GOOD_EXPORT_ORDER = '''\
 package x
 class Pipeline {
@@ -814,7 +771,6 @@ def _self_test() -> int:
             failures += 1
             print("     → 规则失效：%r 未被正确判定" % title)
 
-    # EXPORT-1/2：需要控制文件名，走独立夹具
     export_cases = [
         ("EXPORT-1 正样本：导出在全部校验之后",
          _GOOD_EXPORT_ORDER, "PatchPipeline.kt", "order", False),
@@ -842,7 +798,6 @@ def _self_test() -> int:
             failures += 1
             print("     → 规则失效：%r 未被正确判定" % title)
 
-    # KEYFP-1：3 断言 × 正/负（文件名决定触发哪条断言）
     keyfp_cases = [
         ("KEYFP-1 正样本：fingerprintOf 含 take(16)",
          _GOOD_FINGERPRINT, "SecretStore.kt", False),
@@ -880,3 +835,4 @@ def _self_test() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

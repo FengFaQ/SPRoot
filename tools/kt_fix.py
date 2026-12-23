@@ -42,7 +42,6 @@ import sys
 
 import ktlib
 
-# 委托属性 + State 工厂 → 委托后暴露的类型化值，不能再取 .xxxValue
 _STATE_DELEGATES = {
     "mutableIntStateOf": "intValue",
     "mutableLongStateOf": "longValue",
@@ -51,8 +50,6 @@ _STATE_DELEGATES = {
     "mutableStateOf": "value",
 }
 
-# androidx.compose.foundation.layout 里会被 Modifier/Composable 直接调用的名字。
-# 只收「同名符号在其它包极易混淆」也一并列出，因为补 import 前会先判重。
 _LAYOUT_NAMES = {
     "Arrangement",
     "Box",
@@ -110,19 +107,13 @@ _LAYOUT_NAMES = {
     "wrapContentWidth",
 }
 
-# WindowInsets 的运算符（`insets.only(...)` / `.union(...)` / `.exclude(...)`）。
-# 它们和同名数据类属性/局部变量无法区分（`app.exclude` 是属性不是函数），
-# 自动补 import 会误伤，因此只提示、不自动加，需要时用 add-import 显式指定。
 _MANUAL_ONLY = {"exclude", "only", "union", "consumeWindowInsets", "safeContent", "wrapContentSize"}
 
-# 这些名字太常见（`val width = ...` / `offset < 0L`），只有当它们以
-# `.name(` 的 Modifier 扩展形式出现、且文件内没有同名局部声明时才补 import。
 _SHADOWABLE = {"offset", "size", "width", "height", "padding"}
 
 _IMPORT_RE = re.compile(r"^import\s+([\w.`]+)\s*$", re.MULTILINE)
 
 
-# --------------------------------------------------------------------------- 通用
 
 
 def _targets(files: list[str]) -> list:
@@ -155,7 +146,6 @@ def _add_import_line(text: str, fqcn: str) -> tuple[str, bool]:
         return text, False
     start, end = span
     lines = text[start:end].split("\n")
-    # lines 里可能末位是空串（import 段末尾的换行）
     body = [ln for ln in lines if ln.startswith("import ")]
     tail = [ln for ln in lines if not ln.startswith("import ")]
     body.append(line)
@@ -164,7 +154,6 @@ def _add_import_line(text: str, fqcn: str) -> tuple[str, bool]:
     return text[:start] + rebuilt + text[end:], True
 
 
-# ------------------------------------------------------------------------ 子命令
 
 
 def cmd_int_value(args) -> int:
@@ -179,7 +168,6 @@ def _strip_value_suffix(args, factory: str, suffix: str) -> int:
     changed = 0
     for path in _targets(args.files):
         text = ktlib.read_text(path)
-        # 只认 `var x by remember { <factory>(` / `by remember(...) { <factory>(`
         names = set(
             re.findall(
                 rf"\b(?:var|val)\s+(\w+)\s+by\s+remember\s*(?:\([^)]*\))?\s*\{{\s*{factory}\s*\(",
@@ -234,8 +222,6 @@ def cmd_fix_import(args) -> int:
 
 
 def cmd_add_import(args) -> int:
-    # 守卫：这个子命令只会往单个/少数文件里补一条 import。默认全工程会把同一条
-    # import 塞进所有 .kt（实测一次误改 53 个无关文件），因此未指定目标时直接拒绝。
     if not args.files:
         print("== 补 import ==\n  拒绝执行：add-import 必须显式指定 --files（默认全工程会误伤所有文件）")
         return 2
@@ -288,13 +274,11 @@ def cmd_layout_imports(args) -> int:
         body = _strip_literals(_IMPORT_RE.sub("", text))
         missing: list[str] = []
         for name in sorted(_LAYOUT_NAMES):
-            # 已 import 过（任意包）就跳过，宁可漏补也不重叠
             if re.search(rf"^import\s+[\w.]*\.{re.escape(name)}\s*$", text, re.MULTILINE):
                 continue
             if name in _MANUAL_ONLY:
                 continue
             if name in _SHADOWABLE:
-                # 只认 `Modifier.xxx(` / `.xxx(` 这类扩展调用，并要求无同名局部声明
                 if re.search(rf"\b(?:val|var|fun)\s+{re.escape(name)}\b", body):
                     continue
                 if not re.search(rf"\.{re.escape(name)}\s*\(", body):
@@ -314,7 +298,6 @@ def cmd_layout_imports(args) -> int:
     return 0
 
 
-# --------------------------------------------------------------------------- 入口
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -355,3 +338,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

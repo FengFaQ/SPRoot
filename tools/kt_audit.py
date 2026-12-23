@@ -51,7 +51,6 @@ def check_forbidden(files: list[K.Path]) -> list[str]:
                     continue
                 if needle not in line:
                     continue
-                # 本文件里的定义不算引用
                 if base in declared and re.match(rf"\s*(?:@\w+[^\n]*\n\s*)*(?:private |internal |public )?fun\s+{base}\b", line):
                     continue
                 bad.append(f"{K.rel(f)}:{i}: 禁用 `{needle}` —— {why}")
@@ -74,7 +73,6 @@ def check_imports(files: list[K.Path], index: dict[str, set[str]]) -> list[str]:
                 if name not in index[pkg]:
                     bad.append(f"{K.rel(f)}: 无法解析 `import {full}`（包存在但缺少符号 `{name}`）")
             elif name != "*" and name[0].isupper():
-                # 可能是 package.name 形式（上层包里的类），尝试父包
                 parent, _, cls = pkg.rpartition(".")
                 if not (parent in index and cls in index[parent]):
                     bad.append(f"{K.rel(f)}: 无法解析 `import {full}`（包 `{pkg}` 不存在）")
@@ -91,7 +89,6 @@ def check_icons(files: list[K.Path], known: set[str]) -> list[str]:
         for name in sorted(used):
             if name not in known:
                 bad.append(f"{K.rel(f)}: 图标 `MiuixIcons.Symbol.{name}` 不存在")
-        # symbol import 与使用必须配对
         imported = {s.rsplit(".", 1)[-1] for s in K.import_symbols(src)
                     if ".icon.symbol." in s}
         for name in sorted(used - imported):
@@ -136,3 +133,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

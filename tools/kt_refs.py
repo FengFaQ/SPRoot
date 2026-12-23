@@ -26,7 +26,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ktlib import kotlin_files, read_text, rel, repo_root  # noqa: E402
 
-# 声明点的形态：fun / val / var / class / object / const val……
 DECL_PATTERNS = (
     r"\bfun\s+(?:<[^>]*>\s*)?(?:\w+\.)?{name}\s*\(",
     r"\b(?:val|var)\s+{name}\b",
@@ -98,7 +97,6 @@ def classify(line: str, name: str) -> str:
 
 def scan(files: list[Path], names: list[str], root: Path) -> dict[str, list[tuple[str, int, str, str]]]:
     """返回 {符号: [(相对路径, 行号, decl|ref, 行内容)]}。"""
-    # 只排除「标识符中间」的情形（`myXxx`），不排除扩展/成员调用的 `.xxx`
     word_res = {n: re.compile(r"(?<![\w])" + re.escape(n) + r"\b") for n in names}
     result: dict[str, list[tuple[str, int, str, str]]] = {n: [] for n in names}
     for path in files:
@@ -173,3 +171,4 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+

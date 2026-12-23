@@ -29,14 +29,10 @@ import ktlib as K
 
 PKG_RE = re.compile(r"^package\s+([\w.]+)", re.MULTILINE)
 IMPORT_RE = re.compile(r"^import\s+([\w.]+)(?:\s+as\s+(\w+))?", re.MULTILINE)
-# 只匹配「大写开头 + 紧跟 ( 或 <」的标识符：即构造/函数调用或泛型实参。
-# 这样能排除枚举常量、常量名等大量误报。
 IDENT_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*(?=[(<])")
 
-# 枚举体内部的常量声明：`EXPANDED,` / `EXPANDED;` —— 直接不参与匹配（上面已排除）
 ENUM_BODY_RE = re.compile(r"enum\s+class\s+\w+[^{]*\{([^}]*)\}", re.DOTALL)
 
-# Kotlin 关键字与内置类型/函数（大写开头的部分）
 KOTLIN_BUILTINS = {
     "Any", "Any?", "Array", "ArrayDeque", "Boolean", "BooleanArray", "Byte", "ByteArray",
     "Char", "CharArray", "CharSequence", "Comparable", "Double", "DoubleArray",
@@ -47,16 +43,13 @@ KOTLIN_BUILTINS = {
     "Set", "Short", "ShortArray", "String", "StringBuilder", "System", "Thread",
     "Throwable", "Triple",
     "Unit", "UInt", "ULong", "UShort", "UByte",
-    # 注解 / 内置声明
     "Composable", "Immutable", "Stable", "Preview", "Suppress", "Deprecated", "JvmStatic",
     "JvmField", "JvmOverloads", "JvmName", "Target", "Retention", "OptIn",
     "ReadOnlyComposable", "NonRestartableComposable", "DisposableEffect", "SideEffect",
     "TODO", "error",
-    # 常见常量
     "MAX_VALUE", "MIN_VALUE", "POSITIVE_INFINITY", "NEGATIVE_INFINITY", "NAN",
 }
 
-# 单字母 / 纯大写短名通常是泛型参数、枚举常量或日志 TAG
 SKIP_SHORT = re.compile(r"^[A-Z]{1,3}$")
 
 
@@ -76,7 +69,6 @@ def collect_context(files: list[Path]):
 
 def strip_noise(src: str) -> str:
     """去掉注释、字符串字面量与 enum 体，避免误报。"""
-    # enum class 的常量区（常量名后常跟构造参数，会被误判为函数调用）
     src = re.sub(
         r"(enum\s+class\s+\w+[^{]*\{)(.*?)(;|\n\s*(?:fun|val|var|companion|@))",
         lambda m: m.group(1) + " " + m.group(3),
@@ -101,7 +93,6 @@ def local_declarations(src: str) -> set[str]:
         src,
     ):
         names.add(m.group(1))
-    # enum 常量：`enum class X(...) : Y(...) { A(...), B(...) }` 里逗号/大括号后的首标识符
     for m in re.finditer(r"enum\s+class\s+\w+[^{]*\{([^;{}]*)", src, re.DOTALL):
         for entry in re.split(r",\s*(?![^()]*\))", m.group(1)):
             em = re.match(r"\s*([A-Z_a-z]\w*)", entry)
@@ -117,7 +108,6 @@ def check_file(f: Path, pkg_decls: dict[str, set[str]], global_names: set[str],
     pkg = m.group(1) if m else ""
     own = set(K.declared_symbols(src)) | local_declarations(src)
     imported = {i.group(2) or i.group(1).rsplit(".", 1)[-1] for i in IMPORT_RE.finditer(src)}
-    # 星号 import 覆盖整个包
     wildcard = {i.group(1) for i in IMPORT_RE.finditer(src) if i.group(1).endswith(".*")}
     same_pkg = pkg_decls.get(pkg, set())
     known = own | imported | same_pkg | global_names | KOTLIN_BUILTINS
@@ -128,11 +118,9 @@ def check_file(f: Path, pkg_decls: dict[str, set[str]], global_names: set[str],
         name = im.group(1)
         if name in known or SKIP_SHORT.match(name):
             continue
-        # 只关心「作为类型/函数/对象被使用」的位置：前面不是 `.`（成员访问）
         start = im.start()
         if start > 0 and body[start - 1] == ".":
             continue
-        # 排除 @Annotation 之外的装饰器名（已含在 known 的情况）
         if wildcard:
             continue
         line = src[: src.find(name, max(0, start))].count("\n") + 1 if verbose else 0
@@ -160,3 +148,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

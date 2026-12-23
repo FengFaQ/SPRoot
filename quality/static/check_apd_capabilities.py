@@ -66,13 +66,6 @@ import re
 import sys
 from pathlib import Path
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CLI 契约：子命令 → 其 clap about 文本中**稳定且唯一**的片段。
-#
-# ⚠️ 这些片段必须真实存在于 apd/src/cli.rs 的 doc-comment 里（`--verify-vs-source`
-#    会强制校验）。改动 apd 的 help 文案时，这里必须同步——否则门禁变红，这是
-#    刻意的：门禁不得悄悄与代码事实脱节。
-# ═══════════════════════════════════════════════════════════════════════════
 CLI_CONTRACT: dict[str, str] = {
     "module": "Manage APatch modules",
     "post-fs-data": "Trigger `post-fs-data` event",
@@ -90,10 +83,6 @@ CLI_CONTRACT: dict[str, str] = {
     "sepolicy": "MagiskPolicy - SELinux Policy Patch Tool",
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# 能力代号组：组内代号必须**全部**在场（互斥三态被削平即红）
-#   判定用子串存在性（见 code_present 的长注释：边界解析实测会假红）
-# ═══════════════════════════════════════════════════════════════════════════
 CAPABILITY_GROUPS: dict[str, dict] = {
     "avb-tri-state": {
         "codes": ["avb_ok", "avb_no_footer", "avb_unobservable"],
@@ -113,7 +102,6 @@ CAPABILITY_GROUPS: dict[str, dict] = {
     },
 }
 
-# 必须**不存在**的过期字面量（门禁不得再依赖已被删除的旧哨兵）
 FORBIDDEN_LEGACY: dict[str, str] = {
     "vbmeta_untouched": (
         "旧哨兵字面量已被 AVB 实测三态取代；若它重新出现在二进制里，说明 AVB 逻辑回退"
@@ -125,9 +113,6 @@ class EnvError(Exception):
     """用法/环境错误（非能力缺失）。"""
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# 底层判定
-# ───────────────────────────────────────────────────────────────────────────
 def read_elf(path: Path) -> bytes:
     if not path.is_file():
         raise EnvError(f"二进制不存在: {path}")
@@ -165,13 +150,9 @@ def has_code(data: bytes, code: str) -> bool:
     return code_present(data, code)
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# L1 / L2 静态层
-# ───────────────────────────────────────────────────────────────────────────
 def static_checks(data: bytes) -> list[tuple[str, bool, str]]:
     checks: list[tuple[str, bool, str]] = []
 
-    # ---- L1: CLI about 契约 ----
     for sub, about in CLI_CONTRACT.items():
         ok = about.encode() in data
         checks.append(
@@ -189,7 +170,6 @@ def static_checks(data: bytes) -> list[tuple[str, bool, str]]:
             )
         )
 
-    # ---- L2: 能力代号组 ----
     for group, spec in CAPABILITY_GROUPS.items():
         codes: list[str] = spec["codes"]
         present, missing = [], []
@@ -207,7 +187,6 @@ def static_checks(data: bytes) -> list[tuple[str, bool, str]]:
             )
         )
 
-    # ---- L3: 过期字面量不得复活 ----
     for legacy, why in FORBIDDEN_LEGACY.items():
         present = legacy.encode() in data
         checks.append(
@@ -223,14 +202,8 @@ def static_checks(data: bytes) -> list[tuple[str, bool, str]]:
     return checks
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# 门禁自洽性：脚本内嵌契约 vs apd/src/cli.rs 事实
-# ───────────────────────────────────────────────────────────────────────────
-# camel→kebab：PostFsData -> post-fs-data, RootExec -> root-exec
 CAMEL_SPLIT_RE = re.compile(r"[A-Z][a-z0-9]*|[A-Z]+(?![a-z])")
 
-# apd 的 Commands enum 变体名（Rust 标识符）→ 对外 CLI 名，与 clap 默认 kebab-case 一致
-# 注意：clap 对 PostFsData 生成 `post-fs-data`，对 UidListener 生成 `uid-listener`。
 def camel_to_kebab(name: str) -> str:
     parts = CAMEL_SPLIT_RE.findall(name)
     return "-".join(p.lower() for p in parts)
@@ -259,16 +232,13 @@ def parse_cli_source(cli_rs: Path) -> dict[str, str]:
 
     for line in block.splitlines():
         stripped = line.strip()
-        # 变体级 doc-comment：恰好 4 空格缩进的 `///`
         indent = len(line) - len(line.lstrip())
         if stripped.startswith("///") and indent == 4:
             pending.append(stripped[3:].strip())
             continue
         if stripped.startswith("///"):
-            # 字段级 doc（更深缩进）：不参与 about
             continue
         if stripped.startswith("#["):
-            # 属性行（#[command(...)] / #[arg(...)]）不打断 pending
             continue
         mm = re.match(r"^    ([A-Z][A-Za-z0-9]*)\s*(\{|,|$|\()", line)
         if mm:
@@ -304,7 +274,6 @@ def self_consistency_checks(source_cli_rs: Path) -> list[tuple[str, bool, str]]:
             )
         )
         if ok:
-            # 内嵌片段必须是源码 about 的子串
             frag_ok = about.lower() in actual[sub].lower()
             checks.append(
                 (
@@ -334,9 +303,6 @@ def self_consistency_checks(source_cli_rs: Path) -> list[tuple[str, bool, str]]:
     return checks
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# self-test：合成夹具，证明断言能变红
-# ───────────────────────────────────────────────────────────────────────────
 def _fake_elf(*chunks: bytes) -> bytes:
     return b"\x7fELF" + b"\x00" * 60 + b"\x00".join(chunks)
 
@@ -375,32 +341,24 @@ def self_test() -> int:
         else:
             print(f"[self-test] 坏样本 {label}: ✓ 变红（{len(failed)} 项，含 {must_fail}）")
 
-    # 坏样本 1：删掉 undeploy 子命令（模拟真实的「功能删除」回归）
     chunks = [c for c in _good_chunks() if c != CLI_CONTRACT["undeploy"].encode()]
     expect_fail("subcommand-undeploy-removed", _fake_elf(*chunks), "cli:undeploy")
 
-    # 坏样本 2：AVB 三态被削平成单一状态（回到不可证伪的假断言）
     collapsed = [
         c if c not in (b"avb_no_footer", b"avb_unobservable") else b"XXX"
         for c in _good_chunks()
     ]
     expect_fail("avb-tri-state-collapsed", _fake_elf(*collapsed), "capability:avb-tri-state")
 
-    # 坏样本 3：过期哨兵 vbmeta_untouched 复活
     revived = _good_chunks() + [b"vbmeta_untouched"]
     expect_fail("legacy-sentinel-revived", _fake_elf(*revived), "legacy:vbmeta_untouched")
 
-    # 坏样本 4：bootstate 代号缺失
     no_boot = [b"zzz" if c == b"boot_count" else c for c in _good_chunks()]
     expect_fail("bootstate-removed", _fake_elf(*no_boot), "capability:bootstate")
 
-    # 坏样本 5：三态之一被**删除**（不是改名）→ 组必须变红。
-    # 注意：本层用子串判定，改名成 avb_ok_extra 仍会命中 avb_ok —— 这是刻意接受的
-    # 假阴性（见 code_present 注释）；真实威胁是删除，故用删除来构造坏样本。
     dropped = [c for c in _good_chunks() if c != b"avb_unobservable"]
     expect_fail("avb-code-removed", _fake_elf(*dropped), "capability:avb-tri-state")
 
-    # 坏样本 6：多个子命令同时被删（整体能力退化）
     many = [
         c
         for c in _good_chunks()
@@ -419,7 +377,6 @@ def self_test() -> int:
     return 0
 
 
-# ───────────────────────────────────────────────────────────────────────────
 def report(checks: list[tuple[str, bool, str]], as_json: bool, binary: str | None) -> int:
     failed = [c for c in checks if not c[1]]
     if as_json:
@@ -489,3 +446,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

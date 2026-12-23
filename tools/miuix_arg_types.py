@@ -53,26 +53,18 @@ CACHE = K.repo_root() / "tools" / ".miuix_arg_types.json"
 JAVAP = MP.JAVAP
 GRADLE_HOME = MP.GRADLE_HOME
 
-# `C(ArrowPreference)N(title,modifier,…)` —— Compose 编译器写入的 source information
 N_RE = re.compile(r"C\((\w+)\)N\(([^)]*)\)")
-# descriptor: (Ljava/lang/String;Landroidx/…/BasicComponentColors;J)V
 DESC_RE = re.compile(r"^\s*descriptor: \((.*)\)", re.M)
-# 方法头。**必须允许 `-`**：Compose 编译器会给带默认值的 composable 改写成
-# `BadgedBox-XXXX(...)` 这种 mangled 名字，`\w+` 匹配不到，块边界就会错位，
-# 导致把上一个方法的 N(...) 和下一个方法的 descriptor 配对（实测 65/65 全错位）。
 METHOD_HEAD_RE = re.compile(r"^  public (?:static )?(?:final )?[\w.$\[\]]+ ([\w$-]+)\(", re.M)
 
-# 包装类型：类型名以 Colors 结尾的 miuix 颜色容器
 WRAPPER_SUFFIX = "Colors"
 
-# 期望是包装类型、实参却是裸 Color 的形状
 BARE_COLOR_PATTERNS = [
     re.compile(r"^(?:MiuixTheme\.)?colorScheme\.[A-Za-z_]\w*$"),
     re.compile(r"^(?:MiuixTheme\.)?colorScheme\.[A-Za-z_]\w*\.copy\s*\("),
     re.compile(r"^Color\s*\("),
     re.compile(r"^Color\.[A-Za-z]\w*$"),
 ]
-# 期望是 Color（JVM `J`）、实参却是包装类型工厂的形状（`BasicComponentDefaults.titleColor(...)` 等）
 WRAPPER_FACTORY_RE = re.compile(r"^[A-Z]\w*Defaults\.\w+\s*\(")
 
 
@@ -93,7 +85,6 @@ def split_descriptor(desc: str) -> list[str]:
             out.append(desc[i + 1 : j])
             i = j + 1
         elif c == "[":
-            # 数组：整个算一个参数，类型记为 `[<elem>`
             j = i + 1
             while j < n and desc[j] == "[":
                 j += 1
@@ -105,7 +96,7 @@ def split_descriptor(desc: str) -> list[str]:
                 out.append("[" + desc[j])
                 i = j + 1
         else:
-            out.append(c)  # 基本类型：I J F D Z B C S V
+            out.append(c)
             i += 1
     return out
 
@@ -116,7 +107,7 @@ def dot_type(jvm: str) -> str:
         return jvm
     if "/" in jvm:
         return jvm.replace("/", ".")
-    return jvm  # 基本类型单字符
+    return jvm
 
 
 def extract_from_jar(jar: Path) -> dict[str, list[list[list[str]]]]:
@@ -136,30 +127,21 @@ def extract_from_jar(jar: Path) -> dict[str, list[list[list[str]]]]:
     found: dict[str, list[list[list[str]]]] = {}
     seen: dict[str, set[tuple[tuple[str, str], ...]]] = {}
 
-    # 按方法块切：每个块以 "  public … Name(" 开头
     heads = list(METHOD_HEAD_RE.finditer(out))
     for idx, head in enumerate(heads):
         end = heads[idx + 1].start() if idx + 1 < len(heads) else len(out)
         block = out[head.start() : end]
-        # **必须按方法头名字挑 `C(name)N(…)`**，不能取块内第一个：一个方法块里还会
-        # 夹着它自己的 `private … $lambda$N(...)` 方法（那些方法不匹配 METHOD_HEAD_RE，
-        # 因为只匹配 public），其中也有 `C(...)N(...)`，先到先得会错配到邻函数。
-        # 带默认值的 composable 会被改写成 `BadgedBox-abc12`，比对时取 `-` 前的基名。
         base = head.group(1).split("-")[0]
         nm = re.search(r"C\(" + re.escape(base) + r"\)N\(([^)]*)\)", block)
-        # descriptor 也必须紧跟在方法头之后（第一个 descriptor 就是本方法的）
         dm = DESC_RE.search(block)
         if not nm or not dm:
             continue
         fn = base
         param_names = [p.split(":", 1)[0].strip() for p in nm.group(1).split(",")]
         param_types = split_descriptor(dm.group(1))
-        # 去掉尾部 Composer / int：`split_descriptor` 返回时已剥掉 `L`/`;`，
-        # Composer 的类型名是 `androidx/compose/runtime/Composer`（**不带前导 L**）。
         while param_types and param_types[-1] in {"I", "androidx/compose/runtime/Composer"}:
             param_types.pop()
         if len(param_names) != len(param_types):
-            # 对齐失败就跳过这个变体，不猜测
             continue
         pairs = [(n, dot_type(t)) for n, t in zip(param_names, param_types) if n]
         key = tuple(pairs)
@@ -227,7 +209,6 @@ def named_args(body: str) -> list[tuple[str, str]]:
             if m:
                 rest = body[m.end() :].lstrip()
                 if rest.startswith("=") and not rest.startswith("=="):
-                    # 取等号右边的表达式（到下一个顶层逗号为止）
                     start = m.end() + (len(body[m.end() :]) - len(rest)) + 1
                     j, d2 = start, 0
                     while j < n:
@@ -267,10 +248,8 @@ def is_wrapper_factory(expr: str) -> bool:
 
 def check_expr(expected: str, expr: str) -> str | None:
     """返回错误说明；None 表示没发现问题。"""
-    # 1) 期望包装类型，实参是裸 Color
     if expected.endswith(WRAPPER_SUFFIX) and is_bare_color(expr):
         return f"期望 `{expected}`，实参 `{expr}` 是 `Color`（要包一层，如 `…Defaults.titleColor(color)`）"
-    # 2) 期望 Color（JVM long = `J`），实参是包装类型工厂
     if expected == "J" and is_wrapper_factory(expr):
         return f"期望 `Color`（long），实参 `{expr}` 返回包装类型 `*Colors`（应传 `.color` 或直接传色值）"
     return None
@@ -283,7 +262,6 @@ def check_file(path: Path, types: dict, local: set[str]) -> list[str]:
         variants = types.get(fn)
         if not variants or fn in local:
             continue
-        # 参数名 -> 该名字在所有变体里出现过的类型集合
         by_name: dict[str, set[str]] = {}
         for v in variants:
             for name, typ in v:
@@ -293,7 +271,6 @@ def check_file(path: Path, types: dict, local: set[str]) -> list[str]:
                 expected_set = by_name.get(name)
                 if not expected_set:
                     continue
-                # 任一变体认为合法就算合法（重载解析交给编译器）
                 errs = [check_expr(t, expr) for t in expected_set]
                 if all(e is not None for e in errs) and errs:
                     problems.append(f"{K.rel(path)}:{line}: `{fn}({name} = …)` {errs[0]}")
@@ -324,7 +301,6 @@ def _call_bodies(src: str, fn: str):
 
 
 SELF_TEST_CASES = [
-    # (标题, 代码, 期望条数)
     (
         "bad-bare-color-to-wrapper",
         """package t
@@ -424,3 +400,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

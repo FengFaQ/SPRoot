@@ -77,9 +77,6 @@ def check_file(path):
                 i += 2
                 continue
             if c == "$" and nxt == "{":
-                # Kotlin 字符串模板 `${ ... }` 内部允许嵌套字符串/花括号（合法语法），
-                # 必须整体跳过，否则会被误判成"字符串提前闭合"（AuthRepository 的
-                # `${fields["uid"] ?: "?"}` 就是这种合法形态）。
                 depth = 1
                 i += 2
                 while i < n and depth > 0:
@@ -107,11 +104,7 @@ def check_file(path):
                 continue
             if c == '"':
                 in_str = False
-                # 真实事故形态：字符串闭合后**紧邻** `$` 或标识符（无运算符），
-                # 说明内层双引号没转义（`"$A 与 "$B" 均"` 会被切成 3 段）。
                 follow = src[i + 1] if i + 1 < n else ""
-                # 只认 ASCII 标识符/`$`：Kotlin 字符串模板里允许嵌套字符串
-                # （`"…${x ?: "默认值"}"`），中文紧邻是模板常见形态，不能误报。
                 if follow == "$" or follow == "_" or (follow.isascii() and follow.isalpha()):
                     problems.append(
                         (line, "string literal immediately followed by %r "
@@ -133,13 +126,6 @@ def check_file(path):
             continue
         if c == "/" and nxt == "*":
             in_block_comment = True
-            # 真实事故（2026-12-10，run 48479158002）：这里原本**没有**把深度置 1，
-            # 于是 KDoc 开头的 `/**` 只被当成"进入注释、深度 0"。KDoc 正文里写一句
-            # ``扫 `apd/**` 零命中`` 会再开一层（深度 1），结尾那个 `*/` 把深度减回 0
-            # —— 检查器认为注释正常收尾，而编译器认为 `/**` 还在开、`apd/**` 开到第 2
-            # 层、`*/` 只关到第 1 层，**整个文件的剩余部分都在注释里**，报
-            # `Syntax error: Unclosed comment.`。ci-static 当时是绿的，编译才红。
-            # 深度必须从 1 起步，才能与 Kotlin 的嵌套注释语义一致。
             block_depth = 1
             i += 2
             continue
@@ -152,7 +138,6 @@ def check_file(path):
             i += 1
             continue
         if c == "'":
-            # 字符字面量（'x' / '\n'）；Kotlin 的标签 'label@' 不会以 ' 结尾于 2 字符内
             j = i + 1
             closed = False
             steps = 0
@@ -209,7 +194,6 @@ def _check_source(src):
         os.unlink(path)
 
 
-# 自检用例：(名字, 源码, 期望是否有问题)
 SELF_TEST_CASES = [
     (
         "Kotlin 注释可嵌套：KDoc 里写 `apd/**` 会再开一层",
@@ -305,3 +289,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

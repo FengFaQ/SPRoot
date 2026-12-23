@@ -46,8 +46,6 @@ TEST_ATTR = re.compile(r"#\[test\]")
 FN_ATTR = re.compile(r"^\s*fn\s+([A-Za-z_][A-Za-z0-9_]*)")
 CFG_TEST_MOD = re.compile(r"^\s*#\[cfg\(test\)\]")
 
-# 剥离字符串字面量（含原始串）与注释后，代码里出现这些标识就意味着
-# **真的去摸系统**，而不是拿路径字符串做算术。
 DEVICE_IDENTIFIERS = [
     "getprop(",
     "setprop(",
@@ -67,7 +65,6 @@ DEVICE_IDENTIFIERS = [
     "/dev/block",
 ]
 
-# 只在 android target 下编译（CI 的 host job 里根本不存在）
 ANDROID_CFG = re.compile(r'cfg\(\s*target_os\s*=\s*"android"\s*\)')
 LINUX_OR_ANDROID_CFG = re.compile(r'cfg\(\s*any\([^)]*target_os\s*=\s*"linux"')
 
@@ -84,19 +81,16 @@ def strip_literals_and_comments(src: str) -> str:
     n = len(src)
     while i < n:
         ch = src[i]
-        # 行注释
         if ch == "/" and i + 1 < n and src[i + 1] == "/":
             while i < n and src[i] != "\n":
                 i += 1
             continue
-        # 块注释
         if ch == "/" and i + 1 < n and src[i + 1] == "*":
             i += 2
             while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
                 i += 1
             i += 2
             continue
-        # 普通字符串
         if ch == '"':
             i += 1
             while i < n:
@@ -109,7 +103,6 @@ def strip_literals_and_comments(src: str) -> str:
                 i += 1
             out.append(" ")
             continue
-        # 字符字面量：'x' 或 '\n'；生命周期 'static 不在此列
         if ch == "'":
             if i + 2 < n and src[i + 1] == "\\":
                 j = i + 2
@@ -123,7 +116,6 @@ def strip_literals_and_comments(src: str) -> str:
                 i += 3
                 out.append(" ")
                 continue
-            # 生命周期，原样跳过
             out.append(ch)
             i += 1
             continue
@@ -194,13 +186,6 @@ def classify(test: dict) -> tuple[str, str]:
     return "host", ""
 
 
-# ---------------------------------------------------------------------------
-# --gate：`cargo test` 已经进了 CI（apd.yml 的 "Unit tests (host)" 步），所以
-# "哪些测试在 host 上跑不了"从"一份观察"变成了"一份负债"。凡是不能在 CI 上跑
-# 的测试，都必须在这里**显式登记**并写明为什么 —— 新加一条碰真机的测试而忘了
-# 登记，本门禁就红；把一条测试从 device 修成 host 而忘了删登记，本门禁也红
-# （反向断言，防止清单腐化成"永远绿的白名单"）。
-# ---------------------------------------------------------------------------
 EXPECTED_NON_HOST: dict[str, str] = {
     "apd/src/deploy.rs::avb_probe_works_on_a_real_block_device": (
         "需要真实块设备：用 loop device 挂一个合成 AVB 镜像，因为生产代码读的是 "
@@ -286,25 +271,21 @@ def self_test() -> int:
         "body": 'fn f() { assert_eq!(validate_module_id("ok"), true); }',
     }
 
-    # 1. 只有已登记的那条 device 测试 → 必须绿
     code = gate([fake_device, fake_host], tmp, quiet=True)
     print("[1] 只含已登记 device 测试 → exit=%d（期望 0）" % code)
     if code != 0:
         problems += 1
 
-    # 2. 多一条未登记的 device 测试 → 必须红
     code = gate([fake_device, fake_stranger, fake_host], tmp, quiet=True)
     print("[2] 含未登记 device 测试 → exit=%d（期望 1）" % code)
     if code != 1:
         problems += 1
 
-    # 3. 清单里有、扫描结果里没有 → 必须红（防白名单腐化）
     code = gate([fake_host], tmp, quiet=True)
     print("[3] 登记项已消失 → exit=%d（期望 1）" % code)
     if code != 1:
         problems += 1
 
-    # 4. 分类器本身：字面量里的设备路径不算碰系统
     kind, _why = classify(
         {"body": 'fn f() { let p = Path::new("/data/adb/sproot/key"); assert!(p.ends_with("key")); }'}
     )
@@ -312,7 +293,6 @@ def self_test() -> int:
     if kind != "host":
         problems += 1
 
-    # 5. 分类器本身：真的 getprop 必须判 device
     kind, _why = classify({"body": 'fn f() { let p = getprop("sys.boot_completed"); }'})
     print("[5] 调 getprop(...) → 分类=%s（期望 device）" % kind)
     if kind != "device":
@@ -399,3 +379,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

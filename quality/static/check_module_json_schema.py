@@ -41,15 +41,7 @@ import os
 import re
 import sys
 
-# ═══════════════════════════════════════════════════════════════════════════
-# 冻结的字段集。**改动这里必须同时改**：
-#   ① `apd/src/module.rs::list_modules_json` 的 json! 字面量
-#   ② `docs/NEW-DOC-05-模块与守护方案.md` §3.1.1 的字段表
-#   ③ `app/src/main/java/com/sproot/manager/core/Modules.kt::ModuleInfo.fromMap`
-# 这是刻意的摩擦：契约变更必须三处同时动手，才不会出现「文档说 A、后端给 B、客户端读 C」。
-# ═══════════════════════════════════════════════════════════════════════════
 EXPECTED_KEYS: tuple[str, ...] = (
-    # v1.0（2026-11-08 冻结）
     "id",
     "name",
     "version",
@@ -58,13 +50,11 @@ EXPECTED_KEYS: tuple[str, ...] = (
     "description",
     "enabled",
     "update_pending",
-    # v1.1 增补（2026-12-09）：只做加法，v1.0 的 8 个键语义不变
     "metamodule",
     "remove",
     "action",
 )
 
-# v1.1 增补键 —— UI 的真实依赖点，单独强化：缺一个 UI 就会静默少一个功能。
 V11_KEYS: tuple[str, ...] = ("metamodule", "remove", "action")
 
 SNAKE_CASE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
@@ -72,9 +62,6 @@ SNAKE_CASE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
 DEFAULT_ROOT = "."
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# 源码抽取
-# ───────────────────────────────────────────────────────────────────────────
 def _read(path: str) -> str:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         return fh.read()
@@ -90,7 +77,6 @@ def extract_json_keys(rust_src: str) -> list[str]:
     at = rust_src.find("pub fn list_modules_json")
     if at < 0:
         raise ValueError("module.rs 里找不到 `pub fn list_modules_json`")
-    # 函数体结束：下一个顶层 `pub fn` / `#[cfg(test)]` / EOF
     rest = rust_src[at:]
     ends = [i for i in (
         rest.find("\npub fn ", 1),
@@ -102,7 +88,6 @@ def extract_json_keys(rust_src: str) -> list[str]:
     if j < 0:
         raise ValueError("list_modules_json 里找不到 `serde_json::json!({`")
     tail = body[j + len("serde_json::json!({"):]
-    # 用括号深度扫到块尾，只在深度 0 处取键
     depth = 1
     chunk_start = 0
     block = []
@@ -131,7 +116,6 @@ def extract_doc_keys(doc_src: str) -> list[str]:
     if not m:
         raise ValueError("文档里找不到 `#### 3.1.1` 小节")
     seg = doc_src[m.start():]
-    # 到下一个四段标题为止
     nxt = re.search(r"^####\s*3\.1\.2", seg, re.M)
     if nxt:
         seg = seg[: nxt.start()]
@@ -169,9 +153,6 @@ def extract_client_keys(kotlin_src: str) -> list[str]:
     return sorted(keys)
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# 断言
-# ───────────────────────────────────────────────────────────────────────────
 def schema_checks(
     rust_keys: list[str],
     doc_keys: list[str],
@@ -180,7 +161,6 @@ def schema_checks(
     checks: list[tuple[str, bool, str]] = []
     expected = list(EXPECTED_KEYS)
 
-    # MJ1 后端 emit 的键集
     missing = [k for k in expected if k not in rust_keys]
     extra = [k for k in rust_keys if k not in expected]
     dup = [k for k in set(rust_keys) if rust_keys.count(k) > 1]
@@ -196,7 +176,6 @@ def schema_checks(
     else:
         checks.append(("MJ1:apd-emit", True, f"后端 emit 的键集与期望一致（{len(expected)} 个）"))
 
-    # MJ2 文档表格
     doc_missing = [k for k in expected if k not in doc_keys]
     doc_extra = [k for k in doc_keys if k not in expected]
     if doc_missing or doc_extra:
@@ -209,7 +188,6 @@ def schema_checks(
     else:
         checks.append(("MJ2:doc-table", True, "§3.1.1 字段表与期望键集一致"))
 
-    # MJ3 客户端解析
     client_missing = [k for k in expected if k not in client_keys]
     if client_missing:
         checks.append(
@@ -218,7 +196,6 @@ def schema_checks(
     else:
         checks.append(("MJ3:client-parse", True, "客户端读取了每个契约键"))
 
-    # MJ4 命名风格（`versionCode` 是 v1.0 已冻结的驼峰例外，不能动）
     legacy_camel = {"versionCode"}
     bad_names = [k for k in expected if k not in legacy_camel and not SNAKE_CASE.match(k)]
     if bad_names:
@@ -232,7 +209,6 @@ def schema_checks(
             )
         )
 
-    # MJ5 v1.1 键必须有非空语义（防止有人加键却不给值 → 客户端读到 null 回退占位符）
     checks.append(
         (
             "MJ5:v11-present",
@@ -278,9 +254,6 @@ def run(root: str) -> int:
     return 0
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# self-test：证明断言能变红（否则「永远 PASS」等同没有门禁）
-# ───────────────────────────────────────────────────────────────────────────
 def self_test() -> int:
     good_rust = list(EXPECTED_KEYS)
     good_doc = list(EXPECTED_KEYS)
@@ -301,41 +274,35 @@ def self_test() -> int:
         else:
             print(f"[self-test] 坏样本 {label}: ✓ 变红（{must_fail}）")
 
-    # 1) 后端删掉 v1.1 的 remove → 客户端就再也分不清「已排期删除」
     expect_fail(
         "apd-drops-remove",
         schema_checks([k for k in good_rust if k != "remove"], good_doc, good_client),
         "MJ1:apd-emit",
     )
-    # 2) 后端多加一个未登记键（悄悄扩契约）
     expect_fail(
         "apd-adds-unregistered",
         schema_checks(good_rust + ["install_status"], good_doc, good_client),
         "MJ1:apd-emit",
     )
-    # 3) 后端重复 emit 同一个键（json! 允许，但等于契约歧义）
     expect_fail(
         "apd-duplicate-key",
         schema_checks(good_rust + ["enabled"], good_doc, good_client),
         "MJ1:apd-emit",
     )
-    # 4) 文档表格漏登记新键
     expect_fail(
         "doc-missing-metamodule",
         schema_checks(good_rust, [k for k in good_doc if k != "metamodule"], good_client),
         "MJ2:doc-table",
     )
-    # 5) 客户端不再解析 action → 按钮静默消失
     expect_fail(
         "client-drops-action",
         schema_checks(good_rust, good_doc, [k for k in good_client if k != "action"]),
         "MJ3:client-parse",
     )
-    # 6) 键名写成 camelCase（与 v1.0 冻结风格冲突）
     expect_fail(
         "naming-camel",
         schema_checks(good_rust, good_doc, good_client),
-        "__never__",  # 占位：下面用独立断言验证命名规则本身
+        "__never__",
     ) if False else None
     bad_naming = [k for k in ("updatePending",) if not SNAKE_CASE.match(k)]
     if not bad_naming:
@@ -343,7 +310,6 @@ def self_test() -> int:
     else:
         print(f"[self-test] 坏样本 naming-camel: ✓ 变红（{bad_naming} 不属于 snake_case）")
 
-    # 7) 抽取器本身要对真源码的形态成立 —— 用一段最小夹具验证括号深度扫描
     fixture = '''
 pub fn list_modules_json() -> Result<()> {
     modules.push(serde_json::json!({
@@ -384,3 +350,4 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+

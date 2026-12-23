@@ -66,9 +66,6 @@ import sys
 import zipfile
 from pathlib import Path
 
-# ───────────────────────────────────────────────────────────────────────────
-# 契约
-# ───────────────────────────────────────────────────────────────────────────
 REQUIRED_NATIVES = ["libapd.so", "libskrootpatch.so", "libmagiskboot.so", "libbusybox.so"]
 ALLOWED_ABI = "arm64-v8a"
 EM_AARCH64 = 183
@@ -85,20 +82,16 @@ REQUIRED_ASSETS = [
     "assets/apd-capabilities.txt",
 ]
 
-# 许可全文判据：(路径, 最小字节数, 必须出现的标题)
 LICENSE_FULLTEXT = [
     ("assets/licenses/LICENSE", 20000, "GNU AFFERO GENERAL PUBLIC LICENSE"),
     ("assets/licenses/AGPL-3.0.txt", 20000, "GNU AFFERO GENERAL PUBLIC LICENSE"),
     ("assets/licenses/GPL-3.0.txt", 30000, "GNU GENERAL PUBLIC LICENSE"),
 ]
 
-# NOTICE 必须覆盖的字样
 NOTICE_PHRASES = ["magiskboot", "SKRoot", "AGPL-3.0", "GPL-3.0"]
 
 OBSOLETE_ENTRIES = ["libskpatchjni.so"]
 
-# 内置模块组件在 APK 内的目录（`app/src/main/assets/builtin/` → `assets/builtin/`）。
-# 清单是 `app/builtin-components.json`，由 `--builtin` 传入；不传则跳过这一族断言。
 BUILTIN_PREFIX = "assets/builtin/"
 
 
@@ -114,7 +107,7 @@ def elf_machine(data: bytes) -> int | None:
     """返回 ELF e_machine；非 ELF 返回 None。仅依赖标准库。"""
     if len(data) < 20 or data[:4] != b"\x7fELF":
         return None
-    ei_data = data[5]  # 1 = little endian
+    ei_data = data[5]
     if ei_data == 1:
         return int.from_bytes(data[18:20], "little")
     if ei_data == 2:
@@ -122,9 +115,6 @@ def elf_machine(data: bytes) -> int | None:
     return None
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# 检查主体（对 zipfile.ZipFile 抽象，便于 self-test 用内存 zip）
-# ───────────────────────────────────────────────────────────────────────────
 def check_apk(
     zf: zipfile.ZipFile,
     expect_commit: str | None = None,
@@ -141,7 +131,6 @@ def check_apk(
         with zf.open(name) as fh:
             return fh.read()
 
-    # ── N. native 齐全 + 架构 ─────────────────────────────────────────────
     for lib in REQUIRED_NATIVES:
         entry = f"lib/{ALLOWED_ABI}/{lib}"
         if entry not in names:
@@ -164,7 +153,6 @@ def check_apk(
             ),
         )
 
-        # ── S. sha256 锁定（可选）────────────────────────────────────────
         if lock:
             want = _lock_sha(lock, lib)
             if want:
@@ -179,7 +167,6 @@ def check_apk(
                     ),
                 )
 
-    # 不得出现非 arm64-v8a 的 ABI
     other_abis = sorted(
         {
             n.split("/")[1]
@@ -197,7 +184,6 @@ def check_apk(
         ),
     )
 
-    # ── K. 作废旧名 ──────────────────────────────────────────────────────
     for old in OBSOLETE_ENTRIES:
         hits = [n for n in names if n.endswith("/" + old) or n == old]
         add(
@@ -206,7 +192,6 @@ def check_apk(
             f"APK 内出现已作废的 {old}" if hits else f"未出现已作废的 {old}",
         )
 
-    # ── A. 必需 asset ────────────────────────────────────────────────────
     for asset in REQUIRED_ASSETS:
         ok = asset in names
         add(
@@ -215,7 +200,6 @@ def check_apk(
             f"{asset} 在场" if ok else f"APK 缺少 {asset}（第三方声明/许可/元数据缺失）",
         )
 
-    # ── L. 许可全文 ──────────────────────────────────────────────────────
     for path, min_bytes, title in LICENSE_FULLTEXT:
         if path not in names:
             add(f"license-text:{path}", False, f"缺少 {path}")
@@ -239,7 +223,6 @@ def check_apk(
             ),
         )
 
-    # NOTICE 字样
     if "assets/NOTICE" in names:
         notice = read("assets/NOTICE").decode("utf-8", errors="replace")
         low = notice.lower()
@@ -254,10 +237,6 @@ def check_apk(
             ),
         )
 
-    # ── B. 内置模块组件随包（清单 ↔ APK 双向）──────────────────────────────
-    # 这两个 zip 是「设置 → 内置组件」的数据源：只入仓不进 APK 的话，运行时
-    # assets.open() 直接抛异常。故对清单里每个组件断言 APK 内有同名条目且
-    # sha256 与清单一致，再反向断言 assets/builtin/ 下没有未登记的 .zip。
     if builtin is not None:
         for comp in builtin:
             cid = comp.get("id") or "<无 id>"
@@ -307,7 +286,6 @@ def check_apk(
             ),
         )
 
-    # ── R. 随包 rc 模板结构 ──────────────────────────────────────────────
     if "assets/init.sproot.rc" in names:
         rc_text = read("assets/init.sproot.rc").decode("utf-8", errors="replace")
         try:
@@ -326,7 +304,6 @@ def check_apk(
                 ),
             )
 
-    # ── V. 版本一致性 ────────────────────────────────────────────────────
     if expect_commit:
         if "assets/apd-version.txt" not in names:
             add("version:commit", False, "缺 assets/apd-version.txt，无法校验 commit")
@@ -395,13 +372,9 @@ def _rc_checks(text: str):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod.check_text(text)
-    # 降级：至少要求关键行存在（弱化，但不会静默全绿）
     return [("rc:fallback", "service sproot-apd" in text, "降级检查 service 行")]
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# self-test：合成 APK 夹具
-# ───────────────────────────────────────────────────────────────────────────
 GOOD_RC = """\
 # 注释里故意写 oneshot / disabled —— 注释不得参与判定
 on post-fs-data
@@ -441,8 +414,8 @@ NOTICE_TEXT = (
 def _elf(machine: int = EM_AARCH64) -> bytes:
     b = bytearray(64)
     b[0:4] = b"\x7fELF"
-    b[4] = 2  # ELFCLASS64
-    b[5] = 1  # little endian
+    b[4] = 2
+    b[5] = 1
     b[18:20] = machine.to_bytes(2, "little")
     return bytes(b)
 
@@ -486,7 +459,6 @@ def self_test() -> int:
             cs = check_apk(zf, **kw)
         return cs, [n for n, ok, _ in cs if not ok]
 
-    # 正样本
     good = _build_apk(tmp / "good.apk")
     cs, failed = run(good, expect_commit="deadbeefcafe")
     if failed:
@@ -505,33 +477,29 @@ def self_test() -> int:
             problems.append(f"坏样本 {label}: 期望 {must_fail} 变红，实际 {failed}")
             print(f"[self-test] 坏样本 {label}: ✗ 未在 {must_fail} 变红（实际 {failed}）")
 
-    # 1. 缺 libapd.so
     expect_fail(
         "missing-apd-native",
         "native:libapd.so",
         apk_kwargs={"natives": {n: _elf() for n in REQUIRED_NATIVES if n != "libapd.so"}},
     )
 
-    # 2. x86-64 native 混入
     expect_fail(
         "wrong-arch-native",
         "native:libskrootpatch.so",
         apk_kwargs={
             "natives": {
                 **{n: _elf() for n in REQUIRED_NATIVES},
-                "libskrootpatch.so": _elf(62),  # EM_X86_64
+                "libskrootpatch.so": _elf(62),
             }
         },
     )
 
-    # 3. 多 ABI 混入
     expect_fail(
         "extra-abi",
         "native:abi-exclusive",
         apk_kwargs={"extra": {"lib/x86_64/libapd.so": _elf(62)}},
     )
 
-    # 4. 缺 NOTICE
     assets = {
         "assets/init.sproot.rc": GOOD_RC.encode(),
         "assets/licenses/NOTICE": NOTICE_TEXT,
@@ -544,44 +512,36 @@ def self_test() -> int:
     }
     expect_fail("missing-notice", "asset:assets/NOTICE", apk_kwargs={"assets": assets})
 
-    # 5. 许可文本是占位（过小）
     assets2 = dict(assets)
     assets2["assets/NOTICE"] = NOTICE_TEXT
-    assets2["assets/licenses/LICENSE"] = b"AGPL-3.0\n"  # 占位
+    assets2["assets/licenses/LICENSE"] = b"AGPL-3.0\n"
     expect_fail(
         "license-placeholder", "license-text:assets/licenses/LICENSE", apk_kwargs={"assets": assets2}
     )
 
-    # 6. 随包 rc 缺 service 真指令（注释在，指令没了）
     assets3 = dict(assets)
     assets3["assets/NOTICE"] = NOTICE_TEXT
     assets3["assets/init.sproot.rc"] = BAD_RC_NO_DIRECTIVES.encode()
     assets3["assets/licenses/LICENSE"] = AGPL_TEXT
     expect_fail("rc-missing-directives", "rc:structure", apk_kwargs={"assets": assets3})
 
-    # 7. 版本错配
     expect_fail("commit-mismatch", "version:commit", expect_commit="DEADBEEF")
 
-    # 8. 作废旧名残留
     expect_fail(
         "obsolete-lib",
         "obsolete:libskpatchjni.so",
         apk_kwargs={"extra": {"lib/arm64-v8a/libskpatchjni.so": _elf()}},
     )
 
-    # 9. sha256 锁定漂移
     lock = {"apd": {"target": "libapd.so", "sha256": "0" * 64}}
     expect_fail("lock-drift", "lock:libapd.so", lock=lock)
 
-    # 10. 缺 libbusybox.so（apd deploy step 3 的源；缺了模块脚本全跑不起来）
     expect_fail(
         "missing-busybox-native",
         "native:libbusybox.so",
         apk_kwargs={"natives": {n: _elf() for n in REQUIRED_NATIVES if n != "libbusybox.so"}},
     )
 
-    # ── 内置组件随包（B 族）──────────────────────────────────────────────
-    # 先证明「配了清单的正样本」是绿的：否则下面两条坏样本的变红说明不了任何事。
     builtin_zip = b"PK\x03\x04builtin-payload"
     builtin_manifest = [
         {"id": "mountify", "file": "app/src/main/assets/builtin/x.zip", "sha256": sha256_of(builtin_zip)}
@@ -597,7 +557,6 @@ def self_test() -> int:
         f"[self-test] 正样本 APK（含内置组件）: {len(cs)} 条断言, 失败 {len(failed)}"
     )
 
-    # 11. 清单里登记了，但 APK 没打进 zip
     expect_fail(
         "missing-builtin-zip",
         "builtin:mountify",
@@ -605,7 +564,6 @@ def self_test() -> int:
         builtin=builtin_manifest,
     )
 
-    # 12. assets/builtin/ 下有清单未登记的 zip（私货）
     stray_manifest = [
         {"id": "x", "file": "app/src/main/assets/builtin/x.zip", "sha256": sha256_of(builtin_zip)}
     ]
@@ -632,7 +590,6 @@ def self_test() -> int:
     return 0
 
 
-# ───────────────────────────────────────────────────────────────────────────
 def report(checks: list[tuple[str, bool, str]], as_json: bool, apk: str | None) -> int:
     failed = [c for c in checks if not c[1]]
     if as_json:
@@ -728,3 +685,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

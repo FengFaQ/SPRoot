@@ -30,7 +30,6 @@ CACHE = K.repo_root() / "tools" / ".miuix_params.json"
 JAVAP = Path(r"D:\dsh\.111\toolchain\jdk\jdk-21.0.13.1+2\bin\javap.exe")
 GRADLE_HOME = Path(r"D:\dsh\.111\gradle-home")
 
-# C(Name)N(...) —— Kotlin metadata 里的函数签名表
 N_RE = re.compile(r"\bC\((\w+)\)N\(([^)]*)\)")
 CALL_RE = re.compile(r"\b(\w+)\s*\(")
 NAME_RE = re.compile(r"[A-Za-z_]\w*")
@@ -65,7 +64,6 @@ def extract_from_jar(jar: Path) -> dict[str, list[list[str]]]:
             p = p.strip()
             if not p:
                 continue
-            # Kotlin metadata 写作 `name:type`，取冒号前的名字
             name = p.split(":", 1)[0].strip()
             if name:
                 params.append(name)
@@ -104,7 +102,6 @@ def load_cache() -> dict[str, list[list[str]]]:
     raw = json.loads(CACHE.read_text(encoding="utf-8"))
     out: dict[str, list[list[str]]] = {}
     for fn, value in raw.items():
-        # 兼容旧缓存（单签名列表）
         if value and isinstance(value[0], str):
             out[fn] = [list(value)]
         else:
@@ -201,7 +198,6 @@ def main() -> int:
         variants = params.get(fn)
         if not variants or fn in local:
             continue
-        # 只要具名参数能完整落进任意一个重载变体，就认为合法（Kotlin 的重载解析由编译器做）
         allowed_sets = [set(v) for v in variants]
         hint = " / ".join(", ".join(v[:6]) for v in variants[:2])
         for path, line, body in call_sites(files, fn):
@@ -216,3 +212,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

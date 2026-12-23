@@ -35,14 +35,11 @@ from pathlib import Path
 
 REPO_SLUG = "FengFaQ/SPRoot"
 PUSH_URL = f"https://github.com/{REPO_SLUG}.git"
-# github.com 的 443 在本机会间歇性 TCP 超时（api.github.com 却正常），故留一条代理回退路径。
-# 两条都走 http.extraheader 注入 token，不需要任何交互式凭据。
 PUSH_URL_FALLBACK = f"https://gh-proxy.org/https://github.com/{REPO_SLUG}.git"
 ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.github.com"
 
 
-# --------------------------------------------------------------------------- 基础设施
 def sh(args: list[str], timeout: int = 900) -> subprocess.CompletedProcess:
     return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
 
@@ -77,7 +74,6 @@ def auth_git(token: str) -> list[str]:
     return ["-c", "credential.helper=", "-c", f"http.extraheader=AUTHORIZATION: basic {basic}"]
 
 
-# --------------------------------------------------------------------------- 子命令
 def _push_once(url: str, branch: str, token: str, extra: list[str]) -> subprocess.CompletedProcess:
     cmd = ["git", *auth_git(token), *extra, "push", url, branch]
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900)
@@ -204,7 +200,6 @@ def cmd_logs(args) -> int:
         return 1
 
     zf = zipfile.ZipFile(io.BytesIO(blob))
-    # 每条错误行 + 它前面两行，拼成上下文块
     err_pat = re.compile(
         r"(^e: |error:|FAILED|FAILURE|Caused by:|Exception|Unresolved reference|"
         r"> Task .* FAILED|\*\*\* What went wrong)", re.I)
@@ -247,7 +242,6 @@ def _strip_log_prefix(line: str) -> tuple[str, str]:
     return body.rstrip(), (m.group(1) if m else line)
 
 
-# Kotlin 编译器诊断：`e: file:///…/X.kt:12:34 message` / `w: file://…`
 _KT_DIAG = None
 
 
@@ -266,7 +260,6 @@ def _extract_diagnostics(lines: list[str]) -> tuple[list[tuple[str, int, int, st
         if not m:
             continue
         path = m.group("path")
-        # 归一化到仓库相对路径，方便直接点开
         idx = path.find("/app/src/")
         rel = path[idx + 1:] if idx >= 0 else path
         rels[path] = rel
@@ -314,7 +307,6 @@ def cmd_errors(args) -> int:
         print("日志里没有 Kotlin 诊断（可能是脚本/配置类失败，用 `gh.py logs` 看原始输出）")
         return 0
 
-    # 去重：同一 (文件,行,列,消息) 只留一条
     seen, uniq = set(), []
     for d in all_diags:
         key = (d[1], d[2], d[3], d[4])
@@ -414,3 +406,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

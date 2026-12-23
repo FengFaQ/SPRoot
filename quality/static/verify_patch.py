@@ -67,9 +67,7 @@ PHASE_ENUM = {
 REQUIRED_HOOKS = ["do_execve", "filldir64", "compat_filldir", "avc_denied", "audit_log_start"]
 KP_RESIDUE_MARKERS = [b"kpimg", b"KernelPatch", b"kpatch", b"supercall"]
 
-results = []  # (check_id, status, message)
-# 「未校验」台账：(check_id, 原因)。与 results 分离存放，便于汇总单列计数——
-# 目的是让「什么都没验」这件事在结论里显形，而不是被 SKIP/PASS 混在一起看不见。
+results = []
 unverified = []
 
 
@@ -220,9 +218,6 @@ def check_report(report, sha_in, size_in, sha_out, size_out, key):
                 record("V6", "FAIL", "hidden_dir_prefix(%r) != root_key[0:16](%r)"
                        % (hidden_prefix, key[:16]))
     else:
-        # 引擎 build_report 自 task-8 起会写顶层 root_key，所以「走到这里」=
-        # 要么是旧引擎产物、要么字段被删/为空。此时 V3 的 root_key 一致性与 V6 前缀
-        # 一致性**无从校验**；记 WARN 并登记未校验台账，避免静默 SKIP 后仍整体 PASS。
         record_unverified(
             "V6",
             "无法校验 hidden_dir_prefix：report 缺可用 root_key 且未传 --key"
@@ -241,7 +236,6 @@ def check_report(report, sha_in, size_in, sha_out, size_out, key):
             return len(v.strip()) > 0
         return False
 
-    # 优先：顶层 hooks[] 明细（P1 修复后，2026-11-08）→ 强断言
     if isinstance(detail, list) and detail:
         by_group = {}
         for h in detail:
@@ -275,7 +269,6 @@ def check_report(report, sha_in, size_in, sha_out, size_out, key):
         else:
             record("V4", "PASS", "hooks[] 明细齐全（%d 组，resolved true=%d / false=%d；五组必备 hook 地址与 bytes 有效，false 组均有 reason）"
                    % (len(by_group), n_true, n_false))
-        # embed_key.patch_offset == root_key_region（若都提供）
         for e in em:
             po = e.get("patch_offset")
             try:
@@ -343,7 +336,6 @@ def check_key_embedding(out, key, hooks, root_key_region=None):
         return
     record("V2", "PASS", "产物中存在 %d 字节密钥窗口，出现 %d 次，偏移 %s"
            % (len(window), len(hits), [hex(i) for i in hits[:5]]))
-    # V-05a：优先用 report.root_key_region（引擎聚合形态给出的密钥区文件偏移）精确核对
     if root_key_region is not None:
         try:
             off = int(root_key_region, 0) if isinstance(root_key_region, str) else int(root_key_region)
@@ -356,7 +348,6 @@ def check_key_embedding(out, key, hooks, root_key_region=None):
                 record("V2", "FAIL", "密钥窗口偏移 %s 与 report.root_key_region %s 不一致"
                        % ([hex(h) for h in hits], hex(off)))
             return
-    # V-05：弱断言，仅当 report 提供 file_offset 时才可精确核对
     offsets = []
     for h in hooks:
         if not isinstance(h, dict):
@@ -398,25 +389,12 @@ def check_diff(in_bytes, out_bytes):
         record("V4", "PASS", "总改动 %d 字节在阈值内（≤256KB）" % total)
 
 
-# ---------------------------------------------------------------------------
-# V8（R3 静态自证）：do_execve hook 必须落在 syscall 汇聚点。
-# 背景见 lead 裁决（B' 假设）：hook 若落到非汇聚点（瘦包装/冷函数），
-# 提权会静默 125 且镜像看起来一切正常。本组断言**纯静态、无需 root**：
-#   ① report.do_execve_hook 存在且 hook_addr 是合法 b 指令落位
-#   ② new_bytes 是合法 AArch64 b 指令，且跳转目标落回 report 声明的 cave/落位区
-#   ③ ★ bl 交叉验证：__arm64_sys_execve 解析地址处第一条 bl 的目标 == do_execve
-#      hook_addr —— 这是"hook 的一定是汇聚点"的真正自证
-#      （v6.1 调用链 SYSCALL_DEFINE3(execve) → do_execve → do_execveat_common：
-#       引擎 hook 的是 do_execveat_common，而 __arm64_sys_execve 经 do_execve
-#       尾调/tail-call 到 common；bl 目标一致性 = 汇聚点同一性的静态证据）。
-# report 缺 do_execve_hook 字段 → WARN（旧引擎产物兼容，不硬红）。
-# ---------------------------------------------------------------------------
 def _arm64_b_target(addr, insn):
     """b（op=0b000101）或 bl（op=0b100101）的跳转目标；其余返回 None。
     注意 bl 是 bits[31:26]==0b100101（0x94 或 0x97 都可能是 bl：负偏移时高字节
     含符号位扩展，(insn>>24)==0x94 只能匹配正偏移 —— 必须按 26 位 opcode 判）。"""
     op = insn >> 26
-    if op == 0x05 or op == 0x25:   # 0b000101=b/b.cond 前缀 / 0b100101=bl
+    if op == 0x05 or op == 0x25:
         imm = insn & 0x03FFFFFF
         if imm & (1 << 25):
             imm -= (1 << 26)
@@ -467,10 +445,6 @@ def check_do_execve_hook_consistency(out_bytes, report):
            "hook_addr=0x%X（%s）处是合法 b → 0x%X%s"
            % (hook_addr, sym, tgt, "（== cave）" if cave is not None else ""))
 
-    # ③ 分支交叉验证：__arm64_sys_execve → do_execve → hook 落位。
-    #    v6.1 调用链可以是 bl 或尾调 b；链的最后一跳必须就是 hook_addr。
-    #    缺末跳、末跳不是 hook_addr、中间分支不符或前 64 条指令无分支都 FAIL，
-    #    不再以 WARN 降级成 PASS。
     chain = hook.get("call_chain") or []
     if not chain:
         record("V8", "WARN",
@@ -490,7 +464,6 @@ def check_do_execve_hook_consistency(out_bytes, report):
         record("V8", "WARN",
                "call_chain 仅有 hook 自身：无调用方可交叉验证（不宣称 PASS）")
         return
-    # 逐级验证：从当前级入口前 64 条指令找第一条 b/bl，其目标必须等于下一级地址。
     for i in range(len(chain) - 1):
         cur, nxt = chain_addrs[i], chain_addrs[i + 1]
         if not (0 <= cur < len(out_bytes) - 4) or not (0 <= nxt < len(out_bytes)):
@@ -498,9 +471,9 @@ def check_do_execve_hook_consistency(out_bytes, report):
             return
         branch_target = None
         limit = min(64 * 4, len(out_bytes) - cur - 4)
-        for k in range(0, limit + 1, 4):   # 前 64 条指令内找第一条 b/bl
+        for k in range(0, limit + 1, 4):
             w = int.from_bytes(out_bytes[cur + k:cur + k + 4], "little")
-            if (w >> 26) in (0x05, 0x25):   # b = 0b000101, bl = 0b100101
+            if (w >> 26) in (0x05, 0x25):
                 branch_target = _arm64_b_target(cur + k, w)
                 break
         if branch_target is None:
@@ -566,9 +539,6 @@ def check_kp_residue(out_bytes, apk_scan=False):
         record("V7", "PASS", "产物未命中 kpimg/preset/supercall 特征字串")
 
 
-# --------------------------------------------------------------------------
-# ELF 产物断言（G-02 门禁证据：arm64 引擎 exec / JNI 两种形态）
-# --------------------------------------------------------------------------
 PT_LOAD, PT_DYNAMIC, PT_INTERP, PT_TLS = 1, 2, 3, 7
 DT_NULL, DT_NEEDED, DT_STRTAB = 0, 1, 5
 EM_AARCH64, EM_X86_64 = 0xB7, 0x3E
@@ -698,14 +668,12 @@ def check_elf(path, expect_symbols=None, elf_form=None):
     except ValueError as exc:
         record("ELF", "FAIL", "%s：%s" % (name, exc))
         return
-    # ELF1 架构
     if info["machine"] == EM_AARCH64:
         record("ELF1", "PASS", "%s：ELF64-LSB AArch64（e_machine=0xB7）" % name)
     elif info["machine"] == EM_X86_64:
         record("ELF1", "FAIL", "%s：e_machine=0x3E(x86-64)，**不能**在 Android arm64 上运行" % name)
     else:
         record("ELF1", "FAIL", "%s：e_machine=0x%X 非 AArch64(0xB7)" % (name, info["machine"]))
-    # ELF2 静态性 / 依赖
     interp = [p for p in info["phdrs"] if p["type"] == PT_INTERP]
     dyn = [p for p in info["phdrs"] if p["type"] == PT_DYNAMIC]
     tls = [p for p in info["phdrs"] if p["type"] == PT_TLS]
@@ -727,19 +695,16 @@ def check_elf(path, expect_symbols=None, elf_form=None):
     else:
         record("ELF2", "FAIL" if not is_jni else "WARN",
                "%s：含 **宿主** 解释器 PT_INTERP=%s（非 Android linker），不能在 Android 上执行" % (name, ipath))
-    # ELF3 可执行位（exec 形态要求；JNI .so 不要求）
     if is_jni:
         record("ELF3", "PASS", "%s：mode=%03o（JNI .so 由 dlopen 加载，不要求可执行位）" % (name, mode))
     elif mode & 0o111:
         record("ELF3", "PASS", "%s：mode=%03o 含可执行位" % (name, mode))
     else:
         record("ELF3", "FAIL", "%s：mode=%03o 无可执行位（exec 形态不可运行）" % (name, mode))
-    # ELF4 TLS 对齐（信息项：静态 C++ 常见 p_align=0x40）
     if tls:
         record("ELF4", "PASS", "%s：PT_TLS 存在，p_align=0x%X（信息项）" % (name, tls[0]["align"]))
     else:
         record("ELF4", "PASS", "%s：无 PT_TLS（信息项，不阻断）" % name)
-    # ELF5 导出符号（JNI：必须含 Java_* 入口）
     if expect_symbols:
         syms = _elf_symbols(data, info["phdrs"])
         missing = [x for x in expect_symbols if x not in syms]
@@ -747,7 +712,6 @@ def check_elf(path, expect_symbols=None, elf_form=None):
             record("ELF5", "FAIL", "%s：缺少必需导出符号 %s（System.loadLibrary/调用会失败）" % (name, missing))
         else:
             record("ELF5", "PASS", "%s：导出符号齐全 %s" % (name, expect_symbols))
-    # ELF6 形态（jni=ET_DYN 且非静态；exec=静态 ET_EXEC 不可被 dlopen 依赖）
     if elf_form == "jni":
         if info["type"] != 3:
             record("ELF6", "FAIL", "%s：JNI 形态要求 ET_DYN（实际 etype=0x%X）" % (name, info["type"]))
@@ -765,13 +729,6 @@ def check_elf(path, expect_symbols=None, elf_form=None):
           % (etype, bool(interp), bool(dyn), needed or "[]", sha))
 
 
-# --------------------------------------------------------------------------
-# 样本集加载（task-10：samples/manifest.json）
-# 清单格式：
-# {"schema":1,"samples":[{"id":"meizu21-stock","in":".../kernel","out":".../kernel.patched",
-#   "report":".../report.json","ndjson":"...","key":null,"note":"来源/版本"}]}
-# 路径可为相对（相对清单文件所在目录）或绝对。
-# --------------------------------------------------------------------------
 def _repo_root():
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -827,9 +784,6 @@ def resolve_samples(manifest_path, selector):
     } for s in wanted]
 
 
-# --------------------------------------------------------------------------
-# 配对校验主体
-# --------------------------------------------------------------------------
 def verify_pair(inp, outp, report_path=None, key=None, ndjson=None, quiet=False):
     for p in (inp, outp):
         if not p or not os.path.isfile(p):
@@ -850,7 +804,6 @@ def verify_pair(inp, outp, report_path=None, key=None, ndjson=None, quiet=False)
     print("in : %s (%d B) sha256=%s" % (inp, len(in_bytes), sha_in))
     print("out: %s (%d B) sha256=%s" % (outp, len(out_bytes), sha_out))
 
-    # ---- V1 等长 / 确实改动 ----
     if len(in_bytes) != len(out_bytes):
         record("V1", "FAIL", "产物与原厂不等长：in=%d out=%d（SK 产物必须严格等长）"
                % (len(in_bytes), len(out_bytes)))
@@ -861,13 +814,11 @@ def verify_pair(inp, outp, report_path=None, key=None, ndjson=None, quiet=False)
     else:
         record("V1", "PASS", "in/out sha256 不同，产物确有改动")
 
-    # ---- V5 Image 头（原厂输入与产物都必须可解析，防「拿压缩体当输入」） ----
     print("  [V5-in ] 原厂输入头：")
     check_image_header(in_bytes)
     print("  [V5-out] 修补产物头：")
     check_image_header(out_bytes)
 
-    # ---- report ----
     hooks = []
     root_region = None
     report_loaded = False
@@ -885,7 +836,6 @@ def verify_pair(inp, outp, report_path=None, key=None, ndjson=None, quiet=False)
                 key = root_key
             hooks = report.get("hook_table") or []
 
-    # ---- 密钥 ----
     if report_loaded and auth_mode == "manager_uid":
         if not isinstance(manager_uid, int) or manager_uid <= 0:
             record("V2", "FAIL", "manager_uid 模式 report.manager_uid 非法：%r" % (manager_uid,))
@@ -900,9 +850,6 @@ def verify_pair(inp, outp, report_path=None, key=None, ndjson=None, quiet=False)
         else:
             check_key_embedding(out_bytes, key, hooks, root_region)
     elif report_loaded:
-        # 有 report 却没有可用 root_key：引擎自 task-8 起必写该字段，走到这里说明
-        # report 来自旧引擎或字段被删/为空。V2 密钥内嵌**本次无从校验**，必须可见，
-        # 不能静默 SKIP 后让汇总整体 PASS（空断言隐身）。
         record_unverified(
             "V2",
             "密钥内嵌未校验：report 存在但没有可用 root_key，且未传 --key"
@@ -911,19 +858,15 @@ def verify_pair(inp, outp, report_path=None, key=None, ndjson=None, quiet=False)
     else:
         record("V2", "SKIP", "未提供 report 也未传 --key，跳过密钥内嵌检查")
 
-    # ---- 差异区段 ----
     if len(in_bytes) == len(out_bytes):
         check_diff(in_bytes, out_bytes)
 
-    # ---- V8 do_execve hook 静态自证（R3）----
     if report_loaded:
         check_do_execve_hook_consistency(out_bytes, report)
 
-    # ---- NDJSON ----
     if ndjson:
         check_ndjson(ndjson)
 
-    # ---- KP 残留 ----
     check_kp_residue(out_bytes)
     return print_summary(quiet)
 
@@ -939,7 +882,6 @@ def print_summary(quiet=False):
     skips = [r for r in results if r[1] == "SKIP"]
     print("\n汇总：PASS=%d WARN=%d SKIP=%d FAIL=%d"
           % (len(results) - len(fails) - len(warns) - len(skips), len(warns), len(skips), len(fails)))
-    # 「什么都没验」必须可见：单列未校验断言，避免沉默 SKIP 被汇总 PASS 掩盖。
     if unverified:
         ids = sorted({cid for cid, _ in unverified})
         print("⚠ 未校验断言 %d 项（%s）：以下断言本次**没有执行实质比对**，"
@@ -957,11 +899,6 @@ def print_summary(quiet=False):
     return 0
 
 
-# --------------------------------------------------------------------------
-# Android boot.img 头断言（原始 boot.img 基线；样本 samples/meizu21/boot.img）
-# 参考 AOSP bootimg.h：magic "ANDROID!"、kernel_size@0x08、ramdisk_size@0x10、
-# page_size@0x24、header_version@0x28；v1/v2 追加字段；v3/v4 头布局不同。
-# --------------------------------------------------------------------------
 BOOT_MAGIC = b"ANDROID!"
 VENDOR_BOOT_MAGIC = b"VNDRBOOT"
 GZIP_MAGIC = b"\x1f\x8b"
@@ -984,7 +921,6 @@ def check_bootimg(path):
     if size < 0x660:
         record("BI1", "FAIL", "%s：文件过小（%d B），不是 boot.img" % (name, size))
         return
-    # BI1 magic
     if data[:8] == VENDOR_BOOT_MAGIC:
         record("BI1", "FAIL", "%s：这是 vendor_boot.img（VNDRBOOT），不是 boot.img" % name)
         return
@@ -993,7 +929,6 @@ def check_bootimg(path):
         return
     record("BI1", "PASS", "%s：magic=ANDROID!（header 前 8B 可读）" % name)
 
-    # BI2 header version / page size
     hdr_ver = _u32(data, 0x28)
     if hdr_ver >= 3:
         header_size = _u32(data, 0x14)
@@ -1022,7 +957,6 @@ def check_bootimg(path):
         record("BI2", "PASS", "%s：header=%s，header_size=0x%X，page_size=%d"
                % (name, kv, header_size, page_size))
 
-    # BI3 kernel 段范围
     koff = page_size * ((header_size + page_size - 1) // page_size)
     if kernel_size == 0:
         if ramdisk_size > 0:
@@ -1042,7 +976,6 @@ def check_bootimg(path):
     record("BI3", "PASS", "%s：kernel 段 off=0x%X size=%d sha256=%s"
            % (name, koff, kernel_size, ksha))
 
-    # BI4 kernel 是否未压缩 arm64 Image（决定能否直接喂引擎，TBD-8）
     if len(kernel) >= 0x3C:
         magic = int.from_bytes(kernel[0x38:0x3C], "little")
         img_size = int.from_bytes(kernel[0x10:0x18], "little")
@@ -1059,7 +992,6 @@ def check_bootimg(path):
     else:
         record("BI4", "FAIL", "%s：kernel 段长度 %d < 0x3C，无法校验 Image 头" % (name, len(kernel)))
 
-    # BI5 文件页对齐 / 分区式整镜像
     aligned = (size % page_size == 0)
     if aligned:
         record("BI5", "PASS", "%s：文件大小 %d 按 page_size=%d 对齐（%d 页）"
@@ -1067,7 +999,6 @@ def check_bootimg(path):
     else:
         record("BI5", "WARN", "%s：文件大小 %d 未按 page_size=%d 对齐（尾部余 %d B）"
                % (name, size, page_size, size % page_size))
-    # BI6 其余段信息
     info = ["ramdisk_size=%d" % ramdisk_size, "kernel_off=0x%X" % koff,
             "os_version=0x%08X" % _u32(data, 0x10 if hdr_ver >= 3 else 0x2C)]
     if hdr_ver >= 2 and size > 0x674:
@@ -1111,7 +1042,6 @@ def check_bootimg_diff(orig_path, new_path, partition_size=None):
     print("\n[BOOTIMG-DIFF] orig=%s (%d B)" % (orig_path, len(a)))
     print("               new =%s (%d B)  sha256=%s" % (new_path, len(b), hashlib.sha256(b).hexdigest()[:32]))
 
-    # RB1 长度：严格等长 & == 分区大小
     if len(a) != len(b):
         record("RB1", "FAIL", "产物与原厂不等长：orig=%d new=%d（AVB footer/分区布局必坏）" % (len(a), len(b)))
     elif partition_size and len(a) != partition_size:
@@ -1120,7 +1050,6 @@ def check_bootimg_diff(orig_path, new_path, partition_size=None):
         record("RB1", "PASS", "产物与原厂严格等长（%d B%s），满足分区布局约束"
                % (len(a), "，== 分区大小" if partition_size else ""))
 
-    # RB2 AVB footer 逐字节保留
     fa, fb = _avb_footer(a), _avb_footer(b)
     if not fa or not fb:
         record("RB2", "FAIL", "AVB footer 缺失（orig=%s new=%s）；产物必须保留 AVBf footer"
@@ -1133,7 +1062,6 @@ def check_bootimg_diff(orig_path, new_path, partition_size=None):
         record("RB2", "PASS", "AVB footer（末 64B）逐字节保留：v%s, original_image_size=%d, vbmeta_offset=%d, vbmeta_size=%d"
                % (fa["version"], fa["original_image_size"], fa["vbmeta_offset"], fa["vbmeta_size"]))
 
-    # RB3 内嵌 vbmeta 逐字节保留（digest 不动的充分条件）
     if fa and fb and not fa.get("bad_range") and not fb.get("bad_range"):
         va = a[fa["vbmeta_offset"]:fa["vbmeta_offset"] + fa["vbmeta_size"]]
         vb = b[fb["vbmeta_offset"]:fb["vbmeta_offset"] + fb["vbmeta_size"]]
@@ -1143,7 +1071,6 @@ def check_bootimg_diff(orig_path, new_path, partition_size=None):
             record("RB3", "PASS", "内嵌 vbmeta 逐字节保留（%d B, sha256=%s）→ boot hash digest 不变"
                    % (len(va), hashlib.sha256(va).hexdigest()[:32]))
 
-    # RB4 bootimg 头结构一致 + RB5 段校验
     try:
         ha = _parse_bootimg_header(a)
         hb = _parse_bootimg_header(b)
@@ -1195,21 +1122,7 @@ def _parse_bootimg_header(data):
             "kernel_size": kernel_size, "ramdisk_size": ramdisk_size}
 
 
-# --------------------------------------------------------------------------
-# --self-test：合成夹具自检（门禁的「门禁」）
-#
-# 背景（docs/HANDOFF-2026-11-08.md:153-155）：AVB-3 曾写成永远 PASS 的空断言，
-# 比没有断言更危险——CI 全绿而产线在裸奔。因此本模式的铁律是：
-#   每一条断言都必须同时给出
-#     (a) 正样本：断言必须记 PASS（证明断言真的会绿）
-#     (b) 负样本：断言必须记 FAIL/WARN（证明断言真的会红）
-#   任意一条的负样本没变红 → 该断言已退化成「永远 PASS」→ 本模式退出码非 0。
-# 夹具全部在内存中合成（struct 手工拼 arm64 Image 头 / bootimg 头 / AVB footer），
-# 不依赖 samples/ 里的大文件，CI 上零外部数据即可真跑。
-# --------------------------------------------------------------------------
-SELFTEST_KEY = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefghijkl"  # 48 位 [A-Za-z0-9]
-# 注意：这里**不加**模块级 assert——自检常量写错不应让 --help / 真实校验路径也崩。
-# 长度/字符集由自检自身的「夹具健全性」用例把关（见 _self_test_body 开头）。
+SELFTEST_KEY = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefghijkl"
 
 _IMAGE_MAGIC_BYTES = struct.pack("<I", ARM64_IMAGE_MAGIC)
 
@@ -1285,17 +1198,16 @@ def _mk_bootimg(orig_kernel, new_kernel=None, ramdisk=b"", avb=True, page_size=4
         total += page_size
     buf = bytearray(total)
     buf[0:8] = BOOT_MAGIC
-    struct.pack_into("<I", buf, 0x08, len(kernel))      # kernel_size
-    struct.pack_into("<I", buf, 0x0C, len(ramdisk))     # ramdisk_size
-    struct.pack_into("<I", buf, 0x14, hdr_size)         # header_size
-    struct.pack_into("<I", buf, 0x28, hdr_ver)          # header_version
+    struct.pack_into("<I", buf, 0x08, len(kernel))
+    struct.pack_into("<I", buf, 0x0C, len(ramdisk))
+    struct.pack_into("<I", buf, 0x14, hdr_size)
+    struct.pack_into("<I", buf, 0x28, hdr_ver)
     koff = n_kernel_pages * page_size
     buf[koff:koff + len(kernel)] = kernel
     roff = (n_kernel_pages + n_kpages) * page_size
     if ramdisk:
         buf[roff:roff + len(ramdisk)] = ramdisk
     if avb:
-        # AVB footer 在**文件末 64 字节**（可能落在末页中间），后面是零填充
         vbmeta_off = (n_kernel_pages + n_kpages + n_rpages) * page_size
         vbmeta = b"AVB0" + b"\xAB" * 60
         buf[vbmeta_off:vbmeta_off + len(vbmeta)] = vbmeta
@@ -1330,12 +1242,10 @@ def _mk_elf(e_type=2, e_machine=EM_AARCH64, phdrs=(), interp=None, needed=None,
     phentsize = 56
     shentsize = 64
 
-    # 程序头数量在构造过程中才确定（PT_LOAD 最后补），所以先按**上界**预留表槽位，
-    # 收尾时再按真实数量回填并收缩。上界 = PT_LOAD + 可选 interp/TLS/DYNAMIC + 调用方给的。
     max_phnum = 1 + (1 if interp is not None else 0) + (1 if with_tls else 0) \
         + (1 if needed is not None else 0) + len(phdrs)
     blob = bytearray(ehsize + phentsize * max_phnum)
-    ph_entries = []      # (p_type, p_flags, p_offset, p_vaddr, p_filesz, p_memsz, p_align)
+    ph_entries = []
 
     def _append(data, align=8):
         while len(blob) % align:
@@ -1344,13 +1254,11 @@ def _mk_elf(e_type=2, e_machine=EM_AARCH64, phdrs=(), interp=None, needed=None,
         blob.extend(data)
         return off
 
-    # PT_INTERP
     if interp is not None:
         raw = interp.encode("utf-8") + b"\x00"
         off = _append(raw, 1)
         ph_entries.append((PT_INTERP, 4, off, off, len(raw), len(raw), 1))
 
-    # PT_TLS（信息项：ELF4 读 p_align）
     if with_tls:
         off = _append(b"\x00" * 16, 16)
         ph_entries.append((PT_TLS, 4, off, off, 16, 16, tls_align))
@@ -1358,20 +1266,15 @@ def _mk_elf(e_type=2, e_machine=EM_AARCH64, phdrs=(), interp=None, needed=None,
     dyn_off = dyn_size = 0
     dynstr_off = 0
     if needed is not None:
-        # .dynstr：DT_NEEDED 的名字
         dynstr = bytearray(b"\x00")
         name_offs = []
         for i, nm in enumerate(needed):
             name_offs.append(len(dynstr))
             dynstr.extend(nm.encode("ascii") + b"\x00")
         dynstr_off = _append(bytes(dynstr), 1)
-        # PT_DYNAMIC 条目：DT_NEEDED ×N + DT_STRTAB + DT_NULL
         ents = []
         for i, _nm in enumerate(needed):
             ents.append(struct.pack("<QQ", DT_NEEDED, name_offs[i]))
-        # DT_STRTAB 的 vaddr 必须能被 _dynamic_needed 的 v2o 解析：
-        # v2o 依赖 PT_LOAD 的 vaddr 区间。此夹具用 vaddr == 文件偏移（恒等映射），
-        # 由下方 PT_LOAD 覆盖整个文件保证。
         ents.append(struct.pack("<QQ", DT_STRTAB, dynstr_off))
         ents.append(struct.pack("<QQ", DT_NULL, 0))
         dyn = b"".join(ents)
@@ -1379,14 +1282,9 @@ def _mk_elf(e_type=2, e_machine=EM_AARCH64, phdrs=(), interp=None, needed=None,
         dyn_size = len(dyn)
         ph_entries.append((PT_DYNAMIC, 6, dyn_off, dyn_off, dyn_size, dyn_size, 8))
 
-    # 额外程序头（调用方给的 (p_type, p_align)）
     for p_type, p_align in phdrs:
         ph_entries.append((p_type, 4, 0, 0, 0, 0, p_align))
 
-    # ---- section headers：.dynsym / .dynstr / .shstrtab ----
-    # 注意：_elf_symbols 通过 .dynsym 的 sh_link 找 dynstr，因此符号名必须放在
-    # **section 指向的那张串表**里。needed 与 symbols 要两份独立串表（DT_STRTAB
-    # 那份只服务 DT_NEEDED 名），所以这里单独建 symbol 串表，不复用 needed 的表。
     e_shoff = 0
     e_shnum = 0
     e_shstrndx = 0
@@ -1397,8 +1295,6 @@ def _mk_elf(e_type=2, e_machine=EM_AARCH64, phdrs=(), interp=None, needed=None,
             sym_name_off[nm] = len(symstr)
             symstr.extend(nm.encode("ascii") + b"\x00")
         symstr_off = _append(bytes(symstr), 1)
-        # .dynsym 每项 24B：st_name u32 / st_info u8 / st_other u8 / st_shndx u16 /
-        #                    st_value u64 / st_size u64；第 0 项是保留的空符号。
         syms = [struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0)]
         for nm in symbols:
             syms.append(struct.pack("<IBBHQQ", sym_name_off[nm], 0x12, 0, 1, 0x1000, 0))
@@ -1409,44 +1305,38 @@ def _mk_elf(e_type=2, e_machine=EM_AARCH64, phdrs=(), interp=None, needed=None,
         n_dynstr = len(shstr); shstr.extend(b".dynstr\x00")
         n_shstr = len(shstr); shstr.extend(b".shstrtab\x00")
         shstr_off = _append(bytes(shstr), 1)
-        secs = [b"\x00" * shentsize]   # [0] NULL section
-        # [1] .dynsym：sh_type=11(SHT_DYNSYM)，sh_link=2 指向 .dynstr，entsize=24
+        secs = [b"\x00" * shentsize]
         secs.append(struct.pack("<IIQQQQIIQQ", n_dynsym, 11, 0, 0, sym_off, sym_size,
                                 2, 0, 1, 24))
-        # [2] .dynstr：sh_type=3(SHT_STRTAB)
         secs.append(struct.pack("<IIQQQQIIQQ", n_dynstr, 3, 0, 0, symstr_off, len(symstr),
                                 0, 0, 1, 0))
-        # [3] .shstrtab
         secs.append(struct.pack("<IIQQQQIIQQ", n_shstr, 3, 0, 0, shstr_off, len(shstr),
                                 0, 0, 1, 0))
         e_shoff = _append(b"".join(secs), 8)
         e_shnum = len(secs)
         e_shstrndx = 3
 
-    # ---- PT_LOAD 覆盖整个文件：_dynamic_needed 的 v2o() 靠 PT_LOAD 把 DT_STRTAB
-    #      的 vaddr 折回文件偏移；本夹具令 vaddr == 文件偏移（恒等映射）。----
     ph_entries.insert(0, (PT_LOAD, 5, 0, 0, len(blob), len(blob), 0x1000))
 
-    # ---- ELF 头 ----
     ident = bytearray(16)
     ident[0:4] = magic
     ident[4] = e_ident_class
     ident[5] = e_ident_data
-    ident[6] = 1          # EI_VERSION
-    ident[7] = 0          # EI_OSABI
+    ident[6] = 1
+    ident[7] = 0
     blob[0:16] = ident
     struct.pack_into("<H", blob, 16, e_type)
     struct.pack_into("<H", blob, 18, e_machine)
-    struct.pack_into("<I", blob, 20, 1)            # e_version
-    struct.pack_into("<Q", blob, 24, 0)            # e_entry
-    struct.pack_into("<Q", blob, 32, ehsize)       # e_phoff
-    struct.pack_into("<Q", blob, 40, e_shoff)      # e_shoff
-    struct.pack_into("<H", blob, 52, ehsize)       # e_ehsize
-    struct.pack_into("<H", blob, 54, phentsize)    # e_phentsize
-    struct.pack_into("<H", blob, 56, len(ph_entries))  # e_phnum
-    struct.pack_into("<H", blob, 58, shentsize)    # e_shentsize
-    struct.pack_into("<H", blob, 60, e_shnum)      # e_shnum
-    struct.pack_into("<H", blob, 62, e_shstrndx)   # e_shstrndx
+    struct.pack_into("<I", blob, 20, 1)
+    struct.pack_into("<Q", blob, 24, 0)
+    struct.pack_into("<Q", blob, 32, ehsize)
+    struct.pack_into("<Q", blob, 40, e_shoff)
+    struct.pack_into("<H", blob, 52, ehsize)
+    struct.pack_into("<H", blob, 54, phentsize)
+    struct.pack_into("<H", blob, 56, len(ph_entries))
+    struct.pack_into("<H", blob, 58, shentsize)
+    struct.pack_into("<H", blob, 60, e_shnum)
+    struct.pack_into("<H", blob, 62, e_shstrndx)
     for i, (p_type, p_flags, p_off, p_vaddr, p_filesz, p_memsz, p_align) in enumerate(ph_entries):
         struct.pack_into("<IIQQQQQQ", blob, ehsize + i * phentsize,
                          p_type, p_flags, p_off, p_vaddr, p_vaddr, p_filesz, p_memsz, p_align)
@@ -1525,7 +1415,7 @@ def _selftest_case(cases, name, want, cid, status, fn, expect_unverified=False):
     st = probe.statuses(cid)
     ok = (status in st) and err is None
     if expect_unverified and cid not in probe.unverified_ids():
-        ok = False  # 未校验没被登记 = 「什么都没验」又会隐身
+        ok = False
     cases.append({"name": name, "want": want, "cid": cid, "want_status": status,
                   "got": st, "ok": ok, "err": err, "stdout": captured,
                   "expect_unverified": expect_unverified,
@@ -1544,8 +1434,6 @@ def run_self_test(quiet=False):
 
 
 def _self_test_body(tmpdir, quiet=False):
-    # 夹具健全性前置闸门：常量本身写错时，后面所有用例都会失去意义（正样本会一起红），
-    # 必须在这里先判死，而不是让「负样本没变红」伪装成通过。
     fixture_problems = []
     if len(SELFTEST_KEY) != 48:
         fixture_problems.append("SELFTEST_KEY 长度 %d != 48" % len(SELFTEST_KEY))
@@ -1564,10 +1452,9 @@ def _self_test_body(tmpdir, quiet=False):
             f.write(data)
         return p
 
-    # ---------------- V1 等长 / 确实改动 ----------------
     base = _mk_image(4096)
     patched = bytearray(base)
-    patched[0x200:0x208] = b"PATCHED!"          # 单处 8B 改动
+    patched[0x200:0x208] = b"PATCHED!"
     patched = bytes(patched)
     shorter = base[:-16]
 
@@ -1578,7 +1465,6 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "V1 负样本：产物与原厂逐字节相同（无改动）", "FAIL", "V1", "FAIL",
                    lambda: _run_pair_quiet(base, base))
 
-    # ---------------- V2 密钥内嵌窗口 / V6 前缀 ----------------
     want_win = SELFTEST_KEY[:47].encode("ascii") + b"\x00"
     with_key = bytearray(base)
     with_key[0x400:0x400 + len(want_win)] = want_win
@@ -1589,36 +1475,29 @@ def _self_test_body(tmpdir, quiet=False):
                    lambda: _run_pair_quiet(with_key, _patch_bytes(with_key, 0x800),
                                            report=_mk_report_for(with_key, _patch_bytes(with_key, 0x800)),
                                            key=SELFTEST_KEY))
-    # 负样本：产物里没有密钥窗口（密钥根本没内嵌）→ V2 必须 FAIL
     _selftest_case(cases, "V2 负样本：产物不含密钥窗口", "FAIL", "V2", "FAIL",
                    lambda: _run_pair_quiet(base, patched,
                                            report=_mk_report_for(base, patched),
                                            key=SELFTEST_KEY))
-    # 负样本：窗口存在但 report.root_key_region 指向别处 → 落位断言必须 FAIL
     def _v2_bad_region():
         rep = _mk_report_for(with_key, _patch_bytes(with_key, 0x800))
         for h in rep["hooks"]:
             if h["group"] == "embed_key":
-                h["patch_offset"] = "0x9000"   # 与真实 0x400 不符
+                h["patch_offset"] = "0x9000"
         _run_pair_quiet(with_key, _patch_bytes(with_key, 0x800), report=rep, key=SELFTEST_KEY)
     _selftest_case(cases, "V2 负样本：密钥落位与 report.root_key_region 不符", "FAIL", "V2", "FAIL",
                    _v2_bad_region)
-    # 负样本：report.hidden_dir_prefix 与 key[:16] 不符 → V6 必须 FAIL
     def _v6_bad_prefix():
         rep = _mk_report_for(with_key, _patch_bytes(with_key, 0x800))
         rep["hidden_dir_prefix"] = "wrong_prefix_xxxx"
         _run_pair_quiet(with_key, _patch_bytes(with_key, 0x800), report=rep, key=SELFTEST_KEY)
     _selftest_case(cases, "V6 负样本：hidden_dir_prefix != key[0:16]", "FAIL", "V6", "FAIL",
                    _v6_bad_prefix)
-    # 负样本：密钥格式非法（长度/字符集）→ V2 必须 FAIL
     _selftest_case(cases, "V2 负样本：密钥非 [A-Za-z0-9]{48}", "FAIL", "V2", "FAIL",
                    lambda: _run_pair_quiet(base, patched,
                                            report=_mk_report_for(base, patched),
                                            key="short_key"))
 
-    # ---- 密钥来源回落：引擎 task-8 起 report 顶层**有** root_key ----
-    # 正样本：不传 --key，从 report.root_key 回落取到密钥 → V2/V6 必须真跑并 PASS
-    # （这条用例保证「回落路径」不是靠 SKIP 装绿）
     _selftest_case(cases,
                    "V2 正样本：不传 --key，回落 report.root_key 后仍真跑密钥断言", "PASS",
                    "V2", "PASS",
@@ -1632,11 +1511,8 @@ def _self_test_body(tmpdir, quiet=False):
                                            report=_mk_report_for(with_key, _patch_bytes(with_key, 0x800)),
                                            key=None))
 
-    # 负样本（空断言通道）：report 存在但**没有** root_key 且未传 --key。
-    # 旧行为是静默 SKIP 后汇总整体 PASS —— 等于「什么都没验」却发绿。现在必须
-    # WARN + 登记未校验台账，让汇总显式计数。
     def _v2_report_no_root_key():
-        rep = _mk_report_for(with_key, _patch_bytes(with_key, 0x800), key=None)  # 顶层无 root_key
+        rep = _mk_report_for(with_key, _patch_bytes(with_key, 0x800), key=None)
         assert "root_key" not in rep
         _run_pair_quiet(with_key, _patch_bytes(with_key, 0x800), report=rep, key=None)
     _selftest_case(cases, "V2 负样本：report 缺 root_key → 必须 WARN 且登记未校验",
@@ -1646,15 +1522,13 @@ def _self_test_body(tmpdir, quiet=False):
                    "WARN(未校验)", "V6", "WARN", _v2_report_no_root_key,
                    expect_unverified=True)
 
-    # 负样本：report 的 root_key 若与真实内嵌密钥不同 → 产物里找不到该窗口 → V2 FAIL
     def _v2_wrong_root_key():
         rep = _mk_report_for(with_key, _patch_bytes(with_key, 0x800),
-                             key="Zz9" + SELFTEST_KEY[3:])   # 同长度但不同密钥
+                             key="Zz9" + SELFTEST_KEY[3:])
         _run_pair_quiet(with_key, _patch_bytes(with_key, 0x800), report=rep, key=None)
     _selftest_case(cases, "V2 负样本：report.root_key 是另一把密钥（窗口对不上）",
                    "FAIL", "V2", "FAIL", _v2_wrong_root_key)
 
-    # ---------------- V3 report 自洽 ----------------
     _selftest_case(cases, "V3 正样本：report sha256/size/key_spec 自洽", "PASS", "V3", "PASS",
                    lambda: _run_pair_quiet(base, patched, report=_mk_report_for(base, patched),
                                            key=SELFTEST_KEY))
@@ -1687,7 +1561,6 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "V3 负样本：report.key_spec 违反 48/47 契约", "FAIL", "V3", "FAIL",
                    _v3_bad_spec)
 
-    # ---------------- V4 / V-08 hook 表 ----------------
     _selftest_case(cases, "V4 正样本：hooks[] 五组必备 hook 齐全且地址有效", "PASS", "V4", "PASS",
                    lambda: _run_pair_quiet(base, patched, report=_mk_report_for(base, patched),
                                            key=SELFTEST_KEY))
@@ -1732,17 +1605,14 @@ def _self_test_body(tmpdir, quiet=False):
         _run_pair_quiet(base, patched, report=rep, key=SELFTEST_KEY)
     _selftest_case(cases, "V4 负样本：hook_table 缺组", "FAIL", "V4", "FAIL", _v4_table_missing)
 
-    # ---------------- V4 改动区段（V-13 受控） ----------------
     def _v13_seem():
         big = bytearray(base)
-        big[0x100:0x100 + 2048] = b"\xFF" * 2048     # >512B 连续改动 → 必须 FAIL
+        big[0x100:0x100 + 2048] = b"\xFF" * 2048
         _run_pair_quiet(base, bytes(big))
     _selftest_case(cases, "V4 负样本：存在 >512B 连续改动区段（疑似大段重写）", "FAIL", "V4", "FAIL",
                    _v13_seem)
 
     def _v13_boundary_seem():
-        # 768B 连续改写跨 0x10000 分块边界：旧实现拆成 256B + 512B 两段，
-        # 两段都不 >512B → 假绿；跨块合并后必须是一条 768B 连续段 → FAIL。
         a = bytes(0x20000)
         b = bytearray(a)
         b[0xFF00:0x10200] = b"\xFF" * 0x300
@@ -1750,7 +1620,6 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "V4 负样本：768B 连续改写跨 64KiB 块边界（不得拆段绕过阈值）",
                    "FAIL", "V4", "FAIL", _v13_boundary_seem)
 
-    # ---------------- V5 arm64 Image 头（V-07） ----------------
     _selftest_case(cases, "V5 正样本：合法 arm64 Image 头", "PASS", "V5", "PASS",
                    lambda: check_image_header(_mk_image(4096)))
     _selftest_case(cases, "V5 负样本：0x38 魔数错误（非 arm64 Image）", "FAIL", "V5", "FAIL",
@@ -1760,7 +1629,6 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "V5 负样本：image_size 远超文件（截断镜像）", "FAIL", "V5", "FAIL",
                    lambda: check_image_header(_mk_image(4096, image_size=1 << 20)))
 
-    # ---------------- V6 NDJSON ----------------
     good_nd = [{"event": "progress", "phase": "read_input"},
                {"event": "progress", "phase": "embed_key"},
                {"event": "result", "code": 0}]
@@ -1779,17 +1647,11 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "V6 负样本：非合法 JSON 行", "FAIL", "V6", "FAIL",
                    lambda: check_ndjson(w("broken.ndjson", "{not json}\n")))
 
-    # ---------------- V7 KP 残留 ----------------
     _selftest_case(cases, "V7 正样本：无 KP 特征字串", "PASS", "V7", "PASS",
                    lambda: check_kp_residue(_mk_image(4096)))
     _selftest_case(cases, "V7 负样本：命中 kpimg 特征（应 WARN 而非静默 PASS）", "WARN", "V7", "WARN",
                    lambda: check_kp_residue(_mk_image(4096, fill=0x00) + b"kpimg"))
 
-    # ---------------- V8 do_execve hook 静态自证（R3，B' 假设防线）----------------
-    # 合成夹具：镜像里 0x2000=do_execve hook 落位（合法 b → 0x3000 cave），
-    #           0x4000=__arm64_sys_execve（第一条 bl → 0x1000 do_execve），
-    #           0x1000=do_execve（第一条 b → 0x2000 common，尾跳语义），
-    #           report.do_execve_hook 完整自描述。负样本改坏任何一环必须红。
     def _mk_v8_fixture(hook_insn=None, sys_execve_insn=None, symbol="do_execveat_common",
                        chain=None, cave="0x3000", do_execve_insn=None):
         img = bytearray(_mk_image(0x8000))
@@ -1797,15 +1659,12 @@ def _self_test_body(tmpdir, quiet=False):
         CAVE = 0x3000
         SYS = 0x4000
         DO_EXEC = 0x1000
-        # hook 落位：b HOOK→CAVE（imm=(CAVE-HOOK)/4）
         b_hook = 0x14000000 | (((CAVE - HOOK) // 4) & 0x03FFFFFF)
         img[HOOK:HOOK + 4] = struct.pack("<I", hook_insn if hook_insn is not None else b_hook)
-        # __arm64_sys_execve：nop + bl DO_EXEC（bl = 0x94xxxxxx）
         img[SYS:SYS + 4] = struct.pack("<I", 0xD503201F)
         bl_sys = 0x94000000 | (((DO_EXEC - (SYS + 4)) // 4) & 0x03FFFFFF)
         img[SYS + 4:SYS + 8] = struct.pack(
             "<I", sys_execve_insn if sys_execve_insn is not None else bl_sys)
-        # do_execve：b DO_EXEC→HOOK（尾跳到 common 处的 hook）
         b_de = 0x14000000 | (((HOOK - DO_EXEC) // 4) & 0x03FFFFFF)
         img[DO_EXEC:DO_EXEC + 4] = struct.pack("<I", do_execve_insn if do_execve_insn is not None else b_de)
         hook_report = {
@@ -1833,7 +1692,7 @@ def _self_test_body(tmpdir, quiet=False):
                    lambda: check_do_execve_hook_consistency(_mk_image(0x8000), {}))
     _selftest_case(cases, "V8 负样本：hook_addr 处不是 b 指令（hook 静默失效）", "FAIL", "V8", "FAIL",
                    lambda: (lambda fx: check_do_execve_hook_consistency(fx[0],
-                             {"do_execve_hook": fx[1]}))(_mk_v8_fixture(hook_insn=0xD503201F)))  # nop
+                             {"do_execve_hook": fx[1]}))(_mk_v8_fixture(hook_insn=0xD503201F)))
     _selftest_case(cases, "V8 负样本：symbol 非 do_execveat_common（hook 错对象）", "FAIL", "V8", "FAIL",
                    lambda: (lambda fx: check_do_execve_hook_consistency(fx[0],
                              {"do_execve_hook": fx[1]}))(_mk_v8_fixture(symbol="do_execve")))
@@ -1844,7 +1703,7 @@ def _self_test_body(tmpdir, quiet=False):
                    lambda: (lambda fx: check_do_execve_hook_consistency(fx[0],
                              {"do_execve_hook": fx[1]}))(_mk_v8_fixture(
                                  chain=[{"symbol": "__arm64_sys_execve", "addr": "0x4000"},
-                                        {"symbol": "do_execve", "addr": "0x7000"}])))  # bl 实际 →0x1000 ≠0x7000
+                                        {"symbol": "do_execve", "addr": "0x7000"}])))
     _selftest_case(cases, "V8 负样本：call_chain 缺最后一跳且 do_execve 为 ret（不得假绿）",
                    "FAIL", "V8", "FAIL",
                    lambda: (lambda fx: check_do_execve_hook_consistency(fx[0],
@@ -1861,7 +1720,6 @@ def _self_test_body(tmpdir, quiet=False):
                              {"do_execve_hook": fx[1]}))(_mk_v8_fixture(
                                  chain=[{"symbol": "do_execveat_common", "addr": "0x2000"}])))
 
-    # ---------------- BI boot.img 头 ----------------
     k = _mk_image(2048)
     good_boot = _mk_bootimg(k)
     _selftest_case(cases, "BI 正样本：合法 v4 boot.img（kernel 段/对齐/Image 头）", "PASS", "BI3",
@@ -1875,7 +1733,7 @@ def _self_test_body(tmpdir, quiet=False):
 
     def _bi_kernel_oob():
         bad = bytearray(good_boot)
-        struct.pack_into("<I", bad, 0x08, len(good_boot) * 2)   # kernel_size 越界
+        struct.pack_into("<I", bad, 0x08, len(good_boot) * 2)
         check_bootimg(w("oob.img", bytes(bad)))
     _selftest_case(cases, "BI 负样本：kernel 段越界", "FAIL", "BI3", "FAIL", _bi_kernel_oob)
 
@@ -1884,37 +1742,32 @@ def _self_test_body(tmpdir, quiet=False):
         check_bootimg(w("gzip.img", gz))
     _selftest_case(cases, "BI 负样本/WARN：kernel 是 gzip 压缩体", "WARN", "BI4", "WARN", _bi_gzip)
 
-    # BI 聚合 id：文件不存在
     _selftest_case(cases, "BI 负样本：boot.img 文件不存在", "FAIL", "BI", "FAIL",
                    lambda: check_bootimg(os.path.join(tmpdir, "no_such_boot.img")))
 
-    # BI2：page_size 非法（v0~v2 布局，page_size 取自 0x24）
     def _bi_bad_page_size():
         bad = bytearray(0x1000)
         bad[0:8] = BOOT_MAGIC
-        struct.pack_into("<I", bad, 0x08, 100)       # kernel_size
-        struct.pack_into("<I", bad, 0x10, 0)         # ramdisk_size（v<3 在 0x10）
-        struct.pack_into("<I", bad, 0x24, 1234)      # page_size 非法
-        struct.pack_into("<I", bad, 0x28, 2)         # header_version = 2
-        struct.pack_into("<I", bad, 0x66C, 0x800)    # header_size（v>=1 在 0x66C）
+        struct.pack_into("<I", bad, 0x08, 100)
+        struct.pack_into("<I", bad, 0x10, 0)
+        struct.pack_into("<I", bad, 0x24, 1234)
+        struct.pack_into("<I", bad, 0x28, 2)
+        struct.pack_into("<I", bad, 0x66C, 0x800)
         check_bootimg(w("bad_page.img", bytes(bad)))
     _selftest_case(cases, "BI2 负样本：page_size=1234 非法值", "FAIL", "BI2", "FAIL",
                    _bi_bad_page_size)
 
-    # BI5：文件大小未按 page_size 对齐
     def _bi_unaligned():
         check_bootimg(w("unaligned.img", good_boot + b"\x00" * 100))
     _selftest_case(cases, "BI5 负样本/WARN：文件大小未按 page 对齐", "WARN", "BI5", "WARN",
                    _bi_unaligned)
 
-    # BI6：正常路径给出的段信息（PASS）
     _selftest_case(cases, "BI6 正样本：给出 ramdisk/kernel_off/os_version 段信息", "PASS", "BI6",
                    "PASS", lambda: check_bootimg(w("bi6.img", good_boot)))
 
-    # ---------------- AVB-1/2/3（RB1~RB3 零触碰） ----------------
     orig_boot = _mk_bootimg(k, ramdisk=b"\x00" * 512)
     new_k = bytearray(k)
-    new_k[0x200:0x210] = b"SKPATCHED!BYTES!"   # 必须与切片等长（16B），否则内核段会缩短
+    new_k[0x200:0x210] = b"SKPATCHED!BYTES!"
     assert len(new_k) == len(k)
     new_boot = _mk_bootimg(bytes(new_k), ramdisk=b"\x00" * 512)
     po = w("orig.img", orig_boot)
@@ -1936,7 +1789,7 @@ def _self_test_body(tmpdir, quiet=False):
 
     def _avb_footer_rewrite():
         broken = bytearray(new_boot)
-        broken[-60] = (broken[-60] + 1) & 0xFF      # 篡改 footer 一个字节
+        broken[-60] = (broken[-60] + 1) & 0xFF
         check_bootimg_diff(po, w("new_footer_tamper.img", bytes(broken)))
     _selftest_case(cases, "AVB-2 负样本：footer 被篡改 1B", "FAIL", "RB2", "FAIL",
                    _avb_footer_rewrite)
@@ -1945,7 +1798,7 @@ def _self_test_body(tmpdir, quiet=False):
         fb = _avb_footer(new_boot)
         broke = bytearray(new_boot)
         off = fb["vbmeta_offset"]
-        broke[off] ^= 0xFF                            # 改 vbmeta 首字节
+        broke[off] ^= 0xFF
         check_bootimg_diff(po, w("new_vbmeta_tamper.img", bytes(broke)))
     _selftest_case(cases, "AVB-3 负样本：内嵌 vbmeta 被改动（digest 必变）", "FAIL", "RB3", "FAIL",
                    _avb_vbmeta_change)
@@ -1959,33 +1812,27 @@ def _self_test_body(tmpdir, quiet=False):
         check_bootimg_diff(po, w("new_ramdisk_tamper.img", bytes(broke)))
     _selftest_case(cases, "RB6 负样本：ramdisk 段被改动", "FAIL", "RB6", "FAIL", _avb_ramdisk_change)
 
-    # RB0：输入文件不存在（--bootimg-diff 的前置失败）
     _selftest_case(cases, "RB0 负样本：boot.img-diff 的 NEW 文件不存在", "FAIL", "RB0", "FAIL",
                    lambda: check_bootimg_diff(po, os.path.join(tmpdir, "no_such_new.img")))
 
-    # RB4：bootimg 头结构不一致（kernel_size 被改 → 头结构必须报 FAIL）
     def _rb4_bad_header():
         broke = bytearray(new_boot)
-        struct.pack_into("<I", broke, 0x08, 1024)   # kernel_size 与原厂不同
+        struct.pack_into("<I", broke, 0x08, 1024)
         check_bootimg_diff(po, w("new_bad_header.img", bytes(broke)))
     _selftest_case(cases, "RB4 负样本：bootimg 头结构不一致", "FAIL", "RB4", "FAIL",
                    _rb4_bad_header)
 
-    # RB5：kernel 段与原厂逐字节相同 → 应 WARN「根本没 patch 内核」
     def _rb5_kernel_untouched():
-        same = _mk_bootimg(k, ramdisk=b"\x00" * 512)   # kernel 未改，但仍保留 footer
+        same = _mk_bootimg(k, ramdisk=b"\x00" * 512)
         check_bootimg_diff(po, w("new_kernel_same.img", same))
     _selftest_case(cases, "RB5 负样本/WARN：kernel 段与原厂逐字节相同（未 patch）", "WARN", "RB5",
                    "WARN", _rb5_kernel_untouched)
 
-    # RB5 正样本：kernel 确有改动 → PASS（与上一条构成正反对照）
     def _rb5_kernel_changed():
         check_bootimg_diff(po, pn)
     _selftest_case(cases, "RB5 正样本：kernel 段等长且确有改动", "PASS", "RB5", "PASS",
                    _rb5_kernel_changed)
 
-    # ---------------- ELF1~ELF6（G-02 引擎产物断言） ----------------
-    # 全部用 _mk_elf() 的 struct 合成字节驱动，不依赖任何真实 arm64 产物。
     jni_sym = "Java_me_sproot_patch_NativeEngine_patch"
 
     def _elf_file(fname, data, mode=None):
@@ -1998,7 +1845,6 @@ def _self_test_body(tmpdir, quiet=False):
                 pass
         return p
 
-    # ELF1 架构：AArch64 正样本 / x86-64 与未知架构负样本
     static_exec = _mk_elf(e_type=2, e_machine=EM_AARCH64)
     p_exec = _elf_file("engine_exec", static_exec, 0o755)
     _selftest_case(cases, "ELF1 正样本：AArch64（e_machine=0xB7）", "PASS", "ELF1", "PASS",
@@ -2012,7 +1858,6 @@ def _self_test_body(tmpdir, quiet=False):
                    lambda: check_elf(_elf_file("arm32_bin", _mk_elf(e_machine=0x28), 0o755),
                                      elf_form="exec"))
 
-    # ELF2 静态性：静态 exec 正样本 / 含宿主解释器负样本 / JNI 含 PT_DYNAMIC 可接受
     _selftest_case(cases, "ELF2 正样本：静态可执行（无 INTERP 无 DYNAMIC）", "PASS", "ELF2", "PASS",
                    lambda: check_elf(p_exec, elf_form="exec"))
     _selftest_case(cases, "ELF2 负样本：含宿主解释器 PT_INTERP（非 Android linker）",
@@ -2030,7 +1875,6 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "ELF2 正样本：Android linker 解释器视为可运行", "PASS", "ELF2", "PASS",
                    _elf2_android_linker)
 
-    # ELF3 可执行位：依赖 os.chmod 能力（Windows 上不可用 → 显式跳过并说明）
     chmod_ok = _chmod_probe(tmpdir)
     if chmod_ok:
         _selftest_case(cases, "ELF3 正样本：exec 形态 mode 含可执行位", "PASS", "ELF3", "PASS",
@@ -2047,14 +1891,12 @@ def _self_test_body(tmpdir, quiet=False):
                       "expect_unverified": False, "unverified_ids": [],
                       "detail": ["[ELF3] SKIP 本平台 chmod 不改执行位；ELF3 由 CI(Ubuntu) 覆盖"]})
 
-    # ELF4 TLS 信息项：有 TLS 报 p_align / 无 TLS 也不阻断（两者都 PASS）
     _selftest_case(cases, "ELF4 正样本：PT_TLS 存在并报 p_align", "PASS", "ELF4", "PASS",
                    lambda: check_elf(_elf_file("tls_bin", _mk_elf(with_tls=True, tls_align=0x40), 0o755),
                                      elf_form="exec"))
     _selftest_case(cases, "ELF4 正样本：无 PT_TLS 也不阻断", "PASS", "ELF4", "PASS",
                    lambda: check_elf(p_exec, elf_form="exec"))
 
-    # ELF5 导出符号：JNI 含 Java_* 正样本 / 缺符号负样本（真实故障：loadLibrary 后调用即崩溃）
     jni_ok = _mk_elf(e_type=3, e_machine=EM_AARCH64,
                      needed=["libc.so", "liblog.so"], symbols=[jni_sym])
     p_jni = _elf_file("libsprootpatch_jni.so", jni_ok, 0o755)
@@ -2062,20 +1904,17 @@ def _self_test_body(tmpdir, quiet=False):
                    lambda: check_elf(p_jni, [jni_sym], elf_form="jni"))
 
     def _elf5_missing_symbol():
-        # 只导出别的符号，缺 Java_* 入口 → 必须 FAIL
         noj = _mk_elf(e_type=3, needed=["libc.so"], symbols=["SomeOtherSymbol"])
         check_elf(_elf_file("libnojni.so", noj, 0o755), [jni_sym], elf_form="jni")
     _selftest_case(cases, "ELF5 负样本：JNI 缺 Java_* 入口（调用必崩）", "FAIL", "ELF5", "FAIL",
                    _elf5_missing_symbol)
 
     def _elf5_no_symtab():
-        # 完全没有 .dynsym（无 section headers）→ 符号集为空 → 必须 FAIL，不能默认放过
         bare = _mk_elf(e_type=3, needed=["libc.so"], symbols=(), with_dynsym=False)
         check_elf(_elf_file("libnosym.so", bare, 0o755), [jni_sym], elf_form="jni")
     _selftest_case(cases, "ELF5 负样本：产物无 .dynsym 符号表", "FAIL", "ELF5", "FAIL",
                    _elf5_no_symtab)
 
-    # ELF6 形态：JNI=ET_DYN+DYNAMIC 正样本；exec=静态 ET_EXEC 正样本；两者交叉反例
     _selftest_case(cases, "ELF6 正样本：JNI 形态（ET_DYN + PT_DYNAMIC）", "PASS", "ELF6", "PASS",
                    lambda: check_elf(p_jni, [jni_sym], elf_form="jni"))
     _selftest_case(cases, "ELF6 正样本：exec 形态（静态 ET_EXEC）", "PASS", "ELF6", "PASS",
@@ -2089,7 +1928,6 @@ def _self_test_body(tmpdir, quiet=False):
                                                _mk_elf(e_type=2, needed=["libc.so"]), 0o755),
                                      elf_form="exec"))
 
-    # ELF 聚合 id：文件不存在 / 非 ELF 魔数
     _selftest_case(cases, "ELF 负样本：文件不存在", "FAIL", "ELF", "FAIL",
                    lambda: check_elf(os.path.join(tmpdir, "no_such_elf")))
     _selftest_case(cases, "ELF 负样本：魔数不是 \\x7fELF", "FAIL", "ELF", "FAIL",
@@ -2099,7 +1937,6 @@ def _self_test_body(tmpdir, quiet=False):
     _selftest_case(cases, "ELF 负样本：EI_DATA=2（大端不是小端）", "FAIL", "ELF", "FAIL",
                    lambda: check_elf(_elf_file("elfbe", _mk_elf(e_ident_data=2))))
 
-    # ---------------- 输出 ----------------
     print("== verify_patch.py --self-test（合成夹具自检）==")
     print("夹具目录：%s" % tmpdir)
     print("密钥：48 字符合成串（sha256[:8]=%s，明文为公开常量，不涉及真实密钥）"
@@ -2135,17 +1972,12 @@ def _self_test_body(tmpdir, quiet=False):
         print("判定：SELF-TEST FAIL —— 有断言在负样本上没变红（退化成永远 PASS）"
               "或断言实现抛异常，禁止合入。")
         return 1
-    # 覆盖度自检：确保必备断言组都被用例覆盖，防止未来有人删用例或让某组悄悄掉队。
-    # required 必须与脚本里真实存在的 record() id 对齐（28 个）——只写 14 项时，
-    # 未列出的组（如 BI2/RB4/BI5/RB0）退化成永远 PASS 也照样全绿，门禁形同虚设。
     ALL_CHECK_IDS = {
         "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8",
         "BI", "BI1", "BI2", "BI3", "BI4", "BI5", "BI6",
         "RB0", "RB1", "RB2", "RB3", "RB4", "RB5", "RB6",
         "ELF", "ELF1", "ELF2", "ELF3", "ELF4", "ELF5", "ELF6",
     }
-    # 反向闸门①：把本文件里**真实出现**的 record("<ID>") 全抓出来，与清单比对。
-    # 否则「从清单里删掉一组」就能让覆盖度门禁永远通过（auditor 的变异实证正是此类）。
     import re
     src = read_bytes(os.path.abspath(__file__)).decode("utf-8", "replace")
     actual_ids = set(re.findall(r'record(?:_unverified)?\(\s*"([A-Z]+\d*)"', src))
@@ -2159,9 +1991,6 @@ def _self_test_body(tmpdir, quiet=False):
         print("判定：SELF-TEST FAIL —— 覆盖度清单里的 id 在源码中已不存在（改名/删除需同步更新清单）：%s"
               % ids_vanished)
         return 1
-    # ELF1~ELF6 现已由 _mk_elf() 的 struct 合成夹具覆盖（ELF 头/程序头/section headers/
-    # .dynsym 全是可构造的确定字节结构，无需真实产物）。诚实缺口清单目前为空；
-    # 若将来确属不可合成的组，必须在此显式登记并在下方输出里打印。
     KNOWN_UNCOVERED = set()
     covered = {c["cid"] for c in cases}
     required = ALL_CHECK_IDS - KNOWN_UNCOVERED
@@ -2171,7 +2000,6 @@ def _self_test_body(tmpdir, quiet=False):
         print("       （确属无法合成夹具的组请加入 KNOWN_UNCOVERED 并说明理由，"
               "不得直接删要求）")
         return 1
-    # 反向闸门：ALL_CHECK_IDS 里出现了脚本已不再 record 的 id（改名/删除）→ 也要提醒
     stale = sorted(KNOWN_UNCOVERED - ALL_CHECK_IDS)
     if stale:
         print("判定：SELF-TEST FAIL —— KNOWN_UNCOVERED 含不存在的 check id：%s" % stale)
@@ -2268,11 +2096,9 @@ def main(argv):
     ap.add_argument("--quiet", action="store_true", help="只输出 FAIL/WARN")
     args = ap.parse_args(argv)
 
-    # 模式 0：自检（CI 硬门禁；必须在其它模式之前，且不依赖 samples/）
     if args.self_test:
         return _selftest_guarded()
 
-    # 模式 1：样本清单
     manifest_path = args.manifest or default_manifest_path()
     if args.list_samples:
         if not os.path.isfile(manifest_path):
@@ -2280,7 +2106,6 @@ def main(argv):
             return 2
         return list_samples(manifest_path)
 
-    # 模式 2：按样本清单跑 V 组
     if args.sample:
         if not os.path.isfile(manifest_path):
             print("ERROR: 样本清单不存在：%s（先由 task-10 产出 samples/manifest.json）"
@@ -2310,24 +2135,20 @@ def main(argv):
               % ("PASS" if rc_all == 0 else "FAIL", len(samples)))
         return rc_all
 
-    # 模式 3a：修补产物 vs 原厂 boot.img（AVB 零触碰）
     if args.bootimg_diff:
         check_bootimg_diff(args.bootimg_diff[0], args.bootimg_diff[1], args.partition_size)
         return print_summary(args.quiet)
 
-    # 模式 3b：原始 boot.img 断言
     if args.bootimg:
         for path in args.bootimg:
             check_bootimg(path)
         return print_summary(args.quiet)
 
-    # 模式 4：ELF 产物断言
     if args.elf:
         for path in args.elf:
             check_elf(path, args.expect_symbol, args.elf_form)
         return print_summary(args.quiet)
 
-    # 模式 5：单对镜像
     if not (args.inp and args.outp):
         print("ERROR: 需要 --in/--out、--bootimg、--bootimg-diff、--elf、--sample 或 --list-samples", file=sys.stderr)
         return 2
@@ -2336,3 +2157,4 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+

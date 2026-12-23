@@ -47,10 +47,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kt_outline  # noqa: E402
 import ktlib  # noqa: E402
 
-# 缩进 > 0 的 `fun name(` —— 局部函数（顶层 fun 缩进为 0）。
 LOCAL_FUN_RE = re.compile(r"^(?P<indent>[ \t]+)(?:(?:private|internal|public|protected|inline|suspend|operator)\s+)*fun\s+(?:<[^>]*>\s*)?(?P<name>\w+)\s*\(", re.M)
 
-# 顶层 `fun name(` —— 用来做「存在同名顶层声明就放行」的去噪。
 TOP_FUN_RE = re.compile(r"^(?:(?:private|internal|public|protected|inline|suspend|operator|override|open|abstract|actual|expect)\s+)*fun\s+(?:<[^>]*>\s*)*(?:[\w.]+\.)?(?P<name>\w+)\s*\(", re.M)
 
 
@@ -72,13 +70,6 @@ def check_file(path: Path) -> list[str]:
     if not decls:
         return []
 
-    # 顶层声明区间：判断「使用点与声明点是否同作用域」。
-    # Decl 的字段是 `line`（声明起始行）与 `body_end`（函数体 '}' 行，-1 表示无块体）。
-    #
-    # 只保留 kind == "fun" 的顶层声明 —— 这是关键去噪：`class` / `object` 里的**成员函数**
-    # 在 Kotlin 里是顺序无关的（可以先用后声明），只有**局部函数**（声明在另一个 fun 体内）
-    # 才必须先声明后使用。若把成员函数也纳入，`BgEffectPainter`、`SecretStore` 这类正常
-    # 代码会全线误报（实测 10 条假阳性）。
     tops = [
         (d.line, d.body_end if d.body_end > 0 else d.line)
         for d in kt_outline.parse_decls(text)
@@ -96,14 +87,8 @@ def check_file(path: Path) -> list[str]:
         name = m.group("name")
         decl_line = _line_of(clean, m.start())
         decl_top = top_index(decl_line)
-        # decl_top == -1 表示这个「缩进 > 0 的 fun」并不在任何顶层 fun 体内 ——
-        # 它其实是 `class` / `object` 里的**成员函数**（或注解类、companion object 等）。
-        # 成员函数顺序无关（可先用后声明），必须整条跳过；否则 -1 与使用点的 -1 相等，
-        # 会把类成员误判成本地函数（实测 BgEffectPainter / BgEffectModifier / HomePage
-        # 的 companion object 共 8 条假阳性）。
         if decl_top < 0:
             continue
-        # 名字作为函数调用出现的位置：前面不是 '.'（排除 obj.name( 的属性调用）。
         call_re = re.compile(r"(?<![.\w])" + re.escape(name) + r"\s*\(")
         for cm in call_re.finditer(clean):
             call_line = _line_of(clean, cm.start())
@@ -111,8 +96,6 @@ def check_file(path: Path) -> list[str]:
                 continue
             if top_index(call_line) != decl_top:
                 continue
-            # 声明头自身（`fun name(`）不会命中 call_re 的 (?<![.\w])，但 `>` 泛型形态可能，
-            # 这里再用行内容兜一层：跳过所有局部 fun 声明行。
             head = clean.splitlines()[call_line - 1] if call_line - 1 < len(clean.splitlines()) else ""
             if re.search(r"\bfun\s+" + re.escape(name) + r"\s*\(", head):
                 continue
@@ -192,7 +175,7 @@ def run_self_test() -> int:
             path.write_text(src, encoding="utf-8")
             try:
                 got = len(check_file(path))
-            except Exception as exc:  # pragma: no cover
+            except Exception as exc:
                 print(f"[self-test] {label}: ✗ 抛异常 {exc}")
                 failures += 1
                 continue
@@ -230,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in files:
         try:
             found = check_file(path)
-        except Exception as exc:  # pragma: no cover - 单文件异常不应中断全量检查
+        except Exception as exc:
             problems.append(f"{ktlib.rel(path)}: 解析失败 {exc}")
             continue
         problems.extend(found)
@@ -250,3 +233,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

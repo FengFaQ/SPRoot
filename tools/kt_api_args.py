@@ -40,7 +40,6 @@ def call_args(src: str, fn: str) -> list[set[str]]:
             elif c == ")":
                 depth -= 1
             elif c in '"':
-                # 跳过字符串字面量，避免括号误判
                 q = c
                 j += 1
                 while j < len(src) and src[j] != q:
@@ -128,7 +127,7 @@ def main() -> int:
         if args.fn and fn != args.fn:
             continue
         if fn in local:
-            continue  # SPRoot 自造函数，参数由自己定义
+            continue
         k = ksu.get(fn, set())
         if len(k) < args.min_ksu:
             continue
@@ -140,3 +139,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

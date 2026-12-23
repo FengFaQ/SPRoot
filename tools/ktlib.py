@@ -18,10 +18,8 @@ UI_ROOT = Path("app/src/main/java/com/sproot/manager/ui")
 SRC_ROOT = Path("app/src/main/java")
 MIIX_API = Path(r"D:\dsh\.111\tmp\miuix-api.txt")
 
-# 由 Gradle 生成、源码树里没有声明的符号
 GENERATED_SYMBOLS = {"BuildConfig", "R"}
 
-# 复刻 KSU 时禁止出现的符号（本地缓存缺失或已废弃）
 FORBIDDEN_SYMBOLS = {
     "androidx.compose.material3.": "本地 Gradle 缓存无 material3，禁止引入",
     "androidx.compose.material.icons.": "本地缓存无 material-icons，改用 MiuixIcons.Symbol",
@@ -43,7 +41,6 @@ FORBIDDEN_SYMBOLS = {
     "LocalUiMode": "KSU 的 Material/Miuix 双模式，SPRoot 只做 Miuix",
 }
 
-# 允许使用但需人工确认的告警级模式
 WARN_SYMBOLS = {
     "IconButton(": "确认是 miuix basic.IconButton 而非 material3",
     "overScrollVertical(": "无 scrollBehavior 时才可用；有顶栏应用 overScrollTopAppBar",
@@ -135,7 +132,6 @@ def declared_symbols(source: str) -> set[str]:
         flags=re.MULTILINE,
     ):
         names.add(m.group(1))
-    # 顶层 enum 常量不需要，扩展函数名去掉接收者
     return names
 
 
@@ -161,3 +157,4 @@ def report(title: str, items: list[str]) -> int:
 
 def main_guard(fn) -> None:
     sys.exit(fn())
+

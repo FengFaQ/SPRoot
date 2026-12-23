@@ -25,7 +25,6 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# v2 layout: app/ (not newapp/app/)
 DEF_DOC = os.path.join(ROOT, "docs", "NEW-DOC-04-客户端方案.md")
 DEF_MODELS = os.path.join(ROOT, "app", "src", "main", "java", "com", "sproot",
                           "manager", "core", "Models.kt")
@@ -92,7 +91,6 @@ def main(argv):
     models = read(args.models)
     apd = read(args.apd)
 
-    # EC1 必需码齐全
     need = ["0"] + [str(c) for c in ENGINE_CODES + AP_CODES]
     missing = [c for c in need if c not in doc]
     if missing:
@@ -100,14 +98,12 @@ def main(argv):
     else:
         rec("EC1", "PASS", "§6.1 含全部必需码（引擎 10 + AP 4 + 成功 0）")
 
-    # EC2 每码中文文案
     no_cjk = [c for c in need if c in doc and not CJK.search(doc[c][1])]
     if no_cjk:
         rec("EC2", "FAIL", "以下码缺中文文案：%s" % ", ".join(no_cjk))
     else:
         rec("EC2", "PASS", "全部码均有中文用户文案")
 
-    # EC3 引擎码 + E_* 符号在 Models.kt
     miss_code, miss_sym = [], []
     for c in ENGINE_CODES:
         if not re.search(r"\b%d\b" % c, models):
@@ -122,7 +118,6 @@ def main(argv):
     else:
         rec("EC3", "PASS", "Models.kt 含全部引擎码常量与 E_* 符号")
 
-    # EC4 AP 码 + 关键词在 ApdClient.kt
     miss_ap, miss_kw = [], []
     for c in AP_CODES:
         if not re.search(r"\b%d\b" % c, apd):
@@ -137,7 +132,6 @@ def main(argv):
     else:
         rec("EC4", "PASS", "ApdClient.kt 含 124/125/126/127 常量与对应中文关键词")
 
-    # EC5 UI 双展示（同串带码）—— 仅 WARN
     with_code = [c for c in AP_CODES if re.search(r"[（(]%d[）)]" % c, apd)]
     if len(with_code) == len(AP_CODES):
         rec("EC5", "PASS", "AP 错误文案同串带错误码（%s）" % with_code)
@@ -165,3 +159,4 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+

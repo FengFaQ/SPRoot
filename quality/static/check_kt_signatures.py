@@ -25,8 +25,6 @@ import sys
 
 DEFAULT_ROOT = "app/src/main/java"
 
-# 与 Kotlin 标准库/常见作用域函数同名的标识符：仓库内同名成员函数（如 AppLog.error(tag,msg)）
-# 会让"裸调用 error(...)"被误判，直接跳过这些名字。
 IGNORE_NAMES = {
     "error", "require", "requireNotNull", "check", "checkNotNull", "println", "print",
     "listOf", "mapOf", "setOf", "arrayOf", "mutableListOf", "mutableMapOf", "lazy",
@@ -135,7 +133,6 @@ def param_has_default(param):
         if c in "([{<":
             depth += 1
         elif c in ")]}>":
-            # 泛型 `>` 与箭头 `->` 里的 `>` 不是闭合括号：`->` 不计深度
             prev_ch = param[i - 1] if i > 0 else ""
             if not (c == ">" and prev_ch == "-"):
                 depth = max(0, depth - 1)
@@ -230,7 +227,6 @@ def mask_code(src):
             i += 1
             continue
         if c == "'":
-            # 字符字面量（'x'）；Kotlin 标签不以 ' 结尾于 2 字符内
             j = i + 1
             closed = False
             steps = 0
@@ -294,7 +290,6 @@ def check_call(name, args, signatures, has_trailing_lambda=False):
             named.append(am.group(1))
         elif not seen_named:
             positional += 1
-        # 位置参数出现在具名参数之后 = 语法错误，交给编译器
     all_param_names = set()
     for sig in signatures:
         all_param_names |= {n for n, _ in sig}
@@ -361,3 +356,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

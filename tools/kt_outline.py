@@ -30,7 +30,6 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-# UI 调用计数关注的符号：复刻覆盖率基本由这些决定。
 UI_SYMBOLS = [
     "GlassTopAppBar", "GlassNavigationBar", "GlassNavigationRail", "GlassIconButton",
     "GlassCard", "GlassDialog", "GlassPopupItem", "GlassDropdownPreference",
@@ -45,7 +44,7 @@ UI_SYMBOLS = [
 ]
 
 DECL_RE = re.compile(
-    r"^(?:@\w+(?:\([^)]*\))?\s+)*"          # 注解（可多个）
+    r"^(?:@\w+(?:\([^)]*\))?\s+)*"
     r"(?:(?:public|private|internal|protected|inline|suspend|operator|tailrec|"
     r"override|open|abstract|actual|expect|value|data|enum|sealed|annotation|fun\s+interface)\s+)*"
     r"(?P<kind>fun|class|object|interface)\s+"
@@ -58,12 +57,12 @@ COMPOSABLE_RE = re.compile(r"^@Composable\b")
 class Decl:
     kind: str
     name: str
-    line: int                 # 1-based，声明所在行
-    signature: str            # 拼接后的签名（到第一个 '{' 或 '=' 为止）
+    line: int
+    signature: str
     annotations: list[str] = field(default_factory=list)
-    body_start: int = -1      # 函数体 '{' 所在行（1-based）
-    body_end: int = -1        # 函数体 '}' 所在行
-    calls: list[tuple[int, str]] = field(default_factory=list)  # (缩进深度, 调用名)
+    body_start: int = -1
+    body_end: int = -1
+    calls: list[tuple[int, str]] = field(default_factory=list)
 
     @property
     def is_composable(self) -> bool:
@@ -156,7 +155,6 @@ def _scan_decl(clean: str, start_abs: int) -> tuple[int, int]:
         elif c == "{" and paren == 0:
             return k, k
         elif c == "}" and paren == 0:
-            # 越界进入上层块，签名到此为止
             return k, -1
         elif c == "=" and paren == 0:
             return k, -1
@@ -210,11 +208,9 @@ def parse_decls(text: str) -> list[Decl]:
                 d.body_end = clean[:end_abs].count("\n") + 1
                 d.calls = _collect_calls(clean_lines, d.body_start, d.body_end)
                 decls.append(d)
-                # 跳过整个函数体，避免把体内嵌套 lambda/局部 fun 当顶层声明
                 i = d.body_end
                 continue
         decls.append(d)
-        # 无块体：跳到签名结束所在行的下一行
         i = clean[:sig_end].count("\n") + 1
     return decls
 
@@ -333,3 +329,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

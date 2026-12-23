@@ -42,9 +42,8 @@ import sys
 
 DEFAULT_RC = "apd/assets/init.sproot.rc"
 
-# service 块内必须出现的**指令**（剥离注释后精确匹配首 token，不是子串）
 REQUIRED_SERVICE_DIRECTIVES = [
-    "class",   # 必须 class late_start
+    "class",
     "user",
     "group",
     "oneshot",
@@ -60,7 +59,6 @@ BOOT_PROP = "on property:sys.boot_completed=1"
 POST_FS_DATA = "on post-fs-data"
 POST_FS_DATA_EXEC = "exec -- /data/adb/apd post-fs-data"
 
-# 密钥泄露防线：47~48 位连续 [A-Za-z0-9] 且不含 "." 的裸 token 视为可疑密钥
 KEYLIKE_RE = re.compile(r"(?<![A-Za-z0-9_.\-/])[A-Za-z0-9]{47,48}(?![A-Za-z0-9_.\-/])")
 
 
@@ -120,7 +118,6 @@ def check_text(text: str) -> list[tuple[str, bool, str]]:
 
     lines = strip_comments(text)
 
-    # ---- 1. 唯一且形态正确的 service sproot-apd 块 ----
     try:
         blocks = split_blocks(lines)
     except RcError as exc:
@@ -140,14 +137,12 @@ def check_text(text: str) -> list[tuple[str, bool, str]]:
         return checks
 
     head, body = mine[0]
-    # service 行本身必须真的以 `daemon` 结尾（启动参数，不是注释）
     add(
         "service:daemon-arg",
         head.rstrip().endswith(" daemon"),
         f"`{head}` 应以 ` daemon` 结尾（实际结尾 {head.rstrip()[-20:]!r}）",
     )
 
-    # ---- 2. 块内关键指令（逐条，缺一即红） ----
     ds = directives(body)
     flat = [" ".join(d) for d in ds]
     present_tokens = {d[0] for d in ds if d}
@@ -162,7 +157,6 @@ def check_text(text: str) -> list[tuple[str, bool, str]]:
             else f"`{req}` 存在于 service 块内（注释不计）",
         )
 
-    # class 必须是 late_start；user/group 必须是 root
     class_vals = [d[1] for d in ds if len(d) >= 2 and d[0] == "class"]
     add(
         "service-class:late_start",
@@ -179,7 +173,6 @@ def check_text(text: str) -> list[tuple[str, bool, str]]:
         f"`group root` 必需（实际 {group_vals}）",
     )
 
-    # ---- 3. boot-completed 触发器 ----
     trig = [(h, b) for h, b in blocks if h == BOOT_PROP]
     add(f"trigger:{BOOT_PROP}", len(trig) == 1, f"应恰好 1 个 `{BOOT_PROP}` 触发器，实际 {len(trig)}")
     if trig:
@@ -190,7 +183,6 @@ def check_text(text: str) -> list[tuple[str, bool, str]]:
             f"触发器块内应有 `start {SERVICE_NAME}`，实际 {len(starts)} 条",
         )
 
-    # ---- 4. post-fs-data 的 Zygisk 关键 exec 行 ----
     pfd = [(h, b) for h, b in blocks if h == POST_FS_DATA]
     add(f"section:{POST_FS_DATA}", len(pfd) == 1, f"应恰好 1 个 `{POST_FS_DATA}` 段，实际 {len(pfd)}")
     if pfd:
@@ -206,7 +198,6 @@ def check_text(text: str) -> list[tuple[str, bool, str]]:
             ),
         )
 
-    # ---- 5. 密钥绝不入 rc ----
     leaks = KEYLIKE_RE.findall(text)
     add(
         "no-plaintext-key",
@@ -242,9 +233,6 @@ def report(checks: list[tuple[str, bool, str]], as_json: bool) -> int:
     return 0 if not failed else 1
 
 
-# ---------------------------------------------------------------------------
-# 合成夹具：证明每条断言都能变红（不是永远 PASS 的空断言）
-# ---------------------------------------------------------------------------
 GOOD_RC = """\
 # 头部注释里故意包含 oneshot / disabled / override 这些词，
 # 用来证明**注释不参与判定**（旧的四条 grep 正是被这里骗过）。
@@ -264,7 +252,6 @@ on property:sys.boot_completed=1
     start sproot-apd
 """
 
-# 坏样本 1：service 块里把 oneshot/disabled 等真指令删掉，只留注释
 BAD_NO_DIRECTIVES = """\
 # oneshot disabled override —— 全是注释，不能算数
 on post-fs-data
@@ -279,7 +266,6 @@ on property:sys.boot_completed=1
     start sproot-apd
 """
 
-# 坏样本 2：整个 service 块被删掉，只剩注释里提到 oneshot/disabled
 BAD_NO_SERVICE = """\
 # service sproot-apd ... oneshot ... disabled  ← 注释里写着，但块没了
 on post-fs-data
@@ -289,19 +275,15 @@ on property:sys.boot_completed=1
     start sproot-apd
 """
 
-# 坏样本 3：缺 boot_completed 触发器
 BAD_NO_TRIGGER = GOOD_RC.replace("on property:sys.boot_completed=1", "# 触发器被删掉了")
 
-# 坏样本 4：缺 post-fs-data 的 exec（Zygisk 静默失效）
 BAD_NO_EXEC = GOOD_RC.replace("    exec -- /data/adb/apd post-fs-data\n", "")
 
-# 坏样本 5：rc 里明文写了 48 位密钥（泄露）
 BAD_KEY_LEAK = GOOD_RC + (
     "\n# 下面这行是事故：密钥被写进 ramdisk\n"
     "ABCdef0123456789ABCdef0123456789ABCdef0123456789\n"
 )
 
-# 坏样本 6：service 行丢了 `daemon` 参数
 BAD_NO_DAEMON_ARG = GOOD_RC.replace(
     "service sproot-apd /data/adb/apd --superkey-file /data/adb/sproot/key daemon",
     "service sproot-apd /data/adb/apd --superkey-file /data/adb/sproot/key",
@@ -383,3 +365,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

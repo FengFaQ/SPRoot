@@ -127,7 +127,6 @@ def cmd_find(args) -> int:
         if matched:
             hits.append((archive, matched))
         elif args.deep:
-            # 深搜：连类内部的字符串常量也比（找方法名/属性名很有用）
             blob = _read_member(archive, "classes.jar") if archive.suffix.lower() == ".aar" else None
             data = blob if blob is not None else archive.read_bytes()
             if needle.encode() in data:
@@ -207,3 +206,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

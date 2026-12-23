@@ -28,11 +28,7 @@ import sys
 
 DEFAULT_ROOT = "app/src/main/java"
 
-# 已知"必须显式 import 的库扩展函数/属性" → 正确 import 全名。
-# 只收无歧义的名字（`size`/`alpha`/`offset` 这类与集合属性/作用域成员同名的容易误报，不收）。
-# 原则：每发生一次"漏 import 扩展函数"事故，就往这里补一条。
 KNOWN_EXTENSION_IMPORTS = {
-    # Compose UI / Foundation 扩展（本次事故：drawIntoCanvas）
     "drawIntoCanvas": "androidx.compose.ui.graphics.drawscope.drawIntoCanvas",
     "nativeCanvas": "androidx.compose.ui.graphics.nativeCanvas",
     "drawWithContent": "androidx.compose.ui.draw.drawWithContent",
@@ -52,7 +48,6 @@ KNOWN_EXTENSION_IMPORTS = {
     "rememberLauncherForActivityResult": "androidx.activity.compose.rememberLauncherForActivityResult",
     "rememberSaveable": "androidx.compose.runtime.saveable.rememberSaveable",
     "toArgb": "androidx.compose.ui.graphics.toArgb",
-    # miuix 扩展
     "scrollEndHaptic": "top.yukonga.miuix.kmp.utils.scrollEndHaptic",
     "overScrollVertical": "top.yukonga.miuix.kmp.utils.overScrollVertical",
     "layerBackdrop": "top.yukonga.miuix.kmp.blur.layerBackdrop",
@@ -61,7 +56,6 @@ KNOWN_EXTENSION_IMPORTS = {
     "springAnimateToPage": "top.yukonga.miuix.kmp.utils.springAnimateToPage",
 }
 
-# 禁止出现：material icons（已移除依赖；图标统一 miuix-icons / 自绘 ImageVector）
 BANNED_ICON_PATTERN = re.compile(r"\bIcons\.(Rounded|Filled|Outlined|Default|AutoMirrored)\b")
 BANNED_ICON_IMPORT = re.compile(r"^\s*import\s+androidx\.compose\.material\.icons", re.M)
 
@@ -184,8 +178,8 @@ def main():
                 p = os.path.join(dirpath, name)
                 sources[p] = open(p, encoding="utf-8").read()
 
-    defs = {}  # name -> set(package)
-    own_extensions = {}  # name -> set(package)（本项目自有扩展函数，必须显式 import）
+    defs = {}
+    own_extensions = {}
     for path, s in sources.items():
         masked = mask_code(s)
         m = re.search(r"^\s*package\s+([\w.]+)", s, re.M)
@@ -223,7 +217,6 @@ def main():
         for m2 in re.finditer(r"^\s*import\s+([\w.]+)(?:\s+as\s+(\w+))?", s, re.M):
             imports.add(m2.group(2) or m2.group(1).split(".")[-1])
 
-        # E) 重复 import（脚本拼接/替换时的高频事故）
         seen_imports = []
         for m2 in re.finditer(r"^\s*import\s+([\w.]+)(?:\s+as\s+(\w+))?\s*$", s, re.M):
             full = m2.group(1) + ((" as " + m2.group(2)) if m2.group(2) else "")
@@ -234,7 +227,6 @@ def main():
                 break
             seen_imports.append(full)
 
-        # A) 跨包缺 import
         for name, pkgs in defs.items():
             if pkg in pkgs or name in imports:
                 continue
@@ -255,7 +247,6 @@ def main():
                 print("%s:%d: uses '%s' defined in %s but no import" % (path, idx, name, sorted(pkgs)))
                 break
 
-        # D) 本项目自有扩展函数跨包缺 import
         for name, pkgs in own_extensions.items():
             if pkg in pkgs or name in imports:
                 continue
@@ -266,7 +257,6 @@ def main():
                     % (path, name, sorted(pkgs))
                 )
 
-        # B) 已知库扩展函数缺 import
         for name, full in KNOWN_EXTENSION_IMPORTS.items():
             if name in imports:
                 continue
@@ -277,7 +267,6 @@ def main():
                 bad += 1
                 print("%s: uses extension '%s' but missing import %s" % (path, name, full))
 
-        # C) 禁用 material icons（依赖已移除，图标统一 miuix-icons / 自绘）
         for m2 in BANNED_ICON_PATTERN.finditer(masked):
             line = masked[:m2.start()].count("\n") + 1
             bad += 1
@@ -296,3 +285,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

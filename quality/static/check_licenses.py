@@ -35,16 +35,11 @@ import re
 import sys
 from pathlib import Path
 
-# LICENSES.md 表格行格式，两种都识别：
-#   §2.1: | 1 | `engine/src/patch_base.cpp` | 7,485 | `sha256...` | 完全相同 |
-#   §2.2: | `engine/src/patch_base.cpp` | 9,489 | `sha256...` | 上游对应（7,485） | **改造衍生**... |
-# 差异仅在首列有无序号，其余（path/size/sha 三元组）一致。
 ROW_RE = re.compile(
     r"^\|\s*(?:\d+\s*\|)?\s*`(?P<path>[^`]+)`\s*\|\s*(?P<size>[\d,]+)\s*\|\s*`(?P<sha>[0-9a-f]{64})`\s*\|",
     re.MULTILINE,
 )
 
-# 每组为「同义词候选」，命中任意一个即可（大小写不敏感）
 REQUIRED_GROUPS_LICENSES = [
     ["保留所有权利", "all rights reserved"],
     ["AGPL-3.0"],
@@ -89,7 +84,6 @@ def main() -> int:
     def check(name: str, ok: bool, detail: str) -> None:
         checks.append({"name": name, "ok": ok, "detail": detail})
 
-    # ---- 1. 必需文件存在 ----
     for name in ("LICENSE", "LICENSES.md", "NOTICE"):
         p = root / name
         check(f"file:{name}", p.is_file(), str(p) if p.is_file() else f"缺失: {p}")
@@ -100,7 +94,6 @@ def main() -> int:
 
     lic_text = lic_path.read_text(encoding="utf-8", errors="replace")
 
-    # ---- 2. 许可性质表述 ----
     low_lic = lic_text.lower()
     for group in REQUIRED_GROUPS_LICENSES:
         hit = next((p for p in group if p.lower() in low_lic), None)
@@ -123,12 +116,7 @@ def main() -> int:
             + (f"（命中「{hit}」）" if hit else ""),
         )
 
-    # ---- 3. 上游文件 sha256 指纹一致性（核心） ----
     rows = list(ROW_RE.finditer(lic_text))
-    # 语义：上游同名文件总数 ≥15，且**每一个都必须被声明**——不管它在 §2.1（逐字节相同）
-    # 还是 §2.2（改造衍生）。原版只统计 §2.1 行数，当文件从 §2.1 移入 §2.2 时会假红
-    # （2026-11-12：patch_base.cpp / patch_kernel_root.h 因边界守卫修复移入 §2.2）。
-    # 现改为：按 15 个已知上游文件名逐一断言"在表格中被声明且 sha256/size 与实文件一致"。
     UPSTREAM_FILES = [
         "engine/src/patch_base.cpp", "engine/src/patch_base.h",
         "engine/src/patch_do_execve.cpp", "engine/src/patch_do_execve.h",
@@ -157,8 +145,6 @@ def main() -> int:
             check(f"upstream-file:{rel}", False, f"文件缺失: {target}")
             continue
         (raw_sha, raw_size), (lf_sha, lf_size) = digests_of(target)
-        # 两种字节流任一命中即可：CI（LF 检出）命中 raw，Windows（CRLF 检出）命中归一化。
-        # 归一化只在**仅差换行**时救命；内容真变了两份都不匹配 → 仍然红。
         if raw_sha == expected:
             actual_size = raw_size
             matched_form = ""
@@ -179,7 +165,6 @@ def main() -> int:
         check(f"upstream-sha:{rel}", ok, detail)
         if size_doc:
             doc_size = int(size_doc.replace(",", ""))
-            # size 同样两个口径：LF 检出比 raw，Windows CRLF 检出比归一化后长度
             size_ok = doc_size == raw_size or doc_size == lf_size
             check(
                 f"upstream-size:{rel}",
@@ -203,10 +188,6 @@ def emit(checks: list[dict], as_json: bool) -> int:
     return 0 if not failed else 1
 
 
-# ---------------------------------------------------------------------------
-# 自检：在临时目录造完整夹具，用负样本证明「内容真改了」仍然变红、
-# 而「只差换行」必须放行（否则 Windows 检出永远假红，等于门禁失效）。
-# ---------------------------------------------------------------------------
 
 FIXTURE_UPSTREAM = [
     "engine/src/patch_base.cpp", "engine/src/patch_base.h",
@@ -237,8 +218,6 @@ def _fixture(tmp: Path, crlf: bool, tamper: str | None = None) -> Path:
     rows = []
     for rel in FIXTURE_UPSTREAM:
         body = f"// {rel}\nint patch_{rel.count('_')}(void) {{ return 1; }}\n"
-        # ★ 文档记录的必须是**未篡改**的原始内容（= git blob 的形态）；
-        #   否则夹具自己就把篡改写进了"期望值"，负样本永远绿（本自检抓到过这个 bug）。
         blob = body.encode()
         sha = hashlib.sha256(blob).hexdigest()
         rows.append(f"| {len(rows) + 1} | `{rel}` | {len(blob):,} | `{sha}` | 完全相同 |")
@@ -246,7 +225,6 @@ def _fixture(tmp: Path, crlf: bool, tamper: str | None = None) -> Path:
             body += "// 这一行是篡改：文档记录的指纹不再匹配\n"
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        # 夹具按 LF 写（git blob 形态），再决定工作区是 LF 还是 CRLF
         payload = body.encode()
         if crlf:
             payload = payload.replace(b"\n", b"\r\n")
@@ -267,7 +245,6 @@ def self_test() -> int:
     problems: list[str] = []
 
     def run(root: Path) -> tuple[int, str]:
-        # 直接调 main() 需要 argv，故用 subprocess 等价物：临时改 sys.argv 太脏，改用 argparse 手工构造
         argv_backup = sys.argv
         sys.argv = ["check_licenses.py", "--repo-root", str(root)]
         try:
@@ -294,31 +271,25 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="lic-selftest-") as tmpdir:
         tmp = Path(tmpdir)
 
-        # 1. 正样本：LF 工作区（= CI 的 Linux 检出）
         r = _fixture(tmp / "lf", crlf=False)
         code, out = run(r)
         expect("正样本：LF 检出、内容与文档一致", code, out, want_fail=False, must_contain="ALL PASS")
 
-        # 2. 正样本：CRLF 工作区（= Windows + core.autocrlf=true）。
-        #    这是本门禁曾经失效的场景：内容没变，只是换行形态不同，必须放行。
         r = _fixture(tmp / "crlf", crlf=True)
         code, out = run(r)
         expect("正样本：CRLF 检出、仅换行差异 → 必须放行", code, out,
                want_fail=False, must_contain="ALL PASS")
 
-        # 3. 坏样本：真改了一个文件的内容（行数不变，字节不同）→ 必须红
         r = _fixture(tmp / "tamper", crlf=False, tamper="engine/src/patch_do_execve.h")
         code, out = run(r)
         expect("坏样本：内容被篡改 → 必须变红", code, out,
                want_fail=True, must_contain="upstream-sha:engine/src/patch_do_execve.h")
 
-        # 4. 坏样本：CRLF 检出 + 内容真改了 → 归一化不能把真篡改洗白
         r = _fixture(tmp / "tamper-crlf", crlf=True, tamper="engine/src/patch_base.cpp")
         code, out = run(r)
         expect("坏样本：CRLF 检出 + 内容篡改 → 归一化不得洗白", code, out,
                want_fail=True, must_contain="upstream-sha:engine/src/patch_base.cpp")
 
-        # 5. 坏样本：仓库根缺 LICENSE
         r = _fixture(tmp / "nolicense", crlf=False)
         (r / "LICENSE").unlink()
         code, out = run(r)
@@ -341,3 +312,4 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         sys.exit(self_test())
     sys.exit(main())
+

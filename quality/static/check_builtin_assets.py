@@ -43,9 +43,6 @@ import zipfile
 
 DEFAULT_ROOT = "."
 
-# 清单侧每个组件必须具备的字段。刻意包含 version_code / module_id / notes /
-# inject_mount_device：这几项不参与"磁盘校验"，但参与"Kotlin 表校验"，
-# 少登记就无从比对，所以在这里一并要求。
 REQUIRED_FIELDS = (
     "id", "name", "version", "version_code", "module_id", "file", "size", "sha256",
     "source_url", "license", "license_url", "notes", "inject_mount_device",
@@ -56,7 +53,6 @@ MANIFEST_REL = os.path.join("app", "builtin-components.json")
 KOTLIN_REL = os.path.join(
     "app", "src", "main", "java", "com", "sproot", "manager", "core", "BuiltinComponents.kt")
 
-# 清单字段 → Kotlin 属性名。`file` 单独比（比的是 basename 与 assetName）。
 KOTLIN_FIELDS = (
     ("name", "name"),
     ("version", "version"),
@@ -80,11 +76,7 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
-# ── zip 内部校验（第 5 条：清单对 zip 的描述必须与 zip 实际内容相符） ────────────
 
-# Mountify 的 config.sh 里这一行决定 overlay 挂载点的 device 名；App 装完会把它改成
-# "APatch"，好让 NeoZygisk 按设备名找到并 umount。清单的 inject_mount_device=true
-# 就是在承诺"这个包里有这一行、且值得改"。
 MOUNT_DEVICE_LINE_RE = re.compile(r'^\s*MOUNT_DEVICE_NAME\s*=\s*(.*)$', re.MULTILINE)
 
 
@@ -143,8 +135,6 @@ def _check_zip_contents(root, comp):
                     "[zip:customize.sh] 组件 %s 的 zip 根目录没有 customize.sh"
                     "（apd 的 installer.sh 靠它做安装定制）" % cid)
 
-            # inject_mount_device 的双向对应：标了 true 就必须真有那一行（否则 App
-            # 会去 sed 一个不存在的文件）；没标就必须真的没有（否则装完漏注入）。
             has_line = False
             if "config.sh" in names:
                 cfg = zf.read("config.sh").decode("utf-8", errors="replace")
@@ -165,7 +155,6 @@ def _check_zip_contents(root, comp):
     return problems
 
 
-# ── Kotlin 表解析（够用即可，结构不符就报错而不是放过） ──────────────────────
 
 def _strip_comments(src):
     """去掉 `//` 与 `/* */` 注释，但保留字符串字面量（含其中的 `//`）。"""
@@ -352,7 +341,7 @@ def _parse_kotlin_components(src):
         m = re.search(r"\bComponent\s*\(", body[pos:])
         if not m:
             break
-        start = pos + m.end() - 1          # `(` 的下标
+        start = pos + m.end() - 1
         end = _matching_paren(body, start)
         inner = body[start + 1:end]
 
@@ -406,7 +395,6 @@ def _norm(value):
     return str(value).strip()
 
 
-# ── 主校验 ────────────────────────────────────────────────────────────────
 
 def run(root):
     root = os.path.abspath(root)
@@ -427,13 +415,9 @@ def run(root):
 
     bad = 0
 
-    # ── 1+2. 字段齐全、磁盘 size/sha256 一致 ─────────────────────────────
-    # 登记集合按"清单里写了什么"算，**不依赖字段是否齐全**：否则一个组件缺字段会
-    # 连坐出 [unlisted-asset]（它的 zip 明明登记了）与 [kotlin:unlisted]（它明明在
-    # 清单里）两条假报，把真正的错误埋掉。
     registered_files = set()
     listed_ids = set()
-    complete = []          # 字段齐全、可参与 Kotlin 比对的组件
+    complete = []
     for comp in components:
         if comp.get("id"):
             listed_ids.add(comp["id"])
@@ -462,9 +446,6 @@ def run(root):
             comp_bad += 1
             print("::error::[sha256] 组件 %s sha256 漂移：清单=%s 实际=%s"
                   % (comp["id"], comp["sha256"], actual_sha))
-        # 第 5 条只在磁盘内容确定后跑：sha256 都不对时，zip 内部的描述性校验
-        # 意义不大，先让用户去修哈希。注意这里**不 continue** —— 哈希对了、
-        # 描述错了正是本文档开头说的那种"sha256 全绿但对用户是假话"的情况。
         if comp_bad == 0:
             for problem in _check_zip_contents(root, comp):
                 comp_bad += 1
@@ -478,7 +459,6 @@ def run(root):
             print("[!!] %-10s %-14s 磁盘内容与清单不符（见上）"
                   % (comp["id"], comp["version"]))
 
-    # ── 3. assets 里没有未登记的 zip ─────────────────────────────────────
     asset_dir = os.path.join(root, ASSET_DIR)
     if os.path.isdir(asset_dir):
         for name in sorted(os.listdir(asset_dir)):
@@ -490,7 +470,6 @@ def run(root):
         bad += 1
         print("::error::[unlisted-asset] assets 目录不存在：%s" % ASSET_DIR)
 
-    # ── 4. Kotlin COMPONENTS 与清单逐字段一致 ───────────────────────────
     kotlin_path = os.path.join(root, KOTLIN_REL)
     kotlin = {}
     if not os.path.isfile(kotlin_path):
@@ -527,8 +506,6 @@ def run(root):
                 bad += 1
                 print("::error::[kotlin:assetName] 组件 %s：清单 file basename=%r Kotlin=%r"
                       % (cid, base, got_asset))
-        # 用**清单里出现过的全部 id**（含缺字段的那些），否则缺字段的组件会额外
-        # 冒出一条「Kotlin 里多出未登记组件」的假报，指向性反而错。
         for cid in sorted(set(kotlin) - listed_ids):
             bad += 1
             print("::error::[kotlin:unlisted] Kotlin 里有 %s，清单里没有登记"
@@ -538,11 +515,6 @@ def run(root):
     return 0 if bad == 0 else 1
 
 
-# ── 自检：正样本必须绿，每个坏样本必须在**预期的那条**断言上变红 ──────────────
-#
-# 夹具必须是**真 zip**：本门禁第 5 条要打开 zip 读 module.prop / customize.sh /
-# config.sh，用 `b"abc"` 当载荷会直接在 [zip:corrupt] 上变红，让所有用例假失败
-# （2026-12-10 实测踩到）。
 
 FIXTURE_CUSTOMIZE = b"# fixture customize.sh\nSKIPUNZIP=1\n"
 FIXTURE_CONFIG_WITH_DEVICE = (
@@ -595,7 +567,6 @@ def _fixture_component(cid, **over):
     module_id = over.get("module_id", "mod_" + cid)
     version_code = over.get("version_code", 100)
     inject = over.get("inject_mount_device", False)
-    # zip 实际内容默认与清单一致；显式传 zip_* 才能造出"清单与 zip 不符"的坏样本。
     zip_mid = over.pop("zip_module_id", module_id)
     zip_vc = over.pop("zip_version_code", version_code)
     zip_has_device = over.pop("zip_has_device", inject)
@@ -615,8 +586,6 @@ def _fixture_component(cid, **over):
         "license": "MIT",
         "license_url": "https://example.invalid/mit",
         "source_url": "https://example.invalid/" + cid,
-        # notes 故意拆两段并含一个需要转义的双引号：Kotlin 侧会用 `+` 连起来、
-        # 写成 `\"`，解析器必须拼回整串再比对（真实文件里 Mountify 就是这样）。
         "notes_a": '注入 NAME="X" ',
         "notes_b": "并回读验证",
         "inject_mount_device": inject,
@@ -718,7 +687,7 @@ def _run(root):
 def _expect(title, code, out, want_ok, must_contain=None):
     ok = (code == 0) == want_ok
     if ok and code == 2:
-        ok = False          # argparse/环境错误不是"如期变红"，见 _probe_gate_strength 教训
+        ok = False
     if ok and must_contain:
         ok = must_contain in out
     print("  %-56s exit=%-2d 期望%s  %s" % (
@@ -738,64 +707,52 @@ def self_test():
         base = _fixture_component("x")
         second = _fixture_component("y")
 
-        # 1. 正样本：三方一致 → 必须放行
         d = os.path.join(tmp, "ok")
         _write_fixture(d, [base, second])
         results.append(_expect("正样本：清单/磁盘/Kotlin 三方一致", *_run(d), want_ok=True))
 
-        # 2. Kotlin sha256 与清单不一致
         d = os.path.join(tmp, "sha")
         bad_comp = dict(base, sha256="f" * 64)
         _write_fixture(d, [base], kotlin_comps=[bad_comp])
         results.append(_expect("负样本 Kotlin sha256 漂移", *_run(d), want_ok=False,
                                must_contain="kotlin:sha256"))
 
-        # 3. Kotlin size 不一致（清单是对的，磁盘也是对的 → 只有 Kotlin 错了）
         d = os.path.join(tmp, "size")
         _write_fixture(d, [base], kotlin_comps=[dict(base, size=base["size"] + 1)])
         results.append(_expect("负样本 Kotlin size 不一致", *_run(d), want_ok=False,
                                must_contain="kotlin:size"))
 
-        # 4. 清单有两个、Kotlin 只有一个
         d = os.path.join(tmp, "missing")
         _write_fixture(d, [base, second], kotlin_comps=[base])
         results.append(_expect("负样本 Kotlin 少了组件", *_run(d), want_ok=False,
                                must_contain="kotlin:missing"))
 
-        # 5. Kotlin 里多出清单未登记的组件
         d = os.path.join(tmp, "extra")
         _write_fixture(d, [base], kotlin_extra=[_fixture_component("z")])
         results.append(_expect("负样本 Kotlin 多出未登记组件", *_run(d), want_ok=False,
                                must_contain="kotlin:unlisted"))
 
-        # 6. injectMountDevice 被改（B 步最危险的静默失效：不注入就没人卸载挂载点）
         d = os.path.join(tmp, "inject")
         _write_fixture(d, [base], kotlin_comps=[dict(base, inject_mount_device=True)])
         results.append(_expect("负样本 Kotlin injectMountDevice 被改", *_run(d),
                                want_ok=False, must_contain="kotlin:inject_mount_device"))
 
-        # 7. notes 的第二段被改 → 证明比对的是 `+` 拼接后的整串，不是只看第一段
         d = os.path.join(tmp, "notes")
         _write_fixture(d, [base],
                        kotlin_comps=[dict(base, notes_b="并回读（被改过）")])
         results.append(_expect("负样本 Kotlin notes 拼接后不一致", *_run(d),
                                want_ok=False, must_contain="kotlin:notes"))
 
-        # 8. Kotlin 文件缺失（门禁必须报红，而不是静默跳过 Kotlin 侧）
         d = os.path.join(tmp, "nofile")
         _write_fixture(d, [base], write_kotlin=False)
         results.append(_expect("负样本 Kotlin 文件缺失", *_run(d), want_ok=False,
                                must_contain="kotlin:missing-file"))
 
-        # 9. 磁盘 sha256 漂移（原有断言仍然活着，没被新逻辑挤掉）
         d = os.path.join(tmp, "disk")
         _write_fixture(d, [dict(base, sha256="0" * 64)])
         results.append(_expect("负样本 磁盘 sha256 漂移", *_run(d), want_ok=False,
                                must_contain="sha256 漂移"))
 
-        # 10. 清单缺一个字段 → 必须只报 [field]，且**不得**连坐出
-        #     [unlisted-asset] / [kotlin:unlisted]（这两个假报会指向错误的地方，
-        #     让人去查 zip 和 Kotlin 表，而真正该改的是清单里少的那一列）
         d = os.path.join(tmp, "field")
         _write_fixture(d, [base])
         mpath = os.path.join(d, MANIFEST_REL)
@@ -812,17 +769,12 @@ def self_test():
             ok = False
         results.append(ok)
 
-        # 11. ★ 清单把 module_id 写成错的值，zip 一个字节没动 → sha256 仍然匹配，
-        #     前四条全绿。这正是第 5 条要抓的"哈希对了但清单在说假话"。
-        #     注意：必须**显式**让 zip 用原 id（zip_module_id），否则 zip 会跟着
-        #     清单一起改，两边又一致了 —— 造不出坏样本。
         d = os.path.join(tmp, "zipmid")
         _write_fixture(d, [_fixture_component(
             "x", module_id="wrong_id", zip_module_id="mod_x")])
         results.append(_expect("负样本 清单 module_id 与 zip 内 module.prop 不符",
                                *_run(d), want_ok=False, must_contain="zip:module_id"))
 
-        # 12. version_code 同构（用户会拿它判断"要不要更新"）
         d = os.path.join(tmp, "zipvc")
         _write_fixture(d, [_fixture_component(
             "x", version_code=999, zip_version_code=100)])
@@ -830,7 +782,6 @@ def self_test():
                                *_run(d), want_ok=False,
                                must_contain="zip:version_code"))
 
-        # 13. 标了 injectMountDevice=true 但 zip 里没有那一行 → App 会去 sed 空处
         d = os.path.join(tmp, "inject-yes")
         _write_fixture(d, [_fixture_component(
             "x", inject_mount_device=True, zip_has_device=False)])
@@ -838,8 +789,6 @@ def self_test():
                                *_run(d), want_ok=False,
                                must_contain="zip:inject_mount_device"))
 
-        # 14. ★ 反向：标了 false 但 zip 里**有**那一行 → 装完不注入，挂载点设备名
-        #     仍是 "overlay"，Zygisk 按名卸载找不到 → "装了但没生效"且无任何报错。
         d = os.path.join(tmp, "inject-no")
         _write_fixture(d, [_fixture_component(
             "x", inject_mount_device=False, zip_has_device=True)])
@@ -847,20 +796,16 @@ def self_test():
                                *_run(d), want_ok=False,
                                must_contain="zip:inject_mount_device"))
 
-        # 15. zip 里没有 customize.sh（apd 的 installer 靠它，装到一半才发现就晚了）
         d = os.path.join(tmp, "nocustomize")
         _write_fixture(d, [_fixture_component("x", zip_include_customize=False)])
         results.append(_expect("负样本 zip 内缺 customize.sh", *_run(d),
                                want_ok=False, must_contain="zip:customize.sh"))
 
-        # 16. zip 里没有 module.prop（apd 会以 EXIT_MANIFEST_INVALID 拒绝）
         d = os.path.join(tmp, "noprop")
         _write_fixture(d, [_fixture_component("x", zip_include_prop=False)])
         results.append(_expect("负样本 zip 内缺 module.prop", *_run(d),
                                want_ok=False, must_contain="zip:module.prop"))
 
-        # 17. 正样本：真 inject_mount_device=true 且 zip 真有那一行 → 必须放行
-        #     （证明第 5 条不是"凡有 config.sh 就报红"的无脑拒绝）
         d = os.path.join(tmp, "inject-ok")
         _write_fixture(d, [_fixture_component("w", inject_mount_device=True)])
         results.append(_expect("正样本 注入标记与 zip 相符", *_run(d), want_ok=True))
@@ -891,3 +836,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
