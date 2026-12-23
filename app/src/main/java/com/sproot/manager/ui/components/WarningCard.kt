@@ -18,15 +18,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
-/** 提示级别：照抄 KernelSU `ui/component/WarningLevel.kt`。 */
 enum class WarningLevel { Error, Notice }
 
-/**
- * 提示卡片：照抄 KernelSU `ui/component/miuix/WarningCard.kt`。
- *
- * 铁律：**正常初始态**（例如 AP 尚未部署）用 [WarningLevel.Notice]，
- * 不能红着说"失败/未通过"，否则用户会把正常状态误判成故障。
- */
 @Composable
 fun WarningCard(
     message: String,

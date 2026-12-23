@@ -1,34 +1,5 @@
 package com.sproot.manager.core
 
-/**
- * 模块列表模型与解析（`apd module list --json`）。
- *
- * ## Schema v1 定稿（sys-guard 2026-11-08 确认，v2 commit 8b28e87）
- * ```json
- * [
- *   {
- *     "id": "magisk-module-id",
- *     "name": "显示名",
- *     "version": "1.2.3",
- *     "versionCode": 12,
- *     "author": "作者",
- *     "description": "一句话描述",
- *     "enabled": true,
- *     "update_pending": false,
- *     "install_status": "installed"   // v2 待定字段（客户端占位解析，缺失忽略）
- *   }
- * ]
- * ```
- * 解析策略：**容忍缺字段**（缺失显示 "—"），未知字段忽略；解析失败时把**原始 stdout 全文**
- * 展示给用户（绝不静默吞掉，旧版"闪一下"的反面）。
- *
- * ## 写操作（契约 v1.1 §8.3 + sys-guard 计划中的子命令）
- * - `apd module install <zip路径> [--json]`（路径由 App 复制到私有 cache 后传入）
- * - `apd module uninstall <id> [--json]`
- * - `apd module enable|disable <id>`
- * 全部经 `root-exec`；子命令的 `--json` 输出 schema 未定稿时，客户端**只依赖 exit code**
- * 并把原始 stdout/stderr 常驻展示（schema 定稿后再解析进度/失败码）。
- */
 data class ModuleInfo(
     val id: String,
     val name: String,
@@ -39,35 +10,13 @@ data class ModuleInfo(
     val enabled: Boolean,
     val updatePending: Boolean,
     val installStatus: String,
-    /**
-     * `module.prop` 带 `metamodule=1|true`（契约 v1.1 §3.1.1）。
-     *
-     * 管理器用它给模块行打 `META` 徽章、并在卸载时给出「元模块被移除会导致所有模块挂载失效」
-     * 的额外警告。默认 false：v1.0 后端不下发此键时按普通模块处理（安全方向 —— 少打一个
-     * 徽章，胜过把普通模块误标成元模块）。
-     */
     val metamodule: Boolean = false,
-    /**
-     * 已写 `remove` 标志文件 —— 卸载已排期，**下次重启生效**，此刻模块仍在运行。
-     *
-     * 这是 UI 上「卸载」与「撤销卸载」的**唯一正确判据**。v1.0 后端没有这个键，早期实现只能
-     * 拿 `install_status` 字符串里是否含 "remove" 去猜，而真实 `apd module list --json`
-     * 从不下发 `install_status`（该字段恒为空串）→ 撤销卸载入口永远不出现。
-     */
     val removePending: Boolean = false,
-    /**
-     * 模块目录里有 `action.sh` 或 `<id>.lua`，即 `apd module action <id>` 有东西可跑。
-     *
-     * 没有它就无法判断是否渲染「运行 action」按钮；对无脚本模块调用 `module action`
-     * 必然失败，所以宁可不下发按钮。
-     */
     val hasAction: Boolean = false,
 ) {
-    /** 行文需要删除线（卸载已排期）时的统一判据，避免各处各自拼字符串。 */
     val strikethrough: Boolean get() = removePending
 
     companion object {
-        /** 从 apd 的 JSON 对象解析；缺字段不外抛 */
         fun fromMap(map: Map<String, String>): ModuleInfo = ModuleInfo(
             id = map["id"] ?: map["module_id"] ?: map["name"] ?: "",
             name = map["name"] ?: map["id"] ?: "(未命名模块)",
@@ -96,7 +45,6 @@ data class ModuleInfo(
     }
 }
 
-/** 模块操作（列表/安装/卸载/启停）统一结果；成功失败都带原始输出与中文可操作提示 */
 data class ModulesResult(
     val ok: Boolean,
     val exitCode: Int,
@@ -126,10 +74,6 @@ data class ModulesResult(
     }
 }
 
-/**
- * 模块仓库：唯一入口是 `apd module ...`（经 root-exec，契约 v1.1 §8.3）。
- * App 不直接读写 /data/adb，不猜路径。
- */
 object ModuleRepository {
 
     private const val TAG = "Modules"
@@ -180,7 +124,6 @@ object ModuleRepository {
         return ModulesResult(true, 0, "共 ${parsed.size} 个模块", parsed, stdout, result.stderr)
     }
 
-    /** 启用/禁用（root-exec） */
     fun setEnabled(context: android.content.Context, superKey: String, moduleId: String, enable: Boolean): ModulesResult {
         val action = if (enable) "enable" else "disable"
         val result = run(context, superKey, listOf("module", action, moduleId), timeoutSec = 60)
@@ -199,10 +142,6 @@ object ModuleRepository {
         )
     }
 
-    /**
-     * 安装模块（zip 已由调用方复制到 App 私有 cache 并校验过）。
-     * 大模块安装可能耗时数十秒，超时 300s；进度依赖 apd 的 --json（schema 待定，暂只显示阶段文案）。
-     */
     fun install(context: android.content.Context, superKey: String, zip: java.io.File): ModulesResult {
         val result = run(
             context,
@@ -242,7 +181,6 @@ object ModuleRepository {
         )
     }
 
-    /** 卸载模块（root-exec） */
     fun uninstall(context: android.content.Context, superKey: String, moduleId: String): ModulesResult {
         val result = run(context, superKey, listOf("module", "uninstall", moduleId), timeoutSec = 120)
         val obj = MiniJson.objectOf(result.stdout)
@@ -270,13 +208,6 @@ object ModuleRepository {
         )
     }
 
-    /**
-     * 撤销已排期的卸载（`apd module undo-uninstall <id>`）。
-     *
-     * 为什么需要单独一个入口：`uninstall` 只写 `remove` 标志文件，真正的删除发生在**下次
-     * post-fs-data**。在重启之前模块仍然完好运行，此时再点「卸载」只会重复写同一个标志，
-     * 唯一有意义且不可替代的动作是**撤销**。UI 靠 [ModuleInfo.removePending] 判断该显示哪个按钮。
-     */
     fun undoUninstall(context: android.content.Context, superKey: String, moduleId: String): ModulesResult {
         val result = run(context, superKey, listOf("module", "undo-uninstall", moduleId), timeoutSec = 60)
         val obj = MiniJson.objectOf(result.stdout)
@@ -302,13 +233,6 @@ object ModuleRepository {
         )
     }
 
-    /**
-     * 运行模块自带的 action 脚本（`apd module action <id>`，即 `action.sh` 或 `<id>.lua`）。
-     *
-     * `module action` 本身**不输出 JSON**（脚本输出就是输出），所以这里不做 schema 解析，
-     * 只依赖 exit code 并把 stdout/stderr 原样带回给调用方展示 —— 脚本可能跑几十秒，
-     * 超时给到 180s。UI 用 [ModuleInfo.hasAction] 决定是否渲染入口。
-     */
     fun runAction(context: android.content.Context, superKey: String, moduleId: String): ModulesResult {
         val result = run(context, superKey, listOf("module", "action", moduleId), timeoutSec = 180)
         val ok = !result.timedOut && result.exitCode == ApdClient.EXIT_OK
@@ -331,7 +255,6 @@ object ModuleRepository {
         )
     }
 
-    /** 校验用户选择的 zip：魔数 PK\x03\x04、非空、大小上限 */
     fun validateZip(file: java.io.File): String? {
         if (!file.isFile) return "文件不存在"
         if (file.length() <= 0) return "文件为空"
@@ -340,7 +263,7 @@ object ModuleRepository {
             java.io.RandomAccessFile(file, "r").use { raf ->
                 val buf = ByteArray(4)
                 raf.readFully(buf)
-                buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte() && // 'P' 'K'
+                buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte() &&
                     (buf[2] == 0x03.toByte() || buf[2] == 0x05.toByte() || buf[2] == 0x07.toByte())
             }
         }.getOrDefault(false)
@@ -359,7 +282,6 @@ object ModuleRepository {
         timeoutSec = timeoutSec,
     )
 
-    /** 125 时的 KeyMatch 精确诊断（裁决②）；非 125 / 诊断异常返回 null（退回通用文案）。 */
     private fun keyHint(context: android.content.Context, result: ApdClient.Result): String? =
         if (result.exitCode == ApdClient.EXIT_ESCALATION) {
             runCatching { KeyMatch.escalationExplanation(context) }.getOrNull()

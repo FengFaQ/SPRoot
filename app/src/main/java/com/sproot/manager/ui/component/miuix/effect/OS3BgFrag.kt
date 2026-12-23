@@ -1,4 +1,3 @@
-// 镜像自 compose-miuix-ui 示例：OS3 风格动态背景的 AGSL 片段着色器源码（原样保留，勿改）。
 
 package com.sproot.manager.ui.component.miuix.effect
 

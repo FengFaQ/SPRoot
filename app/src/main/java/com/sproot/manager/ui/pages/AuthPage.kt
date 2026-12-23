@@ -128,36 +128,6 @@ import java.text.Collator
 import java.util.Locale
 import kotlin.Comparator
 
-/**
- * 授权管理页 —— 版式逐层照抄 KernelSU `ui/screen/superuser/SuperUserMiuix.kt`：
- *
- * ```
- * Box
- *  ├─ Scaffold(GlassTopAppBar ← 左：审计日志；右：搜索 / 排序 / 更多)
- *  │   └─ PullToRefresh
- *  │       └─ LazyColumn
- *  │           ├─ GroupItem 卡             ← 图标 48dp + 分组名 + 标识 + 右侧标签 + Chevron
- *  │           └─ AnimatedVisibility       ← 同 uid 多包展开后的 SimpleAppItem 列表
- *  └─ searchStatus.SearchPager             ← GlassScreenSearch 搜索层（下拉刷新之上）
- * ```
- *
- * 相对 KernelSU 的映射：
- *  - KSU `SuperUserViewModel` + `uiState.groupedApps` → SPRoot 用 [AuthRepository.unifiedList]
- *    一次性拉全量（PM 枚举 + apd 授权态合并），页面内按 uid 分组、按 [AuthSortType] 排序；
- *  - KSU 的 `AppSortType.{NAME, PACKAGE_NAME, INSTALL_TIME, UPDATE_TIME}` 与分组优先级
- *    （已授权 → 自定义拒绝 → 同 uid 多包 → 普通）原样保留。安装/更新时间由管理器从
- *    PackageManager 补齐（[com.sproot.manager.core.AuthApp.firstInstallTime] /
- *    [com.sproot.manager.core.AuthApp.lastUpdateTime]），apd 只提供授权态；
- *  - KSU 搜索层默认展示的「最近安装」（最近一小时内安装，按安装时间倒序）同样保留；
- *  - KSU 的 `showSystemApps` → SPRoot 同样提供（「更多」菜单里的「显示系统应用」，落
- *    [com.sproot.manager.ui.util.UiPrefs]），但语义不同：SPRoot 默认只**枚举用户应用**，
- *    打开后连系统应用一起枚举（KSU 是默认枚举全部后过滤，两者最终可见集合一致）；
- *    已授权 / 带 exclude 标记的系统应用**不受该开关影响**，始终可见 —— 否则撤不掉授权；
- *  - KSU 的 `showOnlyPrimaryUserApps` → **不移植**：apd 与 SPRoot 都不区分多用户（无 `userIds`），
- *    该开关只有在 `userIds.size > 1` 时 KSU 才显示，SPRoot 里永远是空操作。
- *  - KSU 的 `actions.onOpenSulog`（独立 SU 日志页）→ SPRoot 用同文件内的 [AuthLogPager]
- *    二级页承接（`apd auth log --json`），不额外造路由。
- */
 @Composable
 fun AuthPager(
     bottomInnerPadding: Dp = 0.dp,
@@ -165,9 +135,6 @@ fun AuthPager(
 ) {
     val context = LocalContext.current
 
-    // 分层铁律（NEW-DOC-01 §3.1）：组合期不碰 Keystore、不起进程。
-    // getOrCreateRootKey() 会进 Keystore（首次可能生成/迁移密钥），ApdClient.status() 会做 ELF 探测，
-    // 两者都不能在组合期同步执行。
     var key by remember { mutableStateOf<String?>(null) }
     var apdReady by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf(false) }
@@ -195,12 +162,8 @@ fun AuthPager(
     var detail by remember { mutableStateOf<AuthApp?>(null) }
     var showLog by remember { mutableStateOf(false) }
     var actionMsg by remember { mutableStateOf<String?>(null) }
-    // 同一 uid 的授权/排除写操作必须串行且只接受一个在途意图：否则快速连点会起多个
-    // root-exec 线程，rootLock 的获取顺序不等于点击顺序，界面与 apd 最终状态可能相反。
     var busyUids by remember { mutableStateOf(setOf<Int>()) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
-    // 「更多」菜单里的系统应用开关（KSU `superuserShowSystemApps`）。改动会触发一次重新枚举，
-    // 所以它必须在 load() 之前声明，且被 load() 读到的值走 rememberUpdatedState 避免闭包陈旧。
     var showSystemApps by remember { mutableStateOf(UiPrefs.loadAuthShowSystemApps(context)) }
     val latestShowSystemApps = rememberUpdatedState(showSystemApps)
 
@@ -224,19 +187,16 @@ fun AuthPager(
                 )
             }
             snapshot = r
-            // 详情页可能仍开着：以后端重新读回的 uid 行对齐，撤销/失败回滚不会停留在旧乐观值。
             detail = detail?.let { open -> r.apps.firstOrNull { it.uid == open.uid } ?: open }
             loading = false
             if (!r.authOk) AppLog.error("Auth", "授权状态读取失败：${r.message}")
         }.start()
     }
 
-    // key 仍在 IO 线程解析时不拉列表：否则会带着 null key 白跑一次 apd。
     LaunchedEffect(isCurrentPage, probed, refreshTick) {
         if (isCurrentPage && probed && (snapshot == null || refreshTick > 0)) load()
     }
 
-    /** 后端确认成功后，把某 uid 的本地快照对齐到权威结果。 */
     fun applyState(uid: Int, state: AuthState) {
         snapshot = snapshot?.let { current ->
             current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(state = state) else it })
@@ -246,7 +206,6 @@ fun AuthPager(
 
     fun toggle(app: AuthApp, allow: Boolean) {
         val target = if (allow) AuthState.ALLOW else AuthState.DENY
-        // 同一 uid 下的所有包一起改：apd 是按 uid 授权的，只改一个会立刻被下一轮 load 纠正。
         val uid = app.uid
         if (uid in busyUids) {
             actionMsg = "上一个授权操作仍在进行，请稍候"
@@ -276,7 +235,6 @@ fun AuthPager(
         }.start()
     }
 
-    /** 切换「排除模块影响」。与三态授权正交：只改 exclude 列，不动 state。 */
     fun setExclude(app: AuthApp, exclude: Boolean) {
         val uid = app.uid
         if (uid in busyUids) {
@@ -306,14 +264,12 @@ fun AuthPager(
         }.start()
     }
 
-    // ---------------- 审计日志页（二级页） ----------------
     if (showLog) {
         BackHandler(enabled = true) { showLog = false }
         AuthLogPager(superKey = key, onBack = { showLog = false })
         return
     }
 
-    // ---------------- 详情页（二级页） ----------------
     val currentDetail = detail
     if (currentDetail != null) {
         BackHandler(enabled = true) { detail = null }
@@ -344,7 +300,6 @@ fun AuthPager(
     val apps = snapshot?.apps.orEmpty()
     val query = searchStatus.searchText
 
-    // 搜索 → 按 uid 分组 → 排序。全部走 remember，避免每帧重算。
     val visibleGroups = remember(apps, query, sortType, sortReversed) {
         val q = query.trim().lowercase()
         sortGroups(
@@ -363,13 +318,10 @@ fun AuthPager(
         )
     }
 
-    // KSU `buildRecentlyInstalledGroups`：搜索框为空时的默认结果，最近一小时安装的 uid 组，
-    // 按组内最新安装时间倒序。安装时间由 PackageManager 提供（apd 历史孤儿记录为 0 不进此列表）。
     val recentGroups = remember(apps) {
         buildRecentlyInstalledGroups(groupApps(apps))
     }
 
-    // 搜索层用的结果：同样的分组，但不套 filter（搜索时按全量找）。
     val searchGroups = remember(apps, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) {
@@ -468,7 +420,6 @@ fun AuthPager(
                                     onClick = {
                                         showSystemApps = !showSystemApps
                                         UiPrefs.saveAuthShowSystemApps(context, showSystemApps)
-                                        // 枚举范围变了 → 必须重新拉一次全量（切换前已缓存的结果不含系统应用）
                                         refreshTick++
                                         dismiss()
                                     },
@@ -564,7 +515,6 @@ fun AuthPager(
             }
         }
 
-        // ---------------- 搜索层 ----------------
         searchStatus.SearchPager(
             onSearchStatusChange = { searchStatus = it },
             defaultResult = { searchListState, searchPadding ->
@@ -659,9 +609,7 @@ fun AuthPager(
     }
 }
 
-// ---------------------------------------------------------------- 数据整形
 
-/** 排序维度 —— 与 KSU `SuperUserViewModel.AppSortType` 一一对应，菜单文案照抄中文资源。 */
 private enum class AuthSortType(val label: String) {
     NAME("应用名"),
     PACKAGE_NAME("包名"),
@@ -669,7 +617,6 @@ private enum class AuthSortType(val label: String) {
     UPDATE_TIME("更新时间"),
 }
 
-/** 同 uid 的多包归一组（apd 按 uid 授权，UI 也必须按 uid 聚合）。 */
 private data class AuthGroup(val uid: Int, val apps: List<AuthApp>) {
     val primary: AuthApp get() = apps.first()
     val label: String get() = primary.label
@@ -681,7 +628,6 @@ private data class AuthGroup(val uid: Int, val apps: List<AuthApp>) {
 private fun groupApps(apps: List<AuthApp>): List<AuthGroup> =
     apps.groupBy { it.uid }.map { (uid, list) -> AuthGroup(uid, list) }
 
-/** KSU `groupRank`：已授权置顶，其次明确拒绝，再次同 uid 多包，其余按所选维度。 */
 private fun groupRank(group: AuthGroup): Int = when {
     group.anyAllow -> 0
     group.anyCustom -> 1
@@ -709,10 +655,8 @@ private fun sortGroups(
     })
 }
 
-/** KSU `RECENTLY_INSTALLED_WINDOW_MILLIS`：搜索默认页只列最近一小时安装的应用。 */
 private const val RECENTLY_INSTALLED_WINDOW_MILLIS = 60 * 60 * 1000L
 
-/** KSU `buildRecentlyInstalledGroups` 的 SPRoot 对应物（时间由 PackageManager 提供）。 */
 private fun buildRecentlyInstalledGroups(
     groups: List<AuthGroup>,
     nowMillis: Long = System.currentTimeMillis(),
@@ -728,14 +672,7 @@ private fun buildRecentlyInstalledGroups(
     ).map { it.first }
 }
 
-// ---------------------------------------------------------------- 列表项
 
-/**
- * 应用分组行（KSU `GroupItem` 版式）：图标 48dp + 名称/标识 + 右侧状态标签 + Chevron。
- *
- * 行内**不**放授权开关：KSU 行尾只有 Chevron，点卡片进二级页再改授权；SPRoot 的
- * [AuthDetailPager] 承接同样的入口，因此这里保持与 KSU 一致，避免出现两套授权控件。
- */
 @Composable
 private fun GroupItem(
     group: AuthGroup,
@@ -821,7 +758,6 @@ private fun GroupItem(
 
 private data class StatusMeta(val label: String, val bg: Color, val fg: Color)
 
-/** 同 uid 展开后的单包行（KSU `SimpleAppItem`）：左侧 6dp 色条 + 卡内 BasicComponent。 */
 @Composable
 private fun SimpleAppItem(app: AuthApp) {
     val matched = app.state == AuthState.ALLOW
@@ -852,7 +788,6 @@ private fun SimpleAppItem(app: AuthApp) {
     }
 }
 
-/** 应用图标（KSU `AppIconImage` 版式）：自绘 Drawable → 解析不到回退首字母圆底。 */
 @Composable
 private fun AppIconImage(
     app: AuthApp,
@@ -885,7 +820,6 @@ private fun AppIconImage(
     }
 }
 
-/** android Drawable → Compose Painter（不引 core-ktx / Coil；直接画 native canvas）。 */
 private class DrawablePainter(private val drawable: Drawable) : Painter() {
     override val intrinsicSize: androidx.compose.ui.geometry.Size
         get() = androidx.compose.ui.geometry.Size(
@@ -899,12 +833,7 @@ private class DrawablePainter(private val drawable: Drawable) : Painter() {
     }
 }
 
-// ---------------------------------------------------------------- 详情页
 
-/**
- * 授权详情（二级页，KSU `AppProfileMiuix` 的简化版）：
- * 应用信息卡 → 三态单选框卡 → 动作卡（审计日志 / 撤销）→ 契约字段卡。
- */
 @Composable
 private fun AuthDetailPager(
     app: AuthApp,
@@ -1098,17 +1027,13 @@ private fun AuthStateRow(
     }
 }
 
-// ---------------------------------------------------------------- 审计日志页
 
 @Composable
 private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
     val context = LocalContext.current
     var result by remember { mutableStateOf<AuthRepository.LogResult?>(null) }
     var loading by remember { mutableStateOf(false) }
-    // 点卡片看完整字段（KSU SulogDetailDialog 的对应物）。卡片里已经展示 event/decision/
-    // uid/cmd_name/detail 摘要，但 detail 可能很长、iso 时间也常被省略号截断，故留整屏对话框。
     var selectedLog by remember { mutableStateOf<AuthLogEntry?>(null) }
-    // 按事件类型筛选（空集 = 不过滤）。apd 的 auth log 不支持服务端过滤，故在客户端筛。
     var selectedEvents by remember { mutableStateOf(emptySet<String>()) }
     val scrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
@@ -1158,9 +1083,6 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
                         )
                     }
                 },
-                // 事件筛选（照 KSU `SulogMiuix` 顶栏的 `GlassMenuButton(Filter, …)`）。
-                // apd `auth log` 只有 `--limit`、没有按事件过滤的参数，所以筛选只能放客户端做：
-                // 一次最多取 100 条、全在内存里，过滤不产生额外 IPC。
                 actions = {
                     GlassMenuButton(
                         icon = MiuixIcons.Symbol.Filter.toImageVector(),
@@ -1256,15 +1178,6 @@ private fun AuthLogPager(superKey: String?, onBack: () -> Unit) {
     )
 }
 
-/**
- * 单条审计日志的详情对话框（对照 KSU `sulog/SulogMiuix.kt` 的 `SulogDetailDialog`）。
- *
- * `lastEntry` 兜底是照抄 KSU 的必要动作：`GlassDialog` 关闭动画期间 `show` 已变 false、
- * `entry` 已被上层置 null，若不缓存最后一次值，对话框会在滑出过程中整块内容闪空。
- *
- * 内容包在 [SelectionContainer] 里，让用户能长按选中复制 `uid` / `cmd_name` 等字段 ——
- * 这些是排查授权问题时唯一要贴进 issue 的东西。
- */
 @Composable
 private fun AuthLogDetailDialog(show: Boolean, entry: AuthLogEntry?, onDismiss: () -> Unit) {
     var lastEntry by remember { mutableStateOf(entry) }
@@ -1302,7 +1215,6 @@ private fun AuthLogDetailDialog(show: Boolean, entry: AuthLogEntry?, onDismiss: 
     )
 }
 
-/** 把一条日志拍平成 `键: 值` 多行文本；空字段显示 `—` 以免用户以为是漏渲染。 */
 private fun authLogDetailText(entry: AuthLogEntry): String = buildString {
     append("事件：").append(eventLabel(entry.event)).append("（").append(entry.event).append("）\n")
     entry.decision?.let { append("判定：").append(decisionLabel(it)).append("（").append(it).append("）\n") }
@@ -1369,14 +1281,6 @@ private fun AuthLogCard(entry: AuthLogEntry, onClick: () -> Unit) {
     }
 }
 
-/**
- * 审计日志的事件类型（对齐 `apd/src/auth_list.rs` 里实际写入的 `event` 值）。
- *
- * 对照 KSU 的 `SulogEventFilter`：KSU 是四个内核事件类型（root_execve / su_compat /
- * ioctl_grant_root / daemon_event），SPRoot 的事件来自 apd 的授权决策链，语义不同，故按
- * apd 真实取值重新定义。**新增事件类型时这里必须同步**，否则新事件在筛选里不可见
- * （未在枚举里的事件只能靠「显示全部事件」看到）。
- */
 private enum class AuthEventFilter(val wire: String) {
     REQUEST("request"),
     SET_STATE("set_state"),
@@ -1401,7 +1305,6 @@ private fun decisionLabel(decision: String): String = when (decision) {
     else -> decision
 }
 
-// ---------------------------------------------------------------- 复用小组件
 
 @Composable
 private fun TopNotice(message: String, error: Boolean = false) {

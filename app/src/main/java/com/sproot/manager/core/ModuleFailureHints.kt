@@ -1,12 +1,5 @@
 package com.sproot.manager.core
 
-/**
- * 模块操作失败 → 中文可操作提示（延续 G-04：原始码/原始输出 + 可读文案一起给）。
- *
- * 输入是 **exit code + apd 的原始 stdout/stderr**（不依赖其 `--json` schema 是否定稿），
- * 通过关键字匹配给出「可能原因 + 建议动作」。匹配不到时给通用提示并保留原始输出，
- * **绝不置信度臆断**：每条提示都标注依据（命中的关键字或退出码）。
- */
 object ModuleFailureHints {
 
     data class Hint(
@@ -15,11 +8,6 @@ object ModuleFailureHints {
         val basis: String,
     )
 
-    /**
-     * @param operation 人类可读操作名（"安装"/"卸载"/"启用"/"禁用"/"读取列表"）
-     * @param keyHint 125 时的精确诊断（KeyMatch.escalationExplanation，裁决②）；
-     *                null 时退回通用文案。调用方（有 context 的页面/仓库）传参。
-     */
     fun analyze(
         exitCode: Int,
         stdout: String,
@@ -30,9 +18,7 @@ object ModuleFailureHints {
         val text = (stdout + "\n" + stderr).lowercase()
         val hints = mutableListOf<Hint>()
 
-        // ---- 先按退出码给确定性的提示（模块子命令码表 NEW-DOC-05 §3.1.2，优先级最高） ----
         ModuleExitCode.describe(exitCode)?.let { (cause, action) ->
-            // 125 的 action 用 keyHint 覆盖（若提供）——统一 5 个 125 出口的精确文案。
             if (exitCode == ApdClient.EXIT_ESCALATION && !keyHint.isNullOrBlank()) {
                 hints += Hint(cause = cause, action = keyHint, basis = "exit=125（KeyMatch 三方对账）")
             } else {
@@ -71,7 +57,6 @@ object ModuleFailureHints {
         }
         if (hints.isNotEmpty()) return hints
 
-        // ---- 再按原始输出关键字匹配（schema 未定稿也能工作） ----
         fun hit(vararg keywords: String): String? =
             keywords.firstOrNull { text.contains(it.lowercase()) }
 

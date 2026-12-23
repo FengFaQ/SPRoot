@@ -3,28 +3,6 @@ package com.sproot.manager.core
 import android.content.Context
 import java.io.File
 
-/**
- * D1 · RcInject：向 ramdisk 注入 AP 守护的开机自启 rc。
- *
- * ## 目标与优先级（D-12）
- * - **init_boot.img 的 ramdisk 优先，boot.img 回退**；两者都无 ramdisk → 跳过并记
- *   `rc_injected=false + reason=no_ramdisk`，**不算失败**。
- *
- * ## 注入内容
- * 1. 新增 `init.sproot.rc`（service 定义，启动 `/data/adb/apd daemon`）；
- * 2. 在 `init.rc` 末尾确保恰好一条 `import /init.sproot.rc`（**幂等**：已存在则不重复追加）。
- *
- * ## 实现方式（全程 magiskboot cpio，无 shell 拼接）
- * ```
- * magiskboot cpio ramdisk.cpio "exists init.rc"          # 探测
- * magiskboot cpio ramdisk.cpio "backup ramdisk.cpio.orig" ?   # 参见 Rom 备份
- * magiskboot cpio ramdisk.cpio "extract init.rc init.rc"   # 取出到 cwd
- * magiskboot cpio ramdisk.cpio "add 0750 init.rc init.rc"  # 写回
- * magiskboot cpio ramdisk.cpio "add 0644 init.sproot.rc init.sproot.rc"
- * ```
- * 注：`magiskboot cpio` 的备份/恢复命令在不同版本略有差异，这里采用**我们自己复制
- * ramdisk.cpio 文件**做回滚备份（更可控），不依赖 cpio 子命令语义。
- */
 object RcInject {
 
     private const val TAG = "RcInject"
@@ -39,15 +17,9 @@ object RcInject {
         val source: String,
     )
 
-    /** 权威模板在仓库中的单一来源（CI 构建时复制到 APK assets） */
     const val TEMPLATE_ASSET = "init.sproot.rc"
     const val TEMPLATE_SOURCE = "apd/assets/init.sproot.rc"
 
-    /**
-     * 读取权威 rc 模板。**不自行改写内容**（模板由 lead/sys-guard 维护）；
-     * readonly 校验：必须含 service 定义与 boot_completed 触发器，否则视为模板异常。
-     * @return (内容, 来源描述)
-     */
     fun readTemplate(context: Context): Pair<String, String> {
         val fromAsset = runCatching {
             context.assets.open(TEMPLATE_ASSET).bufferedReader().use { it.readText() }
@@ -69,7 +41,6 @@ object RcInject {
         return fromAsset to TEMPLATE_SOURCE
     }
 
-    /** 兜底模板（仅在 APK 缺 assets 时使用；保持与权威模板同样的安全设计） */
     private fun fallbackTemplate(): String = """
         # SPRoot AP daemon — builtin fallback（权威模板缺失，需修 CI 打包）
         on post-fs-data
@@ -85,13 +56,6 @@ object RcInject {
             start sproot-apd
     """.trimIndent() + "\n"
 
-    /**
-     * 尝试注入。
-     *
-     * @param workDir magiskboot 的工作目录（repack 前）
-     * @param ramdisk ramdisk.cpio 文件（存在才注入）
-     * @param target "init_boot" 或 "boot"
-     */
     fun inject(
         context: Context,
         workDir: File,
@@ -104,19 +68,16 @@ object RcInject {
         }
         val (templateContent, templateSource) = readTemplate(context)
 
-        // 回滚备份：ramdisk.cpio → ramdisk.cpio.orig（只备份一次，便于回滚后再次注入幂等）
         val backup = File(workDir, "ramdisk.cpio.orig")
         if (!backup.isFile) {
             ramdisk.copyTo(backup, overwrite = true)
             AppLog.info(TAG, "ramdisk 回滚备份：${backup.name}（${ramdisk.length()} B）")
         }
 
-        // 写本地 rc 文件（magiskboot add 从 cwd 读）：**模板原文，不做改写**
         val rcLocal = File(workDir, RCFILE)
         rcLocal.writeText(templateContent)
         AppLog.info(TAG, "rc 模板来源=$templateSource，字节数=${templateContent.toByteArray().size}")
 
-        // 1) ramdisk 里是否存在 init.rc
         val exists = MagiskBoot.exec(
             context,
             listOf("cpio", ramdisk.name, "exists init.rc"),
@@ -130,7 +91,6 @@ object RcInject {
             return Result(false, target, "no_init_rc", false, templateSource)
         }
 
-        // 2) 取出 init.rc 到 cwd（magiskboot extract 只写到当前工作目录的文件名）
         val extract = MagiskBoot.exec(
             context,
             listOf("cpio", ramdisk.name, "extract init.rc init.rc"),
@@ -143,7 +103,6 @@ object RcInject {
             return Result(false, target, "extract_failed", false, templateSource)
         }
 
-        // 3) 幂等：已 import 则只补 service 文件，不重复追加
         val text = initRc.readText()
         val alreadyImported = text.lineSequence().any { it.trim() == IMPORT_LINE }
         if (!alreadyImported) {
@@ -154,7 +113,6 @@ object RcInject {
             AppLog.info(TAG, "init.rc 已含 \"$IMPORT_LINE\"（幂等，不重复追加）")
         }
 
-        // 4) 写回：init.rc + init.sproot.rc
         val addInit = MagiskBoot.exec(
             context,
             listOf("cpio", ramdisk.name, "add 0750 init.rc init.rc"),
@@ -189,14 +147,6 @@ object RcInject {
 
     data class VerifyResult(val ok: Boolean, val detail: String)
 
-    /**
-     * 回读校验（P2 双镜像的 T-12 等价断言）：把**最终产物镜像**重新 unpack，
-     * 确认 ramdisk 里真的有 `init.sproot.rc`，且 `init.rc` 里确实有 import 行。
-     *
-     * 为什么必须回读最终镜像：注入是在 unpack 出来的 ramdisk.cpio 上做的，
-     * 若 repack 静默用了原始 ramdisk（与 kernel repack 同类的坑），
-     * 注入就丢失了，而 UI 还显示"已注入自启"——这正是要杜绝的"看起来成功实则无效"。
-     */
     fun verifyProduct(context: Context, image: File, workDir: File): VerifyResult {
         val dir = File(workDir, "verify_rc").apply { mkdirs() }
         image.copyTo(File(dir, image.name), overwrite = true)
@@ -240,7 +190,6 @@ object RcInject {
         }
     }
 
-    /** 回滚：用 ramdisk.cpio.orig 覆盖 ramdisk.cpio（AVB-2 等长冲突时使用） */
     fun rollback(workDir: File, ramdisk: File): Boolean {
         val backup = File(workDir, "ramdisk.cpio.orig")
         if (!backup.isFile) {

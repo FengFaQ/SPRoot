@@ -1,15 +1,5 @@
 package com.sproot.manager.core
 
-/**
- * 模块子命令退出码（sys-guard 定稿，NEW-DOC-05 §3.1.2）
- *
- * 0 成功｜2 用法｜110 输入不存在｜111 zip 损坏｜112 module.prop 缺失/字段非法｜
- * 113 不安全 zip（zip-slip/符号链接）｜114 超限（zip>512MiB / 解压>1GiB / 条目>10万）｜
- * 115 磁盘不足｜116 id 冲突｜120 安装脚本失败｜121 解包/IO（含 booting 门禁）｜
- * 122 state 写入失败｜124 超时｜125 提权失败｜126/127 部署类。
- *
- * UI 铁律：原始码与服务端 `error` 字段原样展示，映射只做「补充解释」，不覆盖原文。
- */
 object ModuleExitCode {
     const val OK = 0
     const val E_USAGE = 2
@@ -28,7 +18,6 @@ object ModuleExitCode {
     const val E_NOT_EXECUTABLE = 126
     const val E_NOT_DEPLOYED = 127
 
-    /** 码 → (可能原因, 建议动作)；未知码返回 null，由关键字回退逻辑处理 */
     fun describe(code: Int): Pair<String, String>? = when (code) {
         E_USAGE -> "AP 用法错误（2）" to "客户端/契约 bug：上报原始输出，勿重试"
         E_NOT_FOUND -> "目标模块不存在（110）" to "刷新列表确认模块 ID；若已被手动删除，重启 AP 后重试"

@@ -1,4 +1,3 @@
-// 镜像自 compose-miuix-ui 示例。
 
 package com.sproot.manager.ui.component.miuix.effect
 

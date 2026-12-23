@@ -62,28 +62,6 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-/**
- * 模块 `action` 脚本输出的整屏日志页 —— 复刻 KernelSU `ui/screen/executemoduleaction/ExecuteModuleActionMiuix.kt`。
- *
- * 为什么要单独一页而不是列表里的一行卡片：action 脚本的输出是**任意文本**（不保证 JSON、
- * 可能上千行），列表卡片里只能截断到几百字符，用户看不到后半段就无法判断失败原因。
- * KSU 的做法是「点了 action 就进整屏滚动页，跑完给一个关闭按钮」。
- *
- * 与 KSU 的差异（后端能力决定，非版式差异）：
- *  - KSU 的 action 由 `ksud` service 边跑边推流（[text] 逐行增长），SPRoot 的
- *    `ApdClient.rootExec` 是**一次性返回**（同步 `Process.waitFor` + 双读线程），
- *    所以这里只有「运行中占位 → 结束后一次性填充」两态，没有逐行流式；
- *  - KSU 顶栏右侧是「保存日志到 Downloads」（`Symbol.Download`），SPRoot 改成
- *    「复制全部输出」（`Symbol.Copy`）—— 走剪贴板可以完全避开 Android 8~9 的
- *    `WRITE_EXTERNAL_STORAGE` 运行时权限分支，也不会因存储写失败再抛一次错误。
- *
- * @param title 顶栏标题，通常是模块名（KSU 用 `state.title`）。
- * @param text 当前已产出的输出文本；运行中为占位文案。
- * @param isRunning 是否仍在运行：为真时吞掉返回键、隐藏关闭按钮（避免用户中途离开丢掉输出）。
- * @param failed 结束态是否失败，决定状态条配色（`error` / `primary`）。
- * @param onBack 顶栏返回；运行中调用方应忽略。
- * @param onClose 关闭本页（回到模块列表）。
- */
 @Composable
 fun ModuleActionLogPager(
     title: String,
@@ -98,8 +76,6 @@ fun ModuleActionLogPager(
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
 
-    // FAB 随滚动方向显隐：向上滚（看历史）时收起，回到顶部或往下滚时展开。
-    // 阈值沿 KSU 的 100dp 累计位移，避免手指微抖就闪烁。
     val threshold = with(LocalDensity.current) { 100.dp.toPx() }
     val fabVisible by remember {
         var previousScroll = 0
@@ -132,7 +108,6 @@ fun ModuleActionLogPager(
         animationSpec = tween(durationMillis = 350),
     )
 
-    // 运行中禁用返回：中途离开会丢掉尚未读出的输出，且后台 Thread 仍在跑。
     BackHandler(enabled = isRunning) { }
 
     val latestText = rememberUpdatedState(text)
@@ -178,7 +153,6 @@ fun ModuleActionLogPager(
         contentWindowInsets = miuixPageHorizontalInsets(),
     ) { innerPadding ->
         val layoutDirection = LocalLayoutDirection.current
-        // 日志页只用来看，不接管方向键；但音量键在滚动区里会误触发系统音量条，故拦掉。
         KeyEventBlocker { it.key == Key.VolumeDown || it.key == Key.VolumeUp }
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             Column(
@@ -194,7 +168,6 @@ fun ModuleActionLogPager(
             ) {
                 Spacer(Modifier.height(innerPadding.calculateTopPadding()))
                 ActionLogStatus(isRunning = isRunning, failed = failed)
-                // 输出增长时自动滚到底：脚本报错通常在最后几行。
                 LaunchedEffect(text) {
                     scrollState.animateScrollTo(scrollState.maxValue)
                 }
@@ -217,7 +190,6 @@ fun ModuleActionLogPager(
     }
 }
 
-/** 顶栏：返回 + 标题 + 复制输出。运行中把复制也留着（用户可能想先取走前半段）。 */
 @Composable
 private fun ActionLogTopBar(
     title: String,
@@ -260,7 +232,6 @@ private fun ActionLogTopBar(
     )
 }
 
-/** 顶部状态条：运行中（中性） / 完成（primary） / 失败（error）。 */
 @Composable
 private fun ActionLogStatus(isRunning: Boolean, failed: Boolean) {
     val (label, color) = when {
@@ -282,7 +253,6 @@ private fun ActionLogStatus(isRunning: Boolean, failed: Boolean) {
     }
 }
 
-/** 供调用方拼装「失败时把 stderr 尾巴也带上」的输出文案（KSU 在 ViewModel 里做，这里放页面层）。 */
 internal fun buildActionOutputText(
     moduleName: String,
     exitCode: Int,

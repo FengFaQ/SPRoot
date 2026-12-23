@@ -52,19 +52,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 
-/**
- * 逐行移植 KernelSU `ui/component/miuix/SuperSearchBar.kt`（194 行）。
- *
- * 四个部件：
- *  - [deferredTopPadding]：`padding(top = …)` 的布局期版本。搜索栏顶部留白要跟导航栏展开进度
- *    联动（每帧变化），用 `padding` 会每帧重组；在 layout 阶段读 lambda 只触发重新测量。
- *  - [GlassSearchRoute]：标记「当前路由是否在前台」。只有最前面的页面允许搜索层抢焦点，
- *    否则分页预加载的后台页会跟当前页抢 IME。
- *  - [searchPageModifier]：搜索展开时把整个页面淡出（`rememberGlassSearchBarAlpha`），
- *    并锁死焦点与语义树，防止 TalkBack 读到被盖住的页面。
- *  - [SearchPager]：把「默认列表」与「搜索结果列表」放在同一个 `GlassSearchLayer` 里，
- *    由 [SearchStatus.resultStatus] 切换，共用同一个 [LazyListState]（滚动手感连续）。
- */
 internal fun Modifier.deferredTopPadding(top: () -> Dp): Modifier = layout { measurable, constraints ->
     val topPx = top().roundToPx().coerceAtLeast(0)
     val placeable = measurable.measure(
@@ -88,13 +75,11 @@ internal fun Modifier.deferredTopPadding(top: () -> Dp): Modifier = layout { mea
 
 private val LocalSearchRouteActive = compositionLocalOf { true }
 
-/** 侧边导航栏收起时，搜索栏额外要下移的距离（由 `NavigationRailMiuix` 提供）。 */
 internal val LocalSearchTopPadding = compositionLocalOf<() -> Dp> { { 0.dp } }
 
 @Composable
 internal fun GlassSearchRoute(active: Boolean, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalSearchRouteActive provides active) {
-        // 高于本路由的 chrome，但仍在它的导航变换之内。
         GlassSearchHost(content)
     }
 }
@@ -133,7 +118,6 @@ internal fun SearchStatus.SearchPager(
     val routeActive = LocalSearchRouteActive.current
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
-    // 跟分页入口一起保存：来回切页不会重启输入法。
     var initialFocusRequested by rememberSaveable(shouldExpand()) { mutableStateOf(false) }
     var resetAfterExit by remember { mutableStateOf(false) }
 

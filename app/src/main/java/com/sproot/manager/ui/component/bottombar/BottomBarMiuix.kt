@@ -22,18 +22,6 @@ import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * 逐行移植 KernelSU `ui/component/bottombar/BottomBarMiuix.kt`（176 行），
- * 去掉 KSU 专有的 `Natives.isFullFeatured()` 门禁与浮动底栏分支。
- *
- * 要点：
- *  - `guardedModifier` 用空 `detectTapGestures` 把底栏区域的点击全部吃掉，
- *    否则底栏下方的列表会收到穿透点击。
- *  - `padding(horizontal = 24.dp).widthIn(max = 400.dp)` 是玻璃胶囊的标准尺寸约束，
- *    窄屏铺满、宽屏居中收束。
- *  - 背景模糊走 `GlassNavigationBar(backdrop = ...)`，但我们先自己算好 [blurBackdrop]
- *    再传进去（`takeIf { isRuntimeShaderSupported() }` 保证不支持时自动退化为纯色）。
- */
 @Composable
 fun BottomBarMiuix(
     blurBackdrop: LayerBackdrop?,

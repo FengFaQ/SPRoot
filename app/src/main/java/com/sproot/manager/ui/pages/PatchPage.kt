@@ -89,31 +89,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import kotlin.text.Regex
 
-/**
- * 修补页（主页触发的二级页）—— 人类指令 2026-11-10 C「大幅精简」后的形态：
- *
- * ```
- * Scaffold(GlassTopAppBar("修补内核" + 返回，滚动才显底色))
- *  └─ LazyColumn(focusRestorer, 12dp 横距, 顶部 12dp)
- *      ├─ 选择 boot.img（必选）/ init_boot.img（可选·高级）/ 重置
- *      ├─ 进度（百分比 + 进度条 + 当前阶段 + 引擎阶段）
- *      ├─ AnimatedVisibility → 错误卡（失败时展开，可收起详情/复制）
- *      ├─ AnimatedVisibility → 结果卡（完成时展开：产物路径/sha256/等长/AVB/密钥）
- *      ├─ 一行小字：点导出 TXT 日志到 Downloads/SPRoot/
- *      └─ 全宽主操作 TextButton（开始修补 / 修补中… / 重新修补）
- * ```
- *
- * 版式对齐 KernelSU `ui/screen/install/InstallMiuix.kt`：
- *  - 条件卡一律 `AnimatedVisibility(expandVertically + fadeIn)`，不做 if 直接插入/删除，
- *    否则出错或出结果时列表会「突然长出一块」把下面的按钮顶走；
- *  - 主操作是列表末尾一条全宽 `TextButton(fillMaxWidth().padding(top = 12.dp))`，
- *    而不是塞进进度卡内部（同 `InstallMiuix.kt:278`）；
- *  - 收尾 `Spacer(navigationBars + captionBar + bottomInnerPadding)`，把最后一项从手势条上推开；
- *  - `LazyColumn` 带 `focusRestorer()`，键盘/手柄焦点在列表重建后能落回原处。
- *
- * 已删除：所有说明性小字、修补模式选择（导出并给出刷入指引）、日志面板、
- * 已修补产物区块、刷入指引、两级状态标记（刷入状态改由主页「未安装/已安装」表达）。
- */
 @Composable
 fun PatchPager(
     bottomInnerPadding: Dp = 0.dp,
@@ -171,8 +146,6 @@ fun PatchPager(
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
         }
-        // DISPLAY_NAME 要从 DocumentsProvider 取（跨进程 IPC，慢 provider 可达数秒 → 主线程会 ANR）。
-        // 用后台线程（与本文件其它异步动作一致），保证用户选完文件立刻返回也不会丢选择。
         Thread {
             val name = queryDisplayName(context, uri)
             PatchPipeline.selectInput(uri, name)
@@ -332,8 +305,6 @@ fun PatchPager(
                             onReset = { showResetConfirm = true },
                         )
                         ProgressCard(state = state)
-                        // KSU InstallMiuix 的条件卡一律用 AnimatedVisibility 展开，
-                        // 避免出错/出结果时列表「突然长出一块」把按钮顶走。
                         AnimatedVisibility(
                             visible = state.hasError,
                             enter = expandVertically() + fadeIn(),
@@ -361,8 +332,6 @@ fun PatchPager(
                             )
                         }
                         LogExportLine()
-                        // KSU `InstallMiuix.kt:278` 的形态：主操作是列表末尾一条**全宽** TextButton，
-                        // 不塞在进度卡里 —— 卡片会随状态换色/伸缩，按钮留在固定的相对位置更稳。
                         TextButton(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -394,7 +363,6 @@ fun PatchPager(
     }
 }
 
-// ---------------------------------------------------------------- 选择镜像
 
 @Composable
 private fun SelectImageCard(
@@ -472,7 +440,6 @@ private fun SelectImageCard(
     }
 }
 
-// ---------------------------------------------------------------- 进度
 
 @Composable
 private fun ProgressCard(state: PatchUiState) {
@@ -518,7 +485,6 @@ private fun ProgressCard(state: PatchUiState) {
     }
 }
 
-// ---------------------------------------------------------------- 错误
 
 @Composable
 private fun ErrorCard(
@@ -583,7 +549,6 @@ private fun ErrorCard(
     }
 }
 
-// ---------------------------------------------------------------- 结果
 
 @Composable
 private fun SuccessCard(
@@ -628,7 +593,6 @@ private fun SuccessCard(
     }
 }
 
-/** 键值行（值用等宽字体；不再带说明性小字）。 */
 @Composable
 private fun KeyValueRow(
     label: String,
@@ -651,9 +615,7 @@ private fun KeyValueRow(
     }
 }
 
-// ---------------------------------------------------------------- 日志导出（页面最下方一行）
 
-/** 人类指令（C）：页面最下方一行小字，点击导出 TXT 日志到 Downloads/SPRoot/；失败必须有提示。 */
 @Composable
 private fun LogExportLine() {
     val context = LocalContext.current
@@ -669,8 +631,6 @@ private fun LogExportLine() {
                 Thread {
                     val outcome = runCatching {
                         val file = AppLog.currentLogFile() ?: error("日志文件尚未初始化")
-                        // EXPORT-2：Android 8~9 写公共 Downloads 需运行时权限；
-                        // 缺权限时给出可操作文案（引导授权），而不是裸 SecurityException。
                         if (Exporter.needsLegacyStoragePermission(context)) {
                             error("缺少存储权限：请到系统设置为本应用授予「写入存储」后重试")
                         }
@@ -678,11 +638,6 @@ private fun LogExportLine() {
                             .format(java.util.Date())
                         Exporter.exportToDownloads(context, file, "sproot-log-$stamp.txt")
                     }
-                    // ⚠️ Toast 必须在**有 Looper 的线程**上构造。这里是后台 Thread，
-                    // 直接 makeText 会抛 NullPointerException：
-                    //   Can't toast on a thread that has not called Looper.prepare()
-                    // 2026-11-11 真机崩溃依据：crash-20261111-065108-576.txt。
-                    // 文案在后台先拼好（不跨线程持有 Throwable），再 post 到主线程显示。
                     val message = outcome.fold(
                         onSuccess = { "日志已导出到 Downloads/SPRoot/" },
                         onFailure = { "日志导出失败：${it.message ?: it.javaClass.simpleName}" },
@@ -695,13 +650,6 @@ private fun LogExportLine() {
     )
 }
 
-/**
- * 读取 DocumentsProvider 的 DISPLAY_NAME。
- *
- * ⚠️ **必须在后台线程调用**：`contentResolver.query` 是跨进程 IPC，慢 provider（云盘/网盘
- * 的 DocumentsProvider）响应可长达数秒，在主线程调用会直接 ANR。两个 picker 回调里都用
- * `Thread { … }.start()` 调用它。
- */
 private fun queryDisplayName(context: Context, uri: Uri): String? {
     return runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

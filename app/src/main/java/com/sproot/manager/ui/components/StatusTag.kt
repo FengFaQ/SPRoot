@@ -12,10 +12,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.Text
 
-/**
- * 状态小标签：照抄 KernelSU `ui/component/statustag/StatusTagMiuix.kt`。
- * 用于首页状态卡右下角/标题旁的 "LKM / GKI / SK" 这类模式标签。
- */
 @Composable
 fun StatusTag(
     label: String,

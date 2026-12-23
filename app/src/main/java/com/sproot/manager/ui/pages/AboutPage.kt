@@ -95,34 +95,12 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.window.WindowDialog
 import androidx.compose.ui.graphics.BlendMode as ComposeBlendMode
 
-/**
- * 关于页 —— 版式逐行照抄 KernelSU `ui/screen/about/AboutMiuix.kt`：
- *
- * ```
- * Scaffold(GlassTopAppBar ← 滚动时才显出标题与底色)
- *  └─ Box(layerBackdrop)
- *      └─ BgEffectBackground(OS3 着色器动态背景，滚动时淡出)
- *          ├─ 视差 hero（88dp 白盒 + 140dp 前景图标 + 35sp 名称 + 14sp 版本）
- *          └─ LazyColumn
- *              ├─ item(logoSpacer)   ← 与 hero 等高的透明占位
- *              └─ item(about)        ← GlassCard + ArrowPreference 列表
- * ```
- *
- * 三处 SPRoot 侧的落地取舍：
- *  1. `BgEffectBackground` 的着色器只在 Android 15+ 且模糊开关打开时才启用，
- *     否则组件内部自动退化成纯 `Box`（同样的内容，不画背景）；
- *  2. KSU 的链接来自 `about_source_code` 的 HTML 解析；SPRoot 没有远程 Link 数据，
- *     直接硬编码为「仓库 / 上游 UI 引用 / NOTICE / 第三方组件 / magiskboot 许可」；
- *  3. KSU 的 `AboutUiState`/`AboutScreenActions` 两层在这里没有意义（只有一个静态页面），
- *     内容直接内联，签名保持 `AboutPager(onBack)` 不变。
- */
 @Composable
 fun AboutPager(onBack: () -> Unit = {}) {
     val topAppBarScrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
     var logoHeightPx by remember { mutableIntStateOf(0) }
 
-    // 滚动进度：hero 完全滚出视口时为 1，用来驱动顶栏标题淡入 / 底色淡入 / 背景淡出。
     val scrollProgress by remember {
         derivedStateOf {
             if (logoHeightPx <= 0) {
@@ -146,7 +124,6 @@ fun AboutPager(onBack: () -> Unit = {}) {
                 expandable = false,
                 title = "关于",
                 scrollBehavior = topAppBarScrollBehavior,
-                // 标题在滚到 35% 之后才开始淡入，与 KSU 同参数。
                 titleAlpha = { ((scrollProgress - 0.35f) / 0.65f).coerceIn(0f, 1f) },
                 backgroundAlpha = { if (scrollProgress == 1f) 1f else 0f },
                 isContentScrolled = lazyListState.canScrollBackward,
@@ -193,18 +170,15 @@ private fun AboutContent(
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
 
-    // 着色器背景专用的 backdrop：与页面级 blurBackdrop 分开，避免互相覆盖。
     val backdrop = rememberLayerBackdrop()
 
     val isInDark = isInDarkTheme()
     val enableBlur = LocalEnableBlur.current
-    // 三段守卫：运行时着色器支持 + 用户开关 + 系统版本（AGSL 需 Android 13，OS3 背景还需 15）。
     val effectBackground = remember(enableBlur) {
         isRuntimeShaderSupported() && enableBlur &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
     }
 
-    // hero 名称的金属质感模糊配色（KSU 原值，暗色/亮色各一套三段混合）。
     val logoBlend = remember(isInDark) {
         if (isInDark) {
             listOf(
@@ -221,7 +195,6 @@ private fun AboutContent(
         }
     }
 
-    // ---- 视差：图标 / 名称 / 版本号三段依次淡出，位移量由各自 measured 位置算出 ----
     var logoHeightDp by remember { mutableStateOf(300.dp) }
     var logoAreaY by remember { mutableFloatStateOf(0f) }
     var iconY by remember { mutableFloatStateOf(0f) }
@@ -274,7 +247,6 @@ private fun AboutContent(
         end = innerPadding.calculateEndPadding(layoutDirection),
     )
 
-    // 资产查看器（NOTICE / 许可全文）
     var dialogTitle by remember { mutableStateOf<String?>(null) }
     var dialogText by remember { mutableStateOf<String?>(null) }
 
@@ -315,7 +287,6 @@ private fun AboutContent(
         effectBackground = effectBackground,
         alpha = { 1f - scrollProgress },
     ) {
-        // ---- 视差 hero ----
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -409,7 +380,6 @@ private fun AboutContent(
             )
         }
 
-        // ---- 可滚动内容 ----
         LazyColumn(
             state = lazyListState,
             modifier = Modifier
@@ -424,7 +394,6 @@ private fun AboutContent(
             ),
             overscrollEffect = null,
         ) {
-            // 与 hero 等高的透明占位，让列表内容从 hero 下方开始
             item(key = "logoSpacer") {
                 Box(
                     Modifier

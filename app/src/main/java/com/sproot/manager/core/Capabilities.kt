@@ -5,25 +5,15 @@ import android.os.Build
 import android.os.StatFs
 import java.io.File
 
-/**
- * 入口能力自检（缺陷 ①：每次修补前必须跑，绝不"先跑了再说"）。
- *
- * 设计要点：
- *  - 每条检查都要给出 **可读的 detail**（含绝对路径、实际值），失败时直接展示给用户；
- *  - blocking=true 的条目只要一条不通过就**不进入修补**，而不是让引擎/进程在后面莫名其妙失败；
- *  - 结果同时写入日志，便于事后复盘。
- */
 object Capabilities {
 
     private const val TAG = "Capabilities"
 
-    /** 最小可用存储要求（覆盖 boot.img + 解包 + 修补产物，留 2 倍余量） */
     private const val MIN_FREE_BYTES = 3L * 1024L * 1024L * 1024L
 
     fun collect(context: Context, inputFile: File? = null): List<CapabilityItem> {
         val items = mutableListOf<CapabilityItem>()
 
-        // 1. ABI
         val abis = Build.SUPPORTED_ABIS
         val arm64 = abis.any { it == "arm64-v8a" }
         items += CapabilityItem(
@@ -33,7 +23,6 @@ object Capabilities {
             detail = "SUPPORTED_ABIS=${abis.joinToString(", ")}" + if (arm64) "" else "（本 App 只交付 arm64 产物）",
         )
 
-        // 2. 修补引擎
         val engineFile = PatchEngine.libraryFile(context)
         val engineHeader = if (engineFile.isFile) Elf.readHeader(engineFile.absolutePath) else null
         val engineIsAarch64 = engineHeader?.let { it.isElf && it.is64Bit && it.machine == Elf.EM_AARCH64 } == true
@@ -54,7 +43,6 @@ object Capabilities {
             },
         )
 
-        // 3. magiskboot
         val mb = MagiskBoot.status(context)
         items += CapabilityItem(
             key = "magiskboot",
@@ -63,7 +51,6 @@ object Capabilities {
             detail = mb.detail,
         )
 
-        // 4. 存储空间
         val stat = runCatching { StatFs(context.cacheDir.absolutePath) }.getOrNull()
         val free = stat?.availableBytes ?: 0L
         items += CapabilityItem(
@@ -73,7 +60,6 @@ object Capabilities {
             detail = "cacheDir 可用 ${formatBytes(free)}",
         )
 
-        // 5. Root 密钥可用（写入真实记录，确保 release 也能取到）
         val keyOk = runCatching { SecretStore.get(context).getOrCreateRootKey() }.isSuccess
         items += CapabilityItem(
             key = "root_key",
@@ -82,7 +68,6 @@ object Capabilities {
             detail = if (keyOk) "已就绪（debug/release 一致，不依赖 BuildConfig.DEBUG）" else "读写失败，见日志",
         )
 
-        // 6. 输入镜像（若已选择）
         if (inputFile != null) {
             val exist = inputFile.isFile && inputFile.length() > 0
             val header = if (exist) Elf.readHeader(inputFile.absolutePath) else null

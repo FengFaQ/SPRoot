@@ -3,11 +3,6 @@ package com.sproot.manager.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 
-/**
- * 主题强调色候选（照抄 KernelSU `ui/theme/Colors.kt` 的 15 色板）。
- *
- * 存进 SharedPreferences 的是 ARGB int；0 表示「不使用固定强调色」（由 miuix 按灰阶生成）。
- */
 val keyColorOptions = listOf(
     Color(0xFFF44336).toArgb(),
     Color(0xFFE91E63).toArgb(),

@@ -34,10 +34,8 @@ import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
 import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
 
-/** 顶栏标题随侧栏展开进度淡入：KSU 用该局部量把 `titleAlpha` 传给 `GlassTopAppBar`。 */
 internal val LocalRailTitleAlpha = compositionLocalOf<() -> Float> { { 1f } }
 
-/** 侧栏收起时标题可用区间的左边界偏移，供 `GlassTopAppBar` 的 `centerObstructionStart` 使用。 */
 internal val LocalRailCenterObstructionStart = compositionLocalOf<() -> Dp> { { Dp.Unspecified } }
 
 private val LocalRailInsets = compositionLocalOf<RailInsets?> { null }
@@ -57,10 +55,6 @@ internal fun Modifier.miuixPageTopBarInsets(): Modifier =
     windowInsetsPadding(miuixPageHorizontalInsets())
         .windowInsetsPadding(miuixSafeInsets().only(WindowInsetsSides.Top))
 
-/**
- * 给离屏预加载页冻结侧栏 inset：侧栏动画过程中 `progress` 每帧变化，
- * 若不冻结，所有预加载页会跟着反复测量，滑动时会抖。
- */
 @Composable
 internal fun WithMiuixPageRailInsets(freeze: () -> Boolean, content: @Composable () -> Unit) {
     val railInsets = LocalRailInsets.current
@@ -74,7 +68,6 @@ internal fun WithMiuixPageRailInsets(freeze: () -> Boolean, content: @Composable
 }
 
 private class RailInsets(private val start: () -> Dp) : WindowInsets {
-    // 以 dp 缓存，密度与布局方向仍然作用于被冻结的页面。
     fun freezeWhile(freeze: () -> Boolean): RailInsets {
         var lastStart = Dp.Unspecified
         return RailInsets {
@@ -93,7 +86,6 @@ private class RailInsets(private val start: () -> Dp) : WindowInsets {
     override fun getBottom(density: Density) = 0
 }
 
-/** KSU 用 SettingsRepository 持久化侧栏展开态；SPRoot 复用 ThemePrefs（SharedPreferences）。 */
 @Composable
 internal fun rememberMiuixNavigationRailState(): GlassNavigationRailState {
     val context = LocalContext.current
@@ -105,15 +97,6 @@ internal fun rememberMiuixNavigationRailState(): GlassNavigationRailState {
     return state
 }
 
-/**
- * 逐行移植 KernelSU `ui/component/bottombar/NavigationRailMiuix.kt`（145 行）。
- *
- * 平板/横屏的玻璃侧栏。除导航本体外，它还负责三件"隐形"的事：
- *  1. 用 `LocalRailTitleAlpha` / `LocalRailCenterObstructionStart` 把侧栏动画进度喂给各页顶栏；
- *  2. 用 `LocalRailInsets` 把侧栏实际占用的宽度做成 `WindowInsets`，让每页内容自动让位；
- *  3. 用 `LocalSearchTopPadding` 修正搜索栏收起时的竖向偏移。
- * 另外整页内容包在 `GlassSearchHost` 里，保证搜索层始终显示在导航栏之上。
- */
 @Composable
 internal fun NavigationRailMiuix(
     navigationBadge: NavigationBadgeState,

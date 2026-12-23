@@ -135,27 +135,6 @@ import java.text.Collator
 import java.util.Locale
 import kotlin.Comparator
 
-/**
- * 模块页 —— 版式逐层照抄 KernelSU `ui/screen/module/ModuleMiuix.kt`：
- *
- * ```
- * Box
- *  ├─ Scaffold(GlassTopAppBar ← 左：手动刷新；右：搜索 / 排序)
- *  │   ├─ floatingActionButton = GlassFloatingActionButton(+)    ← 选 zip 安装
- *  │   └─ PullToRefresh → LazyColumn
- *  │        └─ ModuleItem 卡 × N（名称+META 徽章 / 版本·作者 / 可展开描述
- *  │                              / 分隔线 / 底部动作行：卸载·撤销）
- *  └─ searchStatus.SearchPager                                   ← 搜索层
- * ```
- *
- * 与 KernelSU 的差异（后端能力决定，非版式差异）：
- *  - KSU 顶栏左侧是「模块仓库」（`Symbol.Download`），SPRoot 无网络权限 → 换成手动刷新；
- *  - KSU 的 WebUI 按钮 / 检查更新按钮 / 长按建快捷方式 → SPRoot 后端无对应字段（清单里没有
- *    `webui` 与 `update_url`），整块不渲染（不留禁用假按钮）；
- *  - `metamodule` / `remove` / `action` 三键是 apd v1.1 增补的（`docs/NEW-DOC-05` §3.1.1），
- *    由 `quality/static/check_module_json_schema.py` 锁定三方键集，故徽章与动作按钮可用；
- *  - KSU 的 `magiskInstalled` 冲突分支 → SPRoot 用 apd 单后端，无 Magisk 共存场景，删除。
- */
 @Composable
 fun ModulePager(
     bottomInnerPadding: Dp = 0.dp,
@@ -163,7 +142,6 @@ fun ModulePager(
 ) {
     val context = LocalContext.current
 
-    // 分层铁律（NEW-DOC-01 §3.1）：组合期不碰 Keystore、不起进程。
     var key by remember { mutableStateOf<String?>(null) }
     var apdReady by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf(false) }
@@ -187,16 +165,12 @@ fun ModulePager(
     var installError by remember { mutableStateOf<String?>(null) }
 
     var searchStatus by remember { mutableStateOf(SearchStatus(label = "搜索模块")) }
-    // KSU `ModuleViewModel` 的两个独立排序开关：默认均为 false；落盘由 UiPrefs 承接。
     var sortEnabledFirst by remember { mutableStateOf(UiPrefs.loadModuleSortEnabledFirst(context)) }
     var sortActionFirst by remember { mutableStateOf(UiPrefs.loadModuleSortActionFirst(context)) }
     var detailModule by remember { mutableStateOf<ModuleInfo?>(null) }
     var confirmUninstall by remember { mutableStateOf<ModuleInfo?>(null) }
-    // 撤销卸载结果：一行卡片即可（输出只有一个布尔结论），留在列表顶部直到下次操作。
     var actionMsg by remember { mutableStateOf<String?>(null) }
     var actionFailed by remember { mutableStateOf(false) }
-    // action 脚本输出可能上千行、不保证 JSON → 进整屏日志页（见 ModuleActionPage.kt），
-    // 不再塞进列表卡片截断显示。四个状态非空即表示日志页处于打开状态。
     var actionLogTitle by remember { mutableStateOf<String?>(null) }
     var actionLogText by remember { mutableStateOf("") }
     var actionLogRunning by remember { mutableStateOf(false) }
@@ -219,7 +193,6 @@ fun ModulePager(
         }.start()
     }
 
-    /** 选 zip → 复制到私有 cache → 校验 PK 头/大小 → apd module install。 */
     fun installFromUri(uri: Uri) {
         val k = key ?: run {
             installError = "Root 密钥不可用：请到「设置 → Root 密钥」重新生成"
@@ -283,7 +256,6 @@ fun ModulePager(
         }
     }
 
-    // 已启用模块数 → 底栏/侧栏角标。
     val badgeReporter = LocalNavigationBadgeReporter.current
     val enabledModuleCount = remember(result) {
         result?.modules?.count { it.enabled } ?: 0
@@ -292,12 +264,6 @@ fun ModulePager(
         badgeReporter?.reportEnabledModuleCount(enabledModuleCount)
     }
 
-    /**
-     * 撤销卸载 —— 卸载只写标志文件，真正的删除发生在下次开机，所以重启前撤销是有意义的
-     * 且**不可替代**的动作（再点卸载只是重复写同一个标志）。成功后刷新列表，让行恢复常态。
-     *
-     * 必须声明在详情页分支之前：Kotlin 局部函数不能后置使用（详情页的 onUndoUninstall 要用它）。
-     */
     fun undoUninstallModule(module: ModuleInfo) {
         val k = key ?: return
         Thread {
@@ -308,14 +274,6 @@ fun ModulePager(
         }.start()
     }
 
-    /**
-     * 运行模块 action 脚本，并把「打开整屏日志页」与「开始跑」原子地做完。
-     *
-     * 为什么不在列表里显示输出：脚本输出是任意文本（不保证 JSON、可能上千行），卡片里只能
-     * 截断，用户看不到后半段就无法判断失败原因 → 复刻 KSU 的整屏日志页（ModuleActionPage.kt）。
-     * `actionLogRunning` 兼作并发闸门：为真时详情页与列表行的 action 按钮都禁用。
-     * 同样必须声明在详情页分支之前（Kotlin 局部函数不能后置使用）。
-     */
     fun runModuleAction(module: ModuleInfo) {
         val k = key ?: return
         if (actionLogRunning) return
@@ -353,8 +311,6 @@ fun ModulePager(
         }.start()
     }
 
-    // ---------------- action 输出整屏页（三级页，压在详情页之上） ----------------
-    // 输出可能上千行，列表卡片截断后用户无法判断失败原因 → 复刻 KSU 的整屏日志页。
     val logTitle = actionLogTitle
     if (logTitle != null) {
         ModuleActionLogPager(
@@ -368,7 +324,6 @@ fun ModulePager(
         return
     }
 
-    // ---------------- 详情页（二级页） ----------------
     val detail = detailModule
     if (detail != null) {
         BackHandler(enabled = true) { detailModule = null }
@@ -396,10 +351,6 @@ fun ModulePager(
             show = confirmUninstall != null,
             title = "卸载模块",
             message = confirmUninstall?.let {
-                // 元模块的警告必须单独写（KSU 用两份字符串：module_uninstall_confirm /
-                // metamodule_uninstall_confirm）。卸载元模块会连带影响**所有**模块，
-                // 并让元模块提供的能力（挂载、元安装钩子）整体失效——这是与普通模块
-                // 完全不同的后果，混在一句里用户会当成普通卸载点掉。
                 if (it.metamodule) {
                     "「${it.name}」（id=${it.id}）是元模块。卸载它会连带影响所有模块：" +
                         "元模块提供的挂载与元安装能力将不再工作，直到你重新安装并启用一个元模块。" +
@@ -492,7 +443,6 @@ fun ModulePager(
                                 icon = MiuixIcons.Symbol.Sort1.toImageVector(),
                                 contentDescription = "排序",
                             ) { dismiss ->
-                                // 与 KSU `ModuleMiuix.kt` 排序菜单逐项一致：两项都是可切换的勾选开关。
                                 GlassPopupItem(
                                     text = "可执行优先",
                                     selected = sortActionFirst,
@@ -594,7 +544,6 @@ fun ModulePager(
                         overscrollEffect = null,
                     ) {
                         if (modules.isEmpty()) {
-                            // 人类要求：模块页保留，但删除「尚未安装任何模块…点击右下角 + …」空态提示。
                         } else if (filtered.isEmpty()) {
                             item {
                                 EmptyState(searchEmpty = true)
@@ -627,7 +576,6 @@ fun ModulePager(
             }
         }
 
-        // ---------------- 搜索层 ----------------
         searchStatus.SearchPager(
             onSearchStatusChange = { searchStatus = it },
             result = { searchListState, searchPadding ->
@@ -667,23 +615,7 @@ fun ModulePager(
     }
 }
 
-// ---------------------------------------------------------------- 模块条目
 
-/**
- * 单个模块卡 —— 结构照抄 KSU `ModuleItem`：
- * 标题行（名称 + 徽章）、版本/作者行、可展开描述、分隔线、底部动作行。
- *
- * 底部动作行按后端真实字段分派（不再是「只有卸载」）：
- *  - `hasAction` → 运行 action 脚本（`Symbol.Play`）；
- *  - `removePending` → **撤销卸载**（`Symbol.Undo`，卸载已排期时唯一有意义的动作，
- *    再点「卸载」只是重复写同一个标志）；
- *  - 否则 → 卸载（`Symbol.Delete`）。
- *
- * 徽章与 KSU 一样只有 `META`（`metamodule`）；卸载排期用删除线 + 「撤销」按钮表达，
- * 更新/重启等待态禁用开关与动作，不再额外堆叠非 KSU 徽章。
- * `metamodule` / `remove` / `action` 全部来自 `apd module list --json` 的 v1.1 字段
- * （见 `docs/NEW-DOC-05` §3.1.1）。
- */
 @Composable
 private fun ModuleItem(
     module: ModuleInfo,
@@ -697,7 +629,6 @@ private fun ModuleItem(
     val metaBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
     val metaTint = colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
     val actionIconTint = colorScheme.onSurface.copy(alpha = if (isInDarkTheme()) 0.7f else 0.9f)
-    // 卸载已排期 → 整行划掉；这是唯一正确判据（v1.0 的 install_status 恒为空串）。
     val textDecoration = if (module.strikethrough) TextDecoration.LineThrough else null
     val hasDescription = module.description.isNotBlank()
     val maxLinesLimit = LocalModuleDescriptionMaxLines.current
@@ -726,7 +657,6 @@ private fun ModuleItem(
                     .weight(1f)
                     .padding(end = 4.dp),
             ) {
-                // 名称 + 徽章同一行：用 SubcomposeLayout 让徽章紧贴名称文字末尾（KSU 同款做法）。
                 ModuleTitleRow(
                     module = module,
                     textDecoration = textDecoration,
@@ -777,9 +707,6 @@ private fun ModuleItem(
         )
 
         Row {
-            // 左侧动作与 KSU `ModuleItem` 的 AnimatedVisibility 条件一致：启用、未排期卸载、
-            // 未处于更新/待重启态，且后端确实提供了 action 脚本才显示。KSU 在没有 WebUI/更新
-            // 按钮时会在播放图标旁显示「执行」文字，这里同样保留。
             if (module.enabled && !module.removePending && !module.updatePending && module.hasAction) {
                 IconButton(
                     minHeight = 35.dp,
@@ -868,12 +795,6 @@ private fun ModuleItem(
     }
 }
 
-/**
- * 名称行：`SubcomposeLayout` 让徽章依次贴在名称文字末尾（KSU 原实现同名逻辑）。
- *
- * 支持多个徽章（META / 待重启 / 待删除）：先全部测量，再按 [badges] 顺序逐个
- * `placeRelative`。宽度不够时名称自身换行压缩（`nameMax` 扣除全部徽章宽度）。
- */
 @Composable
 private fun ModuleTitleRow(
     module: ModuleInfo,
@@ -936,7 +857,6 @@ private fun ModuleTitleRow(
     }
 }
 
-/** 描述文本：折叠 N 行 / 展开全文，高度用 Animatable 平滑过渡（KSU `ExpandableDescriptionText`）。 */
 @Composable
 private fun ExpandableDescriptionText(
     text: String,
@@ -1006,12 +926,7 @@ private fun ExpandableDescriptionText(
     }
 }
 
-// ---------------------------------------------------------------- 详情页
 
-/**
- * 模块详情（KSU `ModuleMiuix` 详情页的等价物）：
- * 头部信息卡 + 操作卡（启用/禁用、卸载）+ 契约字段卡。
- */
 @Composable
 private fun ModuleDetailPager(
     module: ModuleInfo,
@@ -1240,9 +1155,7 @@ private fun ModuleDetailPager(
     }
 }
 
-// ---------------------------------------------------------------- 小组件
 
-/** 模块图标：后端暂无图标字段，用统一 Symbol 图标占位。 */
 @Composable
 private fun ModuleIcon(size: Dp = 44.dp) {
     Box(
@@ -1354,7 +1267,6 @@ private fun InstallResultCard(
     }
 }
 
-/** 空态：大图标 + 文案（搜索无结果与「没有安装模块」用不同文案）。 */
 @Composable
 private fun EmptyState(searchEmpty: Boolean) {
     Column(
@@ -1395,19 +1307,7 @@ private fun EmptyState(searchEmpty: Boolean) {
     }
 }
 
-// ---------------------------------------------------------------- 工具
 
-/**
- * 搜索过滤 + 排序（纯客户端计算）。
- *
- * 排序逐行对齐 KSU `ModuleViewModel.moduleComparator`：
- * 1. 已启用的元模块永远第一；
- * 2. 两个开关都开时按「启用且可执行 → 启用 → 可执行 → 其他」四档；
- * 3. 只开一个时按对应布尔分两档；都不开时同档；
- * 4. 可执行优先时第二键仍把可执行排前，最后按 id 的本地化字典序。
- *
- * KSU 的「可执行」= hasWebUi || hasActionScript；SPROOT 后端不下发 webui，故映射为 hasAction。
- */
 private fun filterAndSort(
     modules: List<ModuleInfo>,
     query: String,

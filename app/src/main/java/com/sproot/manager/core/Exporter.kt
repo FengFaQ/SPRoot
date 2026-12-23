@@ -7,32 +7,17 @@ import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 
-/**
- * 产物导出：写到用户可访问的 Downloads/SPRoot/。
- *
- * 为什么不用 getExternalFilesDir：刷入需要用户 / PC 能找到文件；
- * app 私有外部目录在 Android 11+ 只能通过 SAF 访问，PC fastboot 场景取不到。
- *
- * Android 10+ 走 MediaStore（无需存储权限）；Android 9 及以下回退到公共 Downloads 目录
- * （需要 WRITE_EXTERNAL_STORAGE，manifest 中已按 maxSdkVersion=28 声明）。
- */
 object Exporter {
 
     private const val SUB_DIR = "SPRoot"
 
     data class Exported(val displayPath: String, val absolutePath: String, val bytes: Long)
 
-    /**
-     * Android 9 及以下写公共 Downloads 需要运行时 WRITE_EXTERNAL_STORAGE
-     * （Android 10+ 走 MediaStore 无需）。调用方（Pipeline/PatchPage）导出失败时
-     * 用它区分"缺权限"与其它 IO 失败，给出可操作的文案（EXPORT-2）。
-     */
     fun needsLegacyStoragePermission(context: Context): Boolean =
         Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
 
-    /** 删除一次已导出的产物（双产物"一半成功"回滚用；MediaStore 与 legacy 双路径）。 */
     fun deleteExported(context: Context, exported: Exported): Boolean {
         return if (exported.absolutePath.startsWith("content:")) {
             runCatching {

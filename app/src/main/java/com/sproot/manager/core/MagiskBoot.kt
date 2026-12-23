@@ -4,17 +4,6 @@ import android.content.Context
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/**
- * magiskboot 执行封装（boot.img 解包/重打包、内核解压/回压）。
- *
- * 安全与可靠性约束：
- *  - 二进制以 `libmagiskboot.so` 随 APK 分发，位于 **nativeLibraryDir**，
- *    天然可执行、不受 filesDir noexec / SELinux W^X 限制（旧版在 filesDir 里 exec 是缺陷 ⑨）。
- *  - 调用走 `ProcessBuilder(cmd = [二进制, arg1, arg2...])`，**不经 sh -c、不拼字符串**（缺陷 ⑩），
- *    因此不存在注入与"引号被吃掉"的问题。
- *  - stdout+stderr 合并后**逐行实时**回调并落盘；进程超时被强杀时明确报告 timeout，
- *    绝不把"部分输出"当成功。
- */
 object MagiskBoot {
 
     const val LIB_FILE_NAME = "libmagiskboot.so"
@@ -60,10 +49,6 @@ object MagiskBoot {
         )
     }
 
-    /**
-     * 执行 magiskboot 子命令（阻塞）。
-     * @param onLine 每抓到一行输出回调（调用方负责落盘）；也可从 [ExecResult.lines] 拿全量。
-     */
     fun exec(
         context: Context,
         args: List<String>,

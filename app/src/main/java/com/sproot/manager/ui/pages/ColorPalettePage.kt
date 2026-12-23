@@ -87,22 +87,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import kotlin.math.roundToInt
 
-/** 「默认」+ 15 个强调色（顺序与 [keyColorOptions] 一致）。 */
 private val keyColorLabels: List<String> = listOf(
     "红", "玫红", "紫", "深紫", "靛蓝", "蓝", "青", "蓝绿", "绿",
     "黄", "琥珀", "橙", "棕", "蓝灰", "樱粉",
 )
 
-/**
- * 主题二级页 —— 版式照抄 KernelSU `ui/screen/colorpalette/ColorPaletteScreenMiuix.kt`：
- * 顶部手机预览卡 → 亮暗三态分段 → 调色卡 → 效果卡 → 手势/缩放卡 → 简介行数卡。
- *
- * 相对 KSU 的删减（均为 miuix 版式无关或 SPRoot 无对应能力的部分）：
- *  - 浮动底栏（KSU 浮动底栏靠 `Natives.isFullFeatured()` 门禁，SPRoot 只有 GlassNavigationBar）；
- *  - SPEC_2026 色彩规范（miuix 的 `ThemeColorSpec` 只有 2021/2025，`Cmf` 风格退到 Spec2021）；
- *  - 预测式返回 / 侧滑返回 / 翻页手势（SPRoot 无 Navigation3 与手势路由）；
- *  - 导航角标开关（SPRoot 的角标恒为 0，开关无意义）。
- */
 @Composable
 fun ColorPalettePager(
     appSettings: AppSettings,
@@ -119,7 +108,6 @@ fun ColorPalettePager(
     val pageBackdrop = LocalPageBackdrop.current
     val monet = appSettings.colorMode.isMonet
 
-    /** 「启用 Monet」开关：关掉时把 3/4/5 折回 0/1/2，打开时反之（与 KSU `ThemeController` 的换算一致）。 */
     fun setMonet(enabled: Boolean) {
         val next = when {
             enabled && !monet -> ColorMode.fromValue(appSettings.colorMode.toMonetMode())
@@ -189,7 +177,6 @@ fun ColorPalettePager(
                         },
                     )
 
-                    // 调色
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         SwitchPreference(
                             title = "启用 Monet",
@@ -236,7 +223,6 @@ fun ColorPalettePager(
                         }
                     }
 
-                    // 效果
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             SwitchPreference(
@@ -248,7 +234,6 @@ fun ColorPalettePager(
                         }
                     }
 
-                    // 缩放
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         var sliderValue by remember(pageScale) { mutableFloatStateOf(pageScale) }
                         var showScaleDialog by remember { mutableStateOf(false) }
@@ -284,7 +269,6 @@ fun ColorPalettePager(
                         )
                     }
 
-                    // 模块简介行数
                     Card(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
                         var linesValue by remember(moduleDescriptionMaxLines) {
                             mutableIntStateOf(moduleDescriptionMaxLines)
@@ -325,10 +309,6 @@ fun ColorPalettePager(
     }
 }
 
-/**
- * 手机外观预览卡（照抄 KSU `ThemePreviewCardMiuix`）：按真实屏幕比例画一个缩略界面，
- * 含顶栏标题、强调大卡、内容卡、侧栏/底栏，用来直观对比配色。
- */
 @SuppressLint("ConfigurationScreenWidthHeight")
 @Composable
 private fun ThemePreviewCard(enableBlur: Boolean) {

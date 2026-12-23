@@ -2,18 +2,6 @@ package com.sproot.manager.ui.theme
 
 import android.content.Context
 
-/**
- * 主题与界面偏好持久化（SharedPreferences）。
- *
- * 与 KernelSU 的 `SettingsRepositoryImpl` 等价，但只存 ui 层真正会读的项：
- *  - [loadColorMode]/[saveColorMode]：跟随系统 / 浅色 / 深色（含 Monet 变体）；
- *  - [loadKeyColor]/[saveKeyColor]：强调色 ARGB（0 = 默认）；
- *  - [loadPaletteStyle]/[savePaletteStyle]、[loadColorSpec]/[saveColorSpec]：调色板风格与色彩规范；
- *  - [loadEnableBlur]/[saveEnableBlur]：是否启用玻璃模糊；
- *  - [loadNavigationRailExpanded]/[saveNavigationRailExpanded]：平板侧栏是否展开；
- *  - [loadModuleDescriptionMaxLines]/[saveModuleDescriptionMaxLines]：模块简介默认行数；
- *  - [loadPageScale]/[savePageScale]：整页缩放（0.8–1.1）。
- */
 object ThemePrefs {
 
     private const val PREFS = "sproot_theme"

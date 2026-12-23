@@ -1,9 +1,7 @@
 package com.sproot.manager.core
 
-/** 日志级别（与 UI 配色一一对应） */
 enum class LogLevel { DEBUG, INFO, WARN, ERROR }
 
-/** 单条日志；timeMs 为 epoch millis */
 data class LogEntry(
     val timeMs: Long,
     val level: LogLevel,
@@ -11,7 +9,6 @@ data class LogEntry(
     val message: String,
 )
 
-/** 修补流水线阶段。UI 进度条直接映射该枚举，避免"闪一下就没"的观感。 */
 enum class PatchStage(val title: String) {
     IDLE("就绪"),
     PREFLIGHT("环境自检"),
@@ -26,7 +23,6 @@ enum class PatchStage(val title: String) {
     FAILED("失败"),
 }
 
-/** 修补模式（借鉴 APatch PatchMode，先落地前两种，后两种占位禁用） */
 enum class PatchMode(val label: String, val description: String, val enabled: Boolean = true) {
     EXPORT_ONLY(
         "仅导出",
@@ -43,26 +39,16 @@ enum class PatchMode(val label: String, val description: String, val enabled: Bo
     ),
 }
 
-/**
- * 修补页 UI 状态。
- *
- * 设计铁律（来自旧版失败根因）：
- *  - [errorTitle]/[errorDetail] 一旦写入，**不得**因阶段变化被清空；只有用户点"重置"才清。
- *  - [logPath] 始终指向落盘日志，失败后用户可复读/分享。
- */
 data class PatchUiState(
     val stage: PatchStage = PatchStage.IDLE,
     val progress: Float = 0f,
     val phase: String = "",
-    /** 引擎 NDJSON 自报的原始 phase（read_input…write_output）；空=还没收到事件 */
     val enginePhase: String = "",
-    /** 引擎自报 pct（0..100）；-1=还没收到事件 */
     val enginePct: Int = -1,
     val running: Boolean = false,
     val mode: PatchMode = PatchMode.EXPORT_ONLY,
     val sourceUri: String? = null,
     val sourceName: String? = null,
-    // P2 双镜像：init_boot.img（可选；ramdisk 的权威落点，D-12）
     val initBootSourceUri: String? = null,
     val initBootSourceName: String? = null,
     val initBootOutputPath: String? = null,
@@ -70,19 +56,16 @@ data class PatchUiState(
     val initBootBytes: Long = 0L,
     val workDir: String? = null,
     val outputPath: String? = null,
-    /** 本次修补产物的应用内真实路径（供 root 直接安装 dd 使用；成功后工作目录才清理）。 */
     val outputInternalPath: String? = null,
     val outputSha256: String? = null,
     val outputBytes: Long = 0L,
     val kernelBytes: Long = 0L,
     val kernelEqualLength: Boolean = false,
     val backupSha1: String? = null,
-    // D6 AVB 断言结果
     val avbStatus: String = "",
     val avbFooterPresent: Boolean = false,
     val avbLengthEqual: Boolean = false,
     val avbVbmetaEqual: Boolean = false,
-    // D1 开机自启注入结果
     val rcInjected: Boolean = false,
     val rcTarget: String = "",
     val rcReason: String = "",
@@ -99,7 +82,6 @@ data class PatchUiState(
     val hasError: Boolean get() = errorTitle != null || errorDetail != null
 }
 
-/** 能力自检条目（入口自检 + 每次修补前必查） */
 data class CapabilityItem(
     val key: String,
     val label: String,
@@ -108,15 +90,6 @@ data class CapabilityItem(
     val blocking: Boolean = true,
 )
 
-/**
- * 引擎 NDJSON 进度事件里的 `phase` → 中文（UI 直接展示，避免用户看到 read_input）。
- *
- * 引擎契约（engine/src/skroot_patch_main.cpp emit_progress）：
- * ```
- * read_input 0→5 → parse_kallsyms 5→15 → derive_offsets 20→30 → locate_init_cred 35
- * → patch_cfi_huawei 40 → patch_hooks 50 → embed_key 80 → write_output 95 → done 100
- * ```
- */
 object EnginePhase {
     fun label(phase: String): String = when (phase) {
         "read_input" -> "读取内核"
@@ -132,7 +105,6 @@ object EnginePhase {
     }
 }
 
-/** 修补引擎 JNI 返回码（与 SPROOT-DOC-C1 §3 退出码枚举一致） */
 object EngineExitCode {
     const val OK = 0
     const val E_USAGE = 101
@@ -146,7 +118,6 @@ object EngineExitCode {
     const val E_WRITE = 240
     const val E_INTERNAL = 250
 
-    /** 码 → 给人看的解释；未知码回退为通用描述，绝不吞掉原始码。 */
     fun describe(code: Int): String = when (code) {
         OK -> "成功"
         E_USAGE -> "E_USAGE($code)：调用参数错误（引擎实现或调用方 bug）"

@@ -50,10 +50,6 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
-/**
- * 内置组件详情页 —— 从设置页以「主题」同款二级页方式打开。
- * 展示随 APK 分发的 NeoZygisk / Mountify 详细信息、安装状态与启停开关。
- */
 @Composable
 fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
     val context = LocalContext.current
@@ -73,7 +69,6 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
             if (r?.ok == true) {
                 modules = r.modules.associateBy { it.id }
             } else {
-                // 读取失败保留上次可信状态，不能伪装成“全部未安装”。
                 message = r?.message ?: "读取模块状态失败：自动认证不可用"
             }
             loading = false

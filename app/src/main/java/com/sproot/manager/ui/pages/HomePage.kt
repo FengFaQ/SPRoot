@@ -83,23 +83,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-/**
- * 主页 —— 版式逐层照抄 KernelSU `ui/screen/home/HomeMiuix.kt`：
- *
- * ```
- * Scaffold(GlassTopAppBar)                    ← 玻璃顶栏（progressiveBlur + rail 局部量）
- *  └─ LazyColumn(12dp 横向边距, 12dp 卡片间距, overscroll = null)
- *      ├─ StatusCard                           ← 已激活绿卡 / 未修补·待刷入·失败大横幅
- *      ├─ InfoCard   设备信息卡（含管理器版本行）+ 安全状态卡
- *      └─ ActionLinks                          ← 修补内核 / 关于 SPRoot
- * ```
- *
- * 相对 KernelSU 的映射：
- *  - `ksuVersion != null` → [InstallState.Status.ACTIVE]（只有真的在跑修补后内核才算"已运行"）
- *  - `isSafeMode` / `isLateLoadMode` → SPRoot 没有内核侧安全模式，省略
- *  - `lkmMode` → SPRoot 只有 GKI 动态修补，恒为 "GKI"
- *  - `SupportLinks`（Patreon / KernelSU 官网）→ SPRoot 无外链需求，换成本地动作
- */
 @Composable
 fun HomePager(
     bottomInnerPadding: Dp = 0.dp,
@@ -126,7 +109,6 @@ fun HomePager(
         }
     }
 
-    // 进入本页（首次 / 切回）时刷新：修补/刷入/守护状态都可能在别的页改变
     LaunchedEffect(isCurrentPage) {
         if (isCurrentPage) refresh()
     }
@@ -174,13 +156,6 @@ fun HomePager(
     }
 }
 
-/**
- * 顶栏 —— 与 KSU 一致：`GlassTopAppBar` + `progressiveBlur` + rail 的标题透明度/让位起点。
- *
- * 右侧动作与 KSU 一样**只有**一个「重启」玻璃按钮（`RebootListPopupMiuix()` 对应物
- * [RebootMenuButton]）。不额外塞更多菜单：进入本页时 [LaunchedEffect] 已自动刷新，
- * 修补入口在状态卡与页内 `ActionLinks` 里，保持 KSU 的顶栏外观。
- */
 @Composable
 private fun TopBar(
     scrollBehavior: ScrollBehavior,
@@ -202,14 +177,11 @@ private fun TopBar(
     )
 }
 
-/** 主页快照：一次性在后台线程采集，避免主线程碰 Keystore / dlopen / ELF 探测。 */
 data class HomeSnapshot(
     val install: InstallState.Snapshot = InstallState.Snapshot(),
     val engine: PatchEngine.EngineStatus? = null,
     val daemon: DaemonBootstrap.Result? = null,
-    /** SELinux 状态（"强制执行" / "宽容模式" / "被禁用" / "未知"），进界面时随快照一并采集。 */
     val selinux: String = "未知",
-    /** `/proc/self/status` 的 Seccomp 值：-1 读不到，0 未启用，1 严格，2 过滤。 */
     val seccomp: Int = -1,
     val loaded: Boolean = false,
 ) {
@@ -226,10 +198,6 @@ data class HomeSnapshot(
             )
         }
 
-        /**
-         * 尽力读取 SELinux 状态：`/sys/fs/selinux/{files,enforce}` 在多数设备上对普通 App 可读；
-         * 读不到就是「未知」，绝不冒充「强制」（不申请任何权限、也不起子进程）。
-         */
         private fun readSelinuxStatus(): String = runCatching {
             val files = java.io.File("/sys/fs/selinux/files")
             val enforce = java.io.File("/sys/fs/selinux/enforce")
@@ -241,7 +209,6 @@ data class HomeSnapshot(
             }
         }.getOrDefault("未知")
 
-        /** 与 KSU `SystemInfo.seccompStatus` 同义的只读探测：解析 `/proc/self/status`。 */
         private fun readSeccompStatus(): Int = runCatching {
             java.io.File("/proc/self/status").readLines()
                 .firstOrNull { it.startsWith("Seccomp:") }
@@ -253,16 +220,9 @@ data class HomeSnapshot(
     }
 }
 
-/**
- * 状态卡 —— 三分支与 KSU 同构：
- *  1. 已激活：彩色大卡 + 左上 22sp 状态 + 右下 110dp 半透明大图标（无 GKI 字符）；
- *  2. 失败：红卡 + [BasicComponent]（错误图标 + 原因）；
- *  3. 未修补/待刷入/失败：恢复 132dp 大横幅（22sp 状态 + 管理器/引擎版本 + 110dp 图标，无 GKI 字符）。
- */
 @Composable
 private fun StatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     val status = snapshot.install.status
-    // 已安装 = 仅 ACTIVE：设备真的在运行修补后的内核。授权成功绝不等于安装成功。
     when {
         status == InstallState.Status.ACTIVE -> ActivatedStatusCard(snapshot = snapshot, onClick = onClick)
 
@@ -270,7 +230,6 @@ private fun StatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     }
 }
 
-/** 未修补 / 待刷入 / 失败态：与工作中绿卡同尺寸的大横幅（132dp、22sp 标题、110dp 图标）。 */
 @Composable
 private fun InactiveStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     val status = snapshot.install.status
@@ -329,11 +288,9 @@ private fun InactiveStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     }
 }
 
-/** 已激活态：KSU 的绿色大卡版式（暗色 0xFF1A3825 / 亮色 0xFFDFFAE4 / 动态色走 secondaryContainerVariant）。 */
 @Composable
 private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     val engineVersion = snapshot.engine?.version ?: "未加载"
-    // 文案照抄 KSU 中文资源 R.string.home_working。
     val workingText = "工作中"
 
     Row(
@@ -361,7 +318,6 @@ private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
             pressFeedbackType = PressFeedbackType.Tilt,
         ) {
             Box {
-                // 右下 110dp 半透明大图标
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -379,7 +335,6 @@ private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
                         },
                     )
                 }
-                // 左上状态 + 版本行
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -427,10 +382,6 @@ private fun ActivatedStatusCard(snapshot: HomeSnapshot, onClick: () -> Unit) {
     }
 }
 
-/**
- * 信息卡 —— 与 KSU 完全同构的两张 [Card]，每行「图标 + 标题 + 值」。
- * 字段按 SPRoot 真实能力替换：内核 / 设备 / 指纹 / SELinux / Seccomp 无对应时用真实替代项。
- */
 @Composable
 private fun InfoCard(snapshot: HomeSnapshot, modifier: Modifier = Modifier) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -483,7 +434,6 @@ private fun InfoCard(snapshot: HomeSnapshot, modifier: Modifier = Modifier) {
     }
 }
 
-/** 单行信息：图标 + 标题 + 值（两行式），与 KSU `InfoText` 逐字一致。 */
 @Composable
 private fun InfoText(
     icon: ImageVector,
@@ -522,10 +472,6 @@ private fun InfoText(
     }
 }
 
-/**
- * 动作卡 —— 对应 KSU `SupportLinks` 的位置与形状（一张卡内两个 [ArrowPreference]），
- * 但指向 SPRoot 本地页面而不是外链（本项目不申请 INTERNET 权限）。
- */
 @Composable
 private fun ActionLinks(
     onGoPatch: () -> Unit,

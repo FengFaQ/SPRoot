@@ -1,12 +1,5 @@
 package com.sproot.manager.core
 
-/**
- * 极简 JSON 取值器。
- *
- * 为什么不引 kotlinx.serialization：修补引擎的 NDJSON 事件流是**契约固定**的扁平对象
- * （见 SPROOT-DOC-C1 §2.3），一个 100 行的手写解析器就够；少一个编译插件 = CI 少一类失败。
- * 解析失败一律返回 null，由调用方记录"原始行"原文，绝不静默丢弃。
- */
 object MiniJson {
 
     fun string(json: String, key: String): String? {
@@ -33,14 +26,12 @@ object MiniJson {
         return raw.toDoubleOrNull()
     }
 
-    /** 找不到 key 返回 null；找到返回 value 起始下标前的冒号位置探测点 */
     private fun indexOfKey(json: String, key: String): Int? {
         val needle = "\"$key\""
         var from = 0
         while (true) {
             val p = json.indexOf(needle, from)
             if (p < 0) return null
-            // 必须是对象键：前面跳过空白后应为 '{' 或 ','
             var j = p - 1
             while (j >= 0 && json[j].isWhitespace()) j--
             if (j < 0 || json[j] == '{' || json[j] == ',') return p + needle.length
@@ -101,14 +92,6 @@ object MiniJson {
         return raw.ifBlank { null }
     }
 
-    /**
-     * 解析「对象数组」为 Map 列表（本项目够用的最小实现）。
-     *
-     * 用于 `apd module list --json` 与 `apd selftest --json`：
-     * - 支持 `[{...},{...}]`；
-     * - 每个对象只取字符串/数字/布尔标量字段（嵌套对象忽略，不报错）；
-     * - 解析失败返回空列表，由调用方把**原始输出**完整展示（绝不静默丢数据）。
-     */
     fun arrayOfObjects(json: String?): List<Map<String, String>> {
         if (json.isNullOrBlank()) return emptyList()
         val start = json.indexOf('[')
@@ -130,7 +113,6 @@ object MiniJson {
         return result
     }
 
-    /** 解析单个扁平对象（也用于 `apd selftest --json` 这类顶层对象） */
     fun objectOf(json: String?): Map<String, String> {
         if (json.isNullOrBlank()) return emptyMap()
         val start = json.indexOf('{')
@@ -186,9 +168,6 @@ object MiniJson {
         val sb = StringBuilder()
         body.forEach { c ->
             when {
-                // ⚠️ 必须原样保留反斜杠：这里产出的 pair 会被 parseFlatObject 的
-                // readString 再解一遍转义；把 '\\' 剥掉会让 \" 还原成裸引号，
-                // 字符串被提前截断（description 含 \" 时值丢失后半段）。
                 escaped -> { sb.append('\\'); sb.append(c); escaped = false }
                 inString && c == '\\' -> { sb.append(c); escaped = true }
                 c == '"' -> { inString = !inString; sb.append(c) }

@@ -45,13 +45,6 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-/**
- * 设置页 —— KSU `SettingsMiuix.kt` 的裸 Card + Preference 版式。
- *
- * 2026-12-22 精简：Root 密钥、原镜像备份、AP 部署/自检、Zygisk 组件、运行引擎自检全部移除。
- * 管理器启动时自动完成部署/配置与认证，不再向用户暴露内部机制。
- * 内置组件改为与「主题」相同的二级页入口。
- */
 @Composable
 fun SettingsPager(
     bottomInnerPadding: Dp = 0.dp,

@@ -10,15 +10,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 全局日志。
- *
- * 关键点（对应旧版缺陷 ⑤）：日志**先落盘再生效**——每条日志同步追加到
- * `filesDir/logs/session-<ts>.log` 并 flush，即使进程被杀、UI 被卸载，
- * 用户也能在"设置 → 打开日志目录"里找到完整记录。
- *
- * 截图/复读能力由 UI 层提供，本类只保证「不丢一行」。
- */
 object AppLog {
 
     private const val TAG = "SPRoot"
@@ -30,7 +21,6 @@ object AppLog {
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val fileTimeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
-    /** Compose 可观察列表；整体替换以保证跨线程写入的可见性。 */
     val entries = mutableStateOf<List<LogEntry>>(emptyList())
 
     fun init(context: Context) {
@@ -73,7 +63,6 @@ object AppLog {
             val w = writer
             if (w != null) {
                 runCatching {
-                    // 多行消息逐行缩进写入，保证文件可被 grep
                     val prefix = "${fileTimeFormat.format(Date(now))} ${level.name.padEnd(5)} [$tag] "
                     message.lineSequence().forEachIndexed { index, line ->
                         w.write(if (index == 0) prefix + line else " ".repeat(prefix.length) + line)
@@ -95,7 +84,6 @@ object AppLog {
         entries.value = emptyList()
     }
 
-    /** 当前会话日志文本（用于复制到剪贴板/分享） */
     fun dumpText(): String = synchronized(lock) {
         val mm = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
         entries.value.joinToString("\n") { e -> "${mm.format(Date(e.timeMs))} ${e.level.name} [${e.tag}] ${e.message}" }

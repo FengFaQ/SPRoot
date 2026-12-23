@@ -50,30 +50,6 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.MiuixIndication
 
-/**
- * 逐行移植 KernelSU `ui/component/miuix/GlassListMenu.kt`（236 行）。
- *
- * 解决的问题：Compose 弹层（`GlassTransformPopup` / 搜索覆盖层）必须画在**页面内容之上**，
- * 但如果它在列表 item 的 composition 里就地声明，会被 LazyColumn 裁剪、被相邻页遮住。
- * KSU 的做法是把弹层「提升」到顶层宿主：
- *
- * ```
- * GlassMenuHost {                     ← MainScreen 里包住全部页面
- *     page {                          ← 任意深度的页面
- *         GlassMenuButton(...)        ← 只注册入口 + 锚点
- *             └ GlassMenuLayer(menu)  ← DisposableEffect 把 content 注册进 host.entries
- *     }
- * }
- * ```
- *
- * 宿主按 `entries` 顺序在顶层重新组合这些 content，用 `zIndex` 保证「最新打开的菜单」在最上，
- * 并用 `focusProperties { canFocus = false }` 关掉未打开菜单的焦点，避免无障碍/键盘跳到隐藏层。
- *
- * [GlassSearchHost] / [GlassSearchLayer] 是同一机制的搜索版本：搜索覆盖层比菜单更大，
- * 必须能盖住整个页面（含 TopAppBar），所以单独一条局部量链，不跟菜单抢 zIndex。
- *
- * [GlassMenuState] 由宿主统一管理「同时只开一个菜单」：新菜单 `open()` 时先把上一个 `dismiss()`。
- */
 private val LocalGlassMenus = staticCompositionLocalOf<GlassMenuHostState?> { null }
 private val LocalGlassSearchLayers = staticCompositionLocalOf<MutableList<@Composable BoxScope.() -> Unit>?> { null }
 
@@ -173,10 +149,6 @@ internal fun GlassSearchLayer(content: @Composable BoxScope.() -> Unit) {
     }
 }
 
-/**
- * 标题栏右侧的玻璃菜单按钮（排序菜单等）：一个圆形玻璃按钮 + 锚定其下的玻璃弹层。
- * `glassPopupAnchor *` 三个修饰符负责把弹层锚在按钮正下方，并在按钮/弹层之间做锚点联动。
- */
 @Composable
 internal fun GlassMenuButton(
     icon: ImageVector,
@@ -206,11 +178,6 @@ internal fun GlassMenuButton(
     }
 }
 
-/**
- * 菜单项。[selected] 为 null 时是普通按钮（`Role.Button`），非 null 时是单选项（`Role.RadioButton`，
- * 右侧勾选标记 + primary 高亮）。按压水波纹用 miuix 的 `MiuixIndication`，
- * 内边距通过 `ItemPressInset` 外扩再内缩，使水波纹圆角比文字区域大一圈。
- */
 @Composable
 internal fun GlassMenuItem(text: String, selected: Boolean? = null, onClick: () -> Unit) {
     val color = if (selected == true) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceContainer

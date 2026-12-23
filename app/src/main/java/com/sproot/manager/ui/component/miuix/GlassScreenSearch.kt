@@ -94,24 +94,8 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
 
-/**
- * 逐行移植 KernelSU `ui/component/miuix/GlassScreenSearch.kt`（332 行）。
- *
- * 全屏玻璃搜索覆盖层。视觉/交互要点（复刻时不可简化，否则观感差一截）：
- *  - 展开/收起由 `updateTransition` 的 400ms `CubicBezier(0.2, 0.8, 0.2, 1)` 驱动，
- *    收起动画结束（alpha < 1/255）后才回调 [onExitFinished]，此时才清空查询串，避免列表闪一下空态。
- *  - 搜索行在 `topInsets` 之上时整体上移（`translationY = -topInset * (1 - progress)`），
- *    展开过程中从状态栏下方"长"出来。
- *  - 顶部渐变模糊带高度 = 结果区的 top contentPadding + overhang，透明度随列表滚动偏移渐显，
- *    让搜索结果滑到搜索栏下方时被柔和吃掉，而不是硬裁切。
- *  - 输入框与关闭按钮共用 [SearchPillBackground]：底色 + 玻璃 + 阴影三层，玻璃层用
- *    `compositingStrategy = ModulateAlpha` 保证淡入时 alpha 正确。
- *  - 手势：本体吞掉横向拖动（避免触发 HorizontalPager 切页），纵向留给列表；点击空白收起 IME。
- *  - 返回键走 `NavigationBackHandler`（androidx.navigationevent），与系统预测性返回一致。
- */
 private val SearchBandGradient = ProgressiveBlur.Top.copy(curve = 0.5f)
 
-// IME 编辑与选区留在本层；查询串的"真实值"由调用方持有。
 @Composable
 internal fun GlassScreenSearch(
     expanded: Boolean,
@@ -323,7 +307,6 @@ private fun Modifier.searchGestures(keyboard: SoftwareKeyboardController?): Modi
         var tap = !down.isConsumed
         var horizontalDrag = false
         while (true) {
-            // Main 阶段到达这个祖先节点时，结果行 / 列表 / 输入框都已经处理过。
             val change = awaitPointerEvent().changes.singleOrNull() ?: return@awaitEachGesture
             if (!horizontalDrag) {
                 val delta = change.position - down.position
@@ -332,7 +315,6 @@ private fun Modifier.searchGestures(keyboard: SoftwareKeyboardController?): Modi
                 if (y > slop && y > x) return@awaitEachGesture
                 horizontalDrag = x > slop
             }
-            // 导航系统要求"连续被消费的移动"才认领侧滑。
             if (horizontalDrag && change.pressed && change.positionChangedIgnoreConsumed()) change.consume()
             tap = tap && !horizontalDrag && !change.isConsumed && !change.isOutOfBounds(size, extendedTouchPadding)
             if (!change.pressed) {

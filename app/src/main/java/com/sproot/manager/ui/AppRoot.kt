@@ -64,34 +64,10 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
 
-/** 主分页数量（首页 / 授权 / 模块 / 设置）。修补/刷入是首页触发的二级页，不是 Tab。 */
 private object MainPagerConfig {
     const val PAGE_COUNT = 4
 }
 
-/**
- * 应用根 —— 骨架逐行对齐 KernelSU `ui/MainActivity.kt` 的 miuix 分支：
- *
- * ```
- * SPRootTheme(AppSettings)
- *  └─ CompositionLocalProvider(LocalEnableBlur, LocalModuleDescriptionMaxLines, LocalColorMode)
- *      └─ GlassMenuHost                            ← 玻璃菜单弹层宿主
- *          ├─ 修补/刷入页（二级页，首页状态卡触发）   ← KSU Home→Install/Flash 模型
- *          ├─ 关于页（二级页，设置页触发）
- *          └─ MainScreen
- *              └─ CompositionLocalProvider(LocalMainPagerState, LocalPageBackdrop)
- *                  ├─ 分屏：Scaffold + NavigationRailMiuix(glass rail) + pagerContent
- *                  └─ 手机：Scaffold(bottomBar = BottomBar(GlassNavigationBar)) + pagerContent
- *                      └─ HorizontalPager(4 页) → MainPagerPage(WithMiuixPageRailInsets) → 各页
- * ```
- *
- * 相对 KernelSU 的删减（均为与 miuix 版式无关、或 SPRoot 无对应能力的部分）：
- *  - `Material/Miuix` 双模式（SPRoot 只做 miuix）；
- *  - 浮动底栏 `FloatingBottomBar`（KSU 靠 `Natives.isFullFeatured()` 门禁，SPRoot 无此概念）；
- *  - Navigation3 全量路由（SPRoot 只有两个二级页，用 `rememberSaveable` 布尔驱动 + BackHandler，
- *    省掉 kotlinx-serialization 编译器插件，CI 风险更低）；
- *  - `GlassModalFocusHost`（KSU 用于跨 tab 焦点作用域，SPRoot 无 TV 端需求）。
- */
 @Composable
 fun AppRoot(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -105,14 +81,12 @@ fun AppRoot(modifier: Modifier = Modifier) {
     }
     var pageScale by remember { mutableFloatStateOf(ThemePrefs.loadPageScale(context)) }
 
-    // 与 KSU 一致：只缩放密度，不改字体缩放（fontScale 保持系统值）。
     val systemDensity = LocalDensity.current
     val scaledDensity = remember(systemDensity, pageScale) {
         Density(systemDensity.density * pageScale, systemDensity.fontScale)
     }
 
     SPRootTheme(appSettings = appSettings) {
-        // 系统栏明暗跟随「用户选的主题模式」，而不是系统值：选浅色/深色时图标要反过来。
         ApplySystemBarAppearance()
         CompositionLocalProvider(
             LocalEnableBlur provides appSettings.enableBlur,
@@ -185,16 +159,12 @@ private fun MainScreen(
     val useNavigationRail = useNavigationRail()
     val glassRailState = if (useNavigationRail) rememberMiuixNavigationRailState() else null
     val pagerState = rememberPagerState(initialPage = 0) { MainPagerConfig.PAGE_COUNT }
-    // 侧栏展开时点击导航直接瞬移（省掉跨页长动画）；收起/手机态才走 spring 动画。
     val mainPagerState = rememberMainPagerState(
         pagerState = pagerState,
         animatePageChanges = { glassRailState?.let { !it.expanded } ?: !useNavigationRail },
     )
-    // 分屏模式下页面不再单独铺一层背景模糊（侧栏自己有一层 backdrop），与 KSU 一致。
     val blurBackdrop = rememberBlurBackdrop(appSettings.enableBlur && !useNavigationRail)
-    // 弹层（GlassPopup / GlassMenuButton）专用的 backdrop：供 LocalPageBackdrop 使用。
     val pageBackdrop = rememberPageBackdrop()
-    // 底栏 / 侧栏角标：由授权页与模块页在自己拿到数据后上报，AppRoot 不重复拉取。
     val badgeReporter = rememberNavigationBadgeReporter()
 
     BackHandler(enabled = mainPagerState.selectedPage != 0) {
@@ -291,10 +261,6 @@ private fun MainScreen(
     }
 }
 
-/**
- * 侧栏动画期间冻结离屏页的 inset，避免所有预加载页跟着逐帧重新测量。
- * 与 KSU `MainActivity.MainPagerPage` 等价：仅当页面离当前页 ≥1 屏 且侧栏正在动画时冻结。
- */
 @Composable
 private fun MainPagerPage(
     page: Int,
@@ -313,10 +279,6 @@ private fun MainPagerPage(
     }
 }
 
-/**
- * 弹层用的 backdrop：始终存在（不受模糊开关影响），玻璃弹层即使关了页面模糊也仍能取到模糊源；
- * 开关只影响页面顶栏/底栏是否叠加玻璃材质。
- */
 @Composable
 private fun rememberPageBackdrop(): LayerBackdrop {
     val surface = MiuixTheme.colorScheme.surface
@@ -326,14 +288,6 @@ private fun rememberPageBackdrop(): LayerBackdrop {
     }
 }
 
-/**
- * 边到边 + 系统栏明暗，全部跟随「用户选的主题模式」而不是系统值 —— 否则用户在设置里选
- * 「浅色」时，深色系统下的状态栏图标仍是浅色，白底白字看不见。
- *
- * `enableEdgeToEdge` 需要一个 `ComponentActivity` 接收者，这里通过 `LocalActivity` 拿；
- * 明暗靠 `SystemBarStyle.auto` 的 `detectDarkMode` 回调传入主题判断结果，
- * 不额外依赖 androidx.core 的 `WindowInsetsControllerCompat`。
- */
 @Composable
 private fun ApplySystemBarAppearance() {
     val darkTheme = isInDarkTheme()

@@ -21,16 +21,10 @@ import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
-/** 只允许数字，避免用户输入 `%` 之类导致解析失败。 */
 private val ScaleInputTransformation = InputTransformation {
     if (!asCharSequence().all(Char::isDigit)) revertAllChanges()
 }
 
-/**
- * 界面缩放的精确输入对话框（照抄 KSU `ui/component/miuix/ScaleDialog.kt`）。
- *
- * 滑块只适合粗调，这里再给一个可直接键入百分比的入口，范围钳在 80–110。
- */
 @Composable
 fun ScaleDialog(
     show: Boolean,

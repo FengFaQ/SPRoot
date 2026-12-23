@@ -12,34 +12,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 手机本地修补流水线（SPROOT-DOC-C1 的"调用方"职责）。
- *
- * ```
- * 选 boot.img
- *   → ①环境自检（ABI / 引擎 / magiskboot / 存储 / 密钥 / 输入魔数）
- *   → ②复制到 cache 工作目录 + sha1 内容寻址备份
- *   → ③magiskboot unpack → kernel
- *   → ④kernel 若仍压缩 → magiskboot decompress → kernel.raw
- *   → ⑤PatchEngine.patch(kernel.raw → kernel.patched)  ← 47 字符内核密钥在此注入（JNI，无需 root；引擎入参补 48）
- *   → ⑥kernel.patched 若原为压缩 → magiskboot compress=<fmt>
- *   → ⑦magiskboot repack → new-boot.img
- *   → ⑧校验（产物存在 / 内核等长 / sha256 / 与输入不同）→ 导出 Downloads/SPRoot/
- *   → ⑨状态机置「已修补·待刷入」（用户确认刷入后才进「已刷入·待重启」）
- * ```
- *
- * 设计铁律（逐条对应旧版失败根因规避清单）：
- *  ① 每步入口先自检，缺件立刻报「缺什么/在哪/怎么修」，绝不静默跳过；
- *  ③ 全程离线：不下载任何东西，所需二进制必须随 APK 分发；
- *  ⑤ 失败即写日志文件 + UI 错误区常驻（error* 只有用户点重置才清）；
- *  ⑥ 不生成也不执行任何 shell 脚本；
- *  ⑦ 成功必须验证产物存在 + 修补内核等长 + sha256 记录（并记入状态机）；
- *  ⑨ 不 exec filesDir 里的 ELF（magiskboot 在 nativeLibraryDir）；
- *  ⑩ 全部 ProcessBuilder 参数数组调用，无 sh -c 拼接。
- *
- * 本流水线**不需要 root**：只读写自己的私有目录与 Downloads。
- * 特权操作（部署/模块/授权/刷入）走 [ApdClient] 的 root-exec，两条链不混用。
- */
 object PatchPipeline {
 
     private const val TAG = "Pipeline"
@@ -49,15 +21,12 @@ object PatchPipeline {
 
     private val busy = AtomicBoolean(false)
 
-    /** 仅用于失败时更新状态机（Application context，不会泄漏 Activity） */
     @Volatile
     private var appContext: Context? = null
 
-    /** 阶段耗时统计（结构化日志：阶段 + 耗时 + 结果） */
     private var stageStartedAt = 0L
     private val stageDurations = mutableListOf<Pair<String, Long>>()
 
-    // ------------------------------------------------------------------ 交互
     fun selectMode(mode: PatchMode) {
         if (state.value.running) return
         if (!mode.enabled) {
@@ -86,14 +55,6 @@ object PatchPipeline {
         AppLog.info(TAG, "已选择镜像：${displayName ?: "<未命名>"} uri=$uri")
     }
 
-    /**
-     * P2 双产物：选择可选的 init_boot.img —— **只用于注入自启脚本，不做内核修补**。
-     *
-     * 事实（人类核实，2026-11-10）：Android 13+ 的 init_boot 分区里只有 generic ramdisk、
-     * **没有 kernel**；SP 的修补是纯内核字节补丁（kallsyms→hook→shellcode→密钥），
-     * 因此 init_boot 无可修补之物。它唯一的作用是承载 ramdisk，让我们把 `init.sproot.rc`
-     * 注入进去，使 AP daemon 开机自启（魅族 21 的 boot.ramdisk_size=0，ramdisk 在 init_boot）。
-     */
     fun selectInitBootInput(uri: Uri?, displayName: String?) {
         val current = state.value
         if (current.running) {
@@ -107,7 +68,6 @@ object PatchPipeline {
         AppLog.info(TAG, "已选择 init_boot：${displayName ?: "<未选择>"} uri=$uri")
     }
 
-    /** 重置为初始态（唯一允许清空错误信息的入口） */
     fun reset() {
         if (state.value.running) {
             AppLog.warn(TAG, "修补进行中，禁止重置")
@@ -119,7 +79,6 @@ object PatchPipeline {
         AppLog.info(TAG, "修补页状态已重置")
     }
 
-    // ------------------------------------------------------------------ 主流程
     fun start(context: Context) {
         val current = state.value
         if (current.running || !busy.compareAndSet(false, true)) {
@@ -138,10 +97,6 @@ object PatchPipeline {
         }
 
         val appContext = context.applicationContext
-        // 关键：把 Application context 落到**字段**上（局部 val 同名会遮蔽字段）。
-        // finishFailure() 在后台线程、且在局部作用域之外，只能通过字段取 context；
-        // 此前漏了这句赋值 → 字段恒 null → InstallState.markError 是死代码，
-        // 修补失败不置 ERROR，主页「上次修补失败」卡永不亮（S3 缺陷）。
         this.appContext = appContext
         AppLog.init(appContext)
         val logFile = AppLog.currentLogFile()
@@ -174,7 +129,6 @@ object PatchPipeline {
             mode = current.mode,
         )
         stageDurations.clear()
-        // 裁决①：修补开始就记当前密钥指纹（KeyMatch 三方对账的 A），防空窗。
         val keyFp = runCatching { SecretStore.get(appContext).readRootKey() }
             .getOrNull()?.let { SecretStore.fingerprintOf(it) }
         InstallState.markPatching(appContext, keyFp)
@@ -186,7 +140,6 @@ object PatchPipeline {
     private fun execute(context: Context, sourceUri: Uri) {
         var workDir: File? = null
         var rcResult: RcInject.Result? = null
-        // P2 双产物：init_boot = 自启脚本注入产物（无内核修补）；boot = 内核修补产物
         var initBootProduct: Exporter.Exported? = null
         var initBootSha: String? = null
         var initBootBytesOut = 0L
@@ -196,9 +149,6 @@ object PatchPipeline {
         val initBootUriString = state.value.initBootSourceUri
 
         try {
-            // 密钥获取必须放在 try 内：此前在 try 之前 return 会跳过 finally 的 busy.set(false)，
-            // 导致 Keystore 失败一次后 busy 永久为 true → 本次进程内所有"开始修补"点击
-            // 在 start() 的 compareAndSet 处被静默忽略（修补功能锁死）。
             val key = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrElse {
                 finishFailure(
                     title = "无法取得 Root 密钥",
@@ -209,7 +159,6 @@ object PatchPipeline {
                 return
             }
 
-            // ---------- ① 环境自检 ----------
             stage(PatchStage.PREFLIGHT, 2f, "检查 ABI / 引擎 / magiskboot / 存储")
             val caps = Capabilities.collect(context)
             val blocking = Capabilities.blockingFailures(caps)
@@ -223,7 +172,6 @@ object PatchPipeline {
             }
             stage(PatchStage.PREFLIGHT, 5f, "环境自检通过")
 
-            // ---------- ② 准备镜像 ----------
             stage(PatchStage.COPY_INPUT, 8f, "复制镜像到应用私有工作目录")
             workDir = newWorkDir(context)
             state.value = state.value.copy(workDir = workDir.absolutePath)
@@ -243,7 +191,6 @@ object PatchPipeline {
                 return
             }
 
-            // ---------- ③ 解包 ----------
             stage(PatchStage.UNPACK, 12f, "magiskboot unpack")
             val unpack = MagiskBoot.exec(context, listOf("unpack", "boot.img"), workDir!!) { line ->
                 AppLog.debug("magiskboot", line)
@@ -279,16 +226,11 @@ object PatchPipeline {
             }
             stage(PatchStage.UNPACK, 25f, "解包完成：kernel ${Capabilities.formatBytes(kernel.length())}")
 
-            // ---------- ③.5 备份原始 kernel（magiskboot repack 用 kernel 作模板） ----------
-            // ⚠️ 关键坑（patcher 实测）：repack 只认工作目录里的 `kernel`，若把修补结果写到
-            // kernel.patched 而不覆盖 kernel，repack 会**静默**使用原始 kernel（产物看着正常，
-            // 实际未修补）。因此这里显式备份 kernel.orig，最后必须覆盖 kernel，并在 ⑥.5 回读断言。
             val kernelOrig = File(workDir, "kernel.orig")
             kernel.copyTo(kernelOrig, overwrite = true)
             val origSha = sha256(kernelOrig)
             AppLog.info(TAG, "kernel.orig 备份完成 sha256=$origSha（repack 模板基准）")
 
-            // ---------- ④ 解压内核 ----------
             val compression = Elf.compressionFormat(kernelOrig)
             val kernelRaw: File
             if (compression != null) {
@@ -319,7 +261,6 @@ object PatchPipeline {
             state.value = state.value.copy(kernelBytes = rawSize)
             AppLog.info(TAG, "待修补内核：${kernelRaw.name} size=$rawSize sha256=$rawSha")
 
-            // ---------- ⑤ 修补内核（引擎 JNI） ----------
             stage(PatchStage.PATCH_KERNEL, 35f, "调用 SK 修补引擎（JNI）")
             val patched = File(workDir, "kernel.patched")
             val jsonFile = File(workDir, "progress.ndjson")
@@ -329,7 +270,6 @@ object PatchPipeline {
                 PatchEngine.patch(
                     inFile = kernelRaw,
                     outFile = patched,
-            // 新管理器识别：把管理器自身 UID 写入内核跳板，只有该 UID 能触发提权。
             managerUid = android.os.Process.myUid(),
                     jsonFile = jsonFile,
                     workDir = workDir!!,
@@ -381,7 +321,6 @@ object PatchPipeline {
             stage(PatchStage.PATCH_KERNEL, 80f, "修补完成：等长 $rawSize 字节，sha256 已变化")
             AppLog.info(TAG, "修补后内核 sha256=$patchedSha（等长校验通过）")
 
-            // ---------- ⑥ 覆盖 kernel（关键：repack 只认 kernel） ----------
             if (compression != null) {
                 stage(PatchStage.RECOMPRESS, 84f, "回压内核（$compression）并覆盖 kernel")
                 val recompress = MagiskBoot.exec(
@@ -416,13 +355,6 @@ object PatchPipeline {
                 return
             }
 
-            // ---------- ⑥.4 P2：init_boot.img 自启脚本注入（ramdisk 的权威落点，D-12） ----------
-            // ⚠️ 对 init_boot **不做内核修补**（它只有 generic ramdisk、没有 kernel）：
-            //    这里只做「解包 → 注入 init.sproot.rc + init.rc import → repack → 回读 → AVB」。
-            // 真机（魅族 21）：boot 的 ramdisk_size=0，ramdisk 在 init_boot，因此 init_boot 优先注入；
-            // 失败/未选才回退到 boot ramdisk。产物断言与 boot 同等严格：
-            // ramdisk 级回读（rc/import 真在最终镜像里）+ AVB-1/2/3；
-            // 任一失败即中止，且**不导出任何产物**（不允许"一半成功"的半成品被刷入）。
             if (!initBootUriString.isNullOrBlank()) {
                 stage(PatchStage.REPACK, 82f, "注入自启脚本：解包 init_boot.img")
                 val initWork = File(workDir, "init_boot").apply {
@@ -492,7 +424,6 @@ object PatchPipeline {
                 val initPatched = File(initWork, "init_boot_patched.img")
                 initNew.copyTo(initPatched, overwrite = true)
 
-                // 回读断言（kernel 级 T-12 的 ramdisk 等价物）：rc 必须真的在最终 init_boot 镜像里
                 if (initBootRcInjected) {
                     val rcVerify = RcInject.verifyProduct(context, initPatched, initWork)
                     if (!rcVerify.ok) {
@@ -511,7 +442,6 @@ object PatchPipeline {
                     )
                 }
 
-                // AVB 硬断言（与 boot 同等严格）
                 val initAvb = checkAvb(initImg, initPatched, Elf.readAvbFooter(initImg))
                 if (!initAvb.ok) {
                     if (initAvb.rollbackCandidate && initBootRcInjected) {
@@ -585,13 +515,8 @@ object PatchPipeline {
                 )
             }
 
-            // ---------- ⑥.5 D1：注入 AP 开机自启 rc（init.sproot.rc + init.rc import） ----------
-            // 目标优先级（D-12）：init_boot.img 的 ramdisk 优先，boot.img 回退。
-            // 双镜像时若 init_boot 已注入成功，则 boot 不再重复注入（一个落点，避免二义性）。
             val ramdisk = File(workDir, "ramdisk.cpio")
             if (initBootUriString.isNullOrBlank()) {
-                // 人类指令 A（2026-11-10）：自启不再依赖 ramdisk rc —— App 自己提权拉起 daemon。
-                // 未选择 init_boot（高级选项）时**不改 boot ramdisk**，避免无谓的 ramdisk 改动/AVB 风险。
                 AppLog.info(
                     TAG,
                     "未选择 init_boot.img：跳过开机自启 rc 注入（App 冷启动 / BOOT_COMPLETED 自引导拉起 AP 守护）",
@@ -626,7 +551,6 @@ object PatchPipeline {
                 )
             }
 
-            // ---------- ⑦ 重打包 ----------
             stage(PatchStage.REPACK, 88f, "magiskboot repack")
             val repack = MagiskBoot.exec(context, listOf("repack", "boot.img"), workDir!!) { line ->
                 AppLog.debug("magiskboot", line)
@@ -650,7 +574,6 @@ object PatchPipeline {
                 return
             }
 
-            // ---------- ⑦.5 回读断言（T-12：patch 必须在最终 boot.img 里真实生效） ----------
             stage(PatchStage.VERIFY, 90f, "回读 new-boot.img 校验补丁是否真实生效")
             val verifyDir = File(workDir, "verify").apply {
                 check(mkdirs() || isDirectory) { "无法创建校验目录：${absolutePath}" }
@@ -717,11 +640,9 @@ object PatchPipeline {
                 )
                 return
             }
-            // ---------- ⑦.6 D6：AVB 硬断言（AVB-1/2/3） ----------
             val avbInputFooter = Elf.readAvbFooter(bootImg)
             val avbCheck = checkAvb(bootImg, newBoot, avbInputFooter)
             if (!avbCheck.ok) {
-                // AVB-2 等长冲突且已注入 rc → 回滚 rc 重新 repack（宁可失去自启，也不产出不合规镜像）
                 if (avbCheck.rollbackCandidate && bootRcInjected) {
                     AppLog.warn(TAG, "AVB-2 等长冲突：回滚 rc 注入并重新 repack（rc_injected=false, reason=avb_length_conflict）")
                     val rolledBack = RcInject.rollback(workDir!!, File(workDir, "ramdisk.cpio"))
@@ -745,7 +666,6 @@ object PatchPipeline {
                             )
                             return
                         }
-                        // T-12 不能放松：对第二次产物重新回读 kernel
                         val readbackSha = kernelReadbackSha(context, workDir!!, compression)
                         if (readbackSha != patchedSha) {
                             finishFailure(
@@ -798,10 +718,6 @@ object PatchPipeline {
             val outSha = sha256(newBoot)
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
 
-            // ---------- 导出前全部校验（EXPORT-1 铁律：先校验完，最后连续导出） ----------
-            // 双产物必须"校验完 → 一次性连续导出"。若 init_boot 的产物校验放在 boot 导出
-            // 之后，init_boot 校验失败时 boot_patched 已经落 Downloads——"一半成功"违反
-            // 不允许半成品刷入的承诺（boot 和 init_boot 必须同批刷）。
             if (!initBootUriString.isNullOrBlank()) {
                 val initWork = File(workDir, "init_boot")
                 val initPatched = File(initWork, "init_boot_patched.img")
@@ -815,8 +731,6 @@ object PatchPipeline {
                 }
             }
 
-            // ---------- 导出（全部校验通过后，相邻执行；任一失败统一置 EXPORT_FAILED） ----------
-            // init_boot 先导：其失败时 boot 尚未落 Downloads，不存在"一半成功"的既成事实。
             var initBootProduct: Exporter.Exported? = null
             if (!initBootUriString.isNullOrBlank()) {
                 val initWork = File(workDir, "init_boot")
@@ -838,7 +752,6 @@ object PatchPipeline {
             val exported = runCatching {
                 Exporter.exportToDownloads(context, newBoot, exportName)
             }.getOrElse { t ->
-                // init_boot 已导出、boot 导出失败：回滚已导出的 init_boot，不留一半
                 initBootProduct?.let { runCatching { Exporter.deleteExported(context, it) } }
                 finishExportFailure(context, t, workDir, stamp)
                 return
@@ -848,17 +761,9 @@ object PatchPipeline {
                 "产物就绪：${exported.displayPath} size=${newBoot.length()} sha256=$outSha",
             )
 
-            // 引擎 report 的 root_key 是**调引擎时传入的 48 字符**（47 字符 + 1 位填充），
-            // 内核真正内嵌的只是前 47 位。这里必须先归一到 47 再交给 kernelKeyOf，
-            // 否则会在 require(isValidKey) 处抛 IllegalArgumentException。
-            // 2026-11-11 真机实证：report 补上 root_key 字段后，kernelKeyOf(48) 直接崩，
-            // 表现为「产物已导出但状态机置 ERROR」的假失败。
             val rootKey = PatchEngine.lastRootKey()
                 ?.let { raw -> SecretStore.normalizeEngineKey(raw) }
                 ?: key
-            // 引擎 report 指针（BUG-APP-7）：workDir 在 finally 会被整体删除，直接引用
-            // 原路径必然指向已删文件——先把 report（<5KB 小文件）复制到
-            // filesDir/patch-reports/<批次>.json 常驻，再写 reportPath。
             val reportPathValue = runCatching {
                 val reportSource = File(workDir, "kernel.patched.report.json")
                 if (reportSource.isFile) {
@@ -914,7 +819,6 @@ object PatchPipeline {
                     "rc_target=${state.value.rcTarget}；rc_source=${state.value.rcSource}；rc_reason=${state.value.rcReason}；" +
                     "products=" + artifacts.joinToString(",") { "${it.label}:${it.sha256.take(12)}@${it.bytes}" },
                 artifacts = artifacts,
-                // KeyMatch 对账的 A：**刷入镜像内嵌的密钥**指纹（rootKey 已 normalize 到 47）。
                 keyFingerprint = SecretStore.fingerprintOf(rootKey),
             )
             AppLog.info(
@@ -931,7 +835,6 @@ object PatchPipeline {
             )
         } finally {
             busy.set(false)
-            // 链接修补的临时下载文件在管线消费完（成功或失败）后立即清理。
             runCatching {
                 if (sourceUri.scheme == "file") {
                     val f = sourceUri.path?.let { File(it) }
@@ -954,22 +857,17 @@ object PatchPipeline {
         }
     }
 
-    // ------------------------------------------------------------ 引擎进度事件
     private fun onEngineEvent(evt: String) {
         val event = MiniJson.string(evt, "event")
-        // 容错：个别引擎实现可能只写 pct/phase 而不带 event 字段；两种都按进度处理。
-        // phase 缺失也不能整条丢弃（否则 UI 卡在 35% 不动），给默认文案继续推进。
         if (event == null || event == "progress") {
             val phase = MiniJson.string(evt, "phase") ?: "working"
             val pct = (MiniJson.int(evt, "pct") ?: MiniJson.int(evt, "percent"))?.coerceIn(0, 100) ?: 0
             val detail = MiniJson.string(evt, "detail") ?: ""
-            // 引擎 0..100 映射到流水线 35..80（修补是主耗时段；80→100 留给回压/重打包/校验/导出）
             val mapped = (35f + pct * 0.45f).coerceIn(35f, 80f)
             val prev = state.value
             val next = mapped / 100f
             state.value = prev.copy(
                 stage = PatchStage.PATCH_KERNEL,
-                // 单调递增：引擎事件与 stage() 可能交错写，进度绝不回退（真机反馈"卡 35%"的修复点之一）
                 progress = maxOf(prev.progress, next),
                 phase = buildString {
                     append("引擎：").append(EnginePhase.label(phase)).append("（").append(pct).append("%）")
@@ -990,9 +888,7 @@ object PatchPipeline {
         }
     }
 
-    // --------------------------------------------------------------- 工具方法
     private fun stage(stage: PatchStage, progressPercent: Float, phase: String) {
-        // 记录上一阶段耗时（结构化日志：阶段 + 耗时 + 结果）
         if (stageStartedAt > 0L) {
             val elapsed = System.currentTimeMillis() - stageStartedAt
             stageDurations += (state.value.stage.title to elapsed)
@@ -1017,7 +913,6 @@ object PatchPipeline {
     }
 
 
-    /** AVB 校验结果 */
     private data class AvbCheck(
         val ok: Boolean,
         val code: String,
@@ -1029,13 +924,6 @@ object PatchPipeline {
         val rollbackCandidate: Boolean,
     )
 
-    /**
-     * D6 AVB 硬断言：
-     *  - AVB-1：输入有 footer ⇒ 产物必须有；
-     *  - AVB-2：输入有 footer ⇒ 产物总长必须严格等于输入（否则可回滚 rc 后重试）；
-     *  - AVB-3：输入有 footer 且字段合法 ⇒ 内嵌 vbmeta 区段逐字节相同（打印首个差异偏移）；
-     * 输入无 footer（无 AVB 厂商镜像）⇒ 仅告警（仅检查总长差异），不阻断。
-     */
     private fun checkAvb(input: File, output: File, inputFooter: Elf.AvbFooter?): AvbCheck {
         val outputFooter = Elf.readAvbFooter(output)
         val footerPresent = inputFooter != null
@@ -1056,7 +944,6 @@ object PatchPipeline {
                 rollbackCandidate = false,
             )
         }
-        // AVB-1
         if (outputFooter == null) {
             return AvbCheck(
                 ok = false,
@@ -1069,7 +956,6 @@ object PatchPipeline {
                 rollbackCandidate = false,
             )
         }
-        // AVB-2
         if (!lengthEqual) {
             val diff = output.length() - input.length()
             return AvbCheck(
@@ -1084,9 +970,6 @@ object PatchPipeline {
                 rollbackCandidate = true,
             )
         }
-        // AVB-3
-        // RB2：footer 本体 64B（含 reserved/version/original_image_size）必须逐字节保留。
-        // 只检查“尾部还能解析出 AVBf”会漏掉 footer 被改写但 vbmeta 区段未变的产物。
         if (!inputFooter.raw.contentEquals(outputFooter.raw)) {
             val first = inputFooter.raw.indices.firstOrNull {
                 it >= outputFooter.raw.size || inputFooter.raw[it] != outputFooter.raw[it]
@@ -1158,7 +1041,6 @@ object PatchPipeline {
         )
     }
 
-    /** 重新 unpack 产物并回读 kernel（必要时 decompress），返回 sha256；失败返回 null */
     private fun kernelReadbackSha(context: Context, workDir: File, compression: String?): String? {
         return runCatching {
             val dir = File(workDir, "verify2").apply {
@@ -1178,11 +1060,6 @@ object PatchPipeline {
         }.getOrNull()
     }
 
-    /**
-     * 导出失败（≠ 修补失败）：内核修补与全部校验已完成，产物仍在 workDir（失败现场保留），
-     * 只是写 Downloads 被拒/失败。状态机置 EXPORT_FAILED（"导出待重试"），不是 ERROR——
-     * 让用户知道"产物是好的，只差导出"，重新修补整条流水线即可恢复（输入相同会复用备份）。
-     */
     private fun finishExportFailure(context: Context, t: Throwable, workDir: File?, stamp: String) {
         val permissionHint = if (
             android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q &&
@@ -1221,8 +1098,6 @@ object PatchPipeline {
         )
         AppLog.error(TAG, "修补失败：$title\n$detail")
         logStageDurations()
-        // 失败必须反映到持久化状态机（否则主页「上次修补失败」卡不亮）。
-        // 这里取的是**字段**：execute()/finishFailure() 都在后台线程，start() 的局部 val 不可见。
         val ctx = appContext
         if (ctx == null) {
             AppLog.error(TAG, "内部错误：appContext 未初始化 → InstallState.markError 未执行（状态机不会置 ERROR）")
@@ -1270,12 +1145,6 @@ object PatchPipeline {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /**
-     * 轮询引擎写出的 NDJSON 进度文件。
-     *
-     * 为什么轮询文件而不是读 stdout：引擎是 JNI 进程内调用，stdout 无法可靠捕获；
-     * C1 契约本来就规定 `--json <path>` 落盘，因此文件是**唯一稳定的进度通道**。
-     */
     private class NdjsonProgressWatcher(
         private val file: File,
         private val onEvent: (String) -> Unit,
@@ -1317,7 +1186,6 @@ object PatchPipeline {
         fun stopAndJoin() {
             running.set(false)
             runCatching { thread?.join(1500) }
-            // 收尾：把剩余内容读完
             if (file.isFile) {
                 runCatching {
                     file.readLines().filter { it.isNotBlank() }.forEach { line ->

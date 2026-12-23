@@ -10,16 +10,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 全局崩溃兜底（人类真机反馈 ①，2026-11-10）。
- *
- * 目的：**下次崩了能自己拿到证据**，不用等人类抓 logcat。
- * - 任何未捕获异常：写 `crash-<时间>.txt`（机型/版本/线程/完整堆栈/最近 200 行 AppLog），
- *   并尽力复制一份到 `Downloads/SPRoot/`；私有目录 `filesDir/crash/` 保底。
- * - **后台线程**的未捕获异常只记录、不闪退（能降级就降级；初始化路径都在后台线程）；
- *   主线程异常写证据后交回系统默认处理（主线程栈已坏，继续跑不安全）。
- * - 本对象自身全程 runCatching，绝不在崩溃处理里再抛异常。
- */
 object CrashHandler {
 
     private const val TAG = "Crash"
@@ -39,7 +29,6 @@ object CrashHandler {
             }
             val isMain = thread === Looper.getMainLooper().thread
             if (!isMain) {
-                // 后台线程：记录后吞掉，避免"首次初始化异常 → 整个 App 闪退"
                 return@setDefaultUncaughtExceptionHandler
             }
             previous?.uncaughtException(thread, error)
@@ -48,7 +37,6 @@ object CrashHandler {
         AppLog.info(TAG, "崩溃兜底已安装（后台线程异常只记录不闪退；证据写入 filesDir/crash 并尽力导出 Downloads/SPRoot）")
     }
 
-    /** 已保存的崩溃报告（设置页可导出/查看用；最新在前）。 */
     fun reports(context: Context): List<File> =
         File(context.filesDir, DIR).listFiles()
             ?.filter { it.isFile }
@@ -76,7 +64,6 @@ object CrashHandler {
         }
         val dir = File(app.filesDir, DIR).apply { mkdirs() }
         val local = File(dir, "crash-$stamp.txt").apply { writeText(text) }
-        // 尽力导出到公共 Downloads/SPRoot（MediaStore 失败则仅保留私有目录）
         runCatching { Exporter.exportToDownloads(app, local, "crash-$stamp.txt") }
         return local
     }
