@@ -13,13 +13,6 @@ pub const UNLABEL_CON: &str = "u:object_r:unlabeled:s0";
 
 const SELINUX_XATTR: &str = "security.selinux";
 
-/// `lsetxattr(2)` wrapper (raw libc).
-///
-/// Replaces the `extattr` crate, which is **GPL-2.0-only** and therefore
-/// incompatible with this project's AGPL-3.0 license. The wire behaviour is
-/// byte-identical to the previous implementation: the context value is written
-/// as-is (no trailing NUL is appended), which is what APatch shipped and what
-/// the kernel's `security_inode_setsecurity` accepts.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn lsetxattr_raw<P: AsRef<Path>>(path: P, name: &str, value: &str) -> std::io::Result<()> {
     let path = path.as_ref();
@@ -45,7 +38,6 @@ fn lsetxattr_raw<P: AsRef<Path>>(path: P, name: &str, value: &str) -> std::io::R
     }
 }
 
-/// `lgetxattr(2)` wrapper (raw libc). Two calls: size probe, then read.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn lgetxattr_raw<P: AsRef<Path>>(path: P, name: &str) -> std::io::Result<Vec<u8>> {
     let path = path.as_ref();
@@ -158,3 +150,4 @@ pub fn restorecon() -> Result<()> {
     restore_syscon_if_unlabeled(defs::MODULE_DIR)?;
     Ok(())
 }
+

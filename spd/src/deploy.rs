@@ -1,18 +1,3 @@
-//! Deployment / bootstrap for SPRoot (contract v1.1 §7, NEW-DOC-05 §6.2).
-//!
-//! The manager app cannot write `/data/adb` before it has root. The bootstrap
-//! therefore works in three stages (NEW-DOC-05 §6.1):
-//!
-//! 1. patching time  — no root, `/data` untouched (manager only patches boot);
-//! 2. first boot     — the manager execs this binary as its own uid, the binary
-//!                     self-escalates (`supercall::escalate`), then this module
-//!                     performs the 9-step deploy below;
-//! 3. second boot    — the injected `init.sproot.rc` starts the daemon and the
-//!                     normal module lifecycle works.
-//!
-//! Every step is idempotent and verified; nothing is written outside the
-//! documented paths, and a partially failed deploy leaves no half-installed
-//! binary behind (tmp + rename everywhere).
 
 use std::{
     fs,
@@ -28,97 +13,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::{assets, defs, secret, supercall};
 
-/// Key ABI length, **exact**: the AP-side key file holds 47 plain-text bytes and
-/// the kernel compares exactly those 47. Anything else is rejected (or, for the
-/// documented 48-position display format only, mapped once with a log line)
-/// rather than silently truncated — a 48/49-byte input truncated to 47 yields a
-/// token the kernel rejects, which turns an ABI mix-up into a silent
-/// privilege-escalation failure (HANDOFF §6.8, Skroot-Next lesson).
 const KEY_ABI_LEN: usize = supercall::KERNEL_KEY_LEN;
 
-/// Random hidden-file name length (contract v1.1 E2: random 16 chars, NOT `su`).
 const HIDDEN_NAME_LEN: usize = 16;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct DeployState {
     pub version: String,
-    /// Build commit of the deployed binary; compared by the manager against the
-    /// APK-bundled `libapd.so` (version consistency check).
     #[serde(default)]
     pub commit: String,
-    /// AVB audit evidence captured **from the boot partition** at deploy time.
-    ///
-    /// This used to be the literal `"vbmeta_untouched"`, which made the selftest
-    /// tautological (write a constant, read the constant back). It is now the
-    /// measured observation produced by [`probe_avb`]: `"avb_ok"` when a footer
-    /// was located and digested, `"avb_no_footer"` when the partition carries no
-    /// AVB footer, `"avb_unobservable"` when the device could not be read at all.
-    /// Only `"avb_ok"` is a positive claim; the other two are explicitly *not*.
     #[serde(default)]
     pub avb: String,
-    /// SHA-256 of the whole 64-byte AVB footer (the part that carries
-    /// `original_image_size` / `vbmeta_offset` / `vbmeta_size`). `None` when the
-    /// partition could not be observed — never a placeholder string.
     #[serde(default)]
     pub avb_footer_sha256: Option<String>,
-    /// SHA-256 of the embedded vbmeta section `[vbmeta_offset, +vbmeta_size)`.
-    /// `None` unless `avb == "avb_ok"`.
     #[serde(default)]
     pub avb_vbmeta_sha256: Option<String>,
-    /// Which device/path the observation came from (audit trail; `None` when
-    /// unobservable). Kept so a mismatch is diagnosable instead of just "FAIL".
     #[serde(default)]
     pub avb_source: Option<String>,
-    /// Every path the AVB probe tried, with the reason each was skipped
-    /// (2026-11-11 P0-4). `None` for state files written before this field
-    /// existed. Its purpose is field diagnosis: when a device reports
-    /// `avb_unobservable` this says whether the `by-name` directory was missing,
-    /// which aliases existed, and whether `open` was denied — without it the
-    /// report is a bare "unknown" that cannot be acted on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avb_probe_trace: Option<String>,
-    /// Total partition size in bytes at observation time. A later change means
-    /// the partition was rewritten (footer is at the *end*, so any resize moves
-    /// it) — the selftest re-measures and compares.
     #[serde(default)]
     pub avb_partition_bytes: Option<u64>,
     pub deployed_at: u64,
-    /// Random file name inside `/data/<key16>/`, needed by `undeploy`.
-    /// Contains no key material (the directory name is derived from the key
-    /// file at undeploy time, never persisted).
     pub hidden_file: String,
     pub source: String,
 }
 
-/// Entry point for `apd deploy --source <nativeLibDir> --superkey-file <P>`.
 pub fn deploy(source: Option<PathBuf>) -> Result<()> {
     ensure!(supercall::is_root(), "deploy requires root (escalation failed)");
 
-    // APD-3 ③-1: mark the deployment as IN PROGRESS before the first write.
-    //
-    // The steps below write files and are aborted by `?`. Before this marker, a
-    // failure at step 3 left `/data/adb/apd` on disk while `state.json` (written
-    // at step 9) was still absent — so `version --json` reported
-    // `deployed=false` even though the binary was installed. "File present but
-    // state says no" is a silent inconsistency that the manager's `InstallState`
-    // cannot distinguish from "never deployed".
-    //
-    // The marker makes that intermediate state *explicit* instead: while it
-    // exists, the deployment is known-incomplete and callers must report that
-    // rather than guess. It is removed once the state file is written.
     begin_deploy_marker();
 
-    // The key file passed on the command line is the authority; it is copied to
-    // the root-only location and never echoed.
     let key_source = std::env::var("SPROOT_KEY_SOURCE").ok().map(PathBuf::from);
     let key = match key_source.as_deref() {
         Some(path) => secret::read_key_file(path).context("key file missing or unreadable")?,
         None => secret::read_key_file(Path::new(defs::SPROOT_KEY_FILE))
             .context("no key available (use --superkey-file)")?,
     };
-    // ABI normalisation happens exactly once, here, and is logged. Every writer
-    // below receives a value that is *already* 47 bytes, so no code path can
-    // truncate silently: `key_material` refuses anything that is not 47.
     let key_abi = abi_key(key.as_str())?;
 
     let source_dir = match source {
@@ -154,17 +85,11 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
         Path::new(defs::DAEMON_PATH),
         &concat_path(defs::BINARY_DIR, "magiskpolicy"),
     )?;
-    // `apd` itself, so module scripts can resolve `Command::new("apd")` (P0,
-    // 2026-11-11). Deliberately folded into step 4 rather than added as step 5:
-    // it is the same operation as the two above, and inserting a step would
-    // renumber 5..10 and desynchronise every log line from the docs/CLI contract.
     ensure_symlink(
         Path::new(defs::DAEMON_PATH),
         Path::new(&crate::module::apd_in_path_symlink()),
     )?;
 
-    // The key file is the start-chain's single point of failure: `?` aborts
-    // deploy (non-zero exit, no "pretend success") when it cannot be written.
     info!("[deploy] step 5/10: key file (47 chars, no NUL)");
     write_key_file(key_abi.as_str())?;
 
@@ -176,14 +101,10 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
 
     info!("[deploy] step 8/10: allow list");
     init_allow_list()?;
-    // Auth channel name (0644, no key material); idempotent on re-deploy so a
-    // running daemon keeps its already-bound name.
     crate::daemon::ensure_socket_name()?;
 
     info!("[deploy] step 9/10: state");
     write_state(&hidden_file, &source_dir)?;
-    // APD-3 ③-1: the deployment is now complete and self-describing; the marker
-    // must go so nobody reports a finished deploy as half-done.
     clear_deploy_marker();
 
     info!("[deploy] step 10/10: smoke checks");
@@ -193,14 +114,11 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Entry point for `apd undeploy [--keep-modules]`.
 pub fn undeploy(keep_modules: bool) -> Result<()> {
     ensure!(supercall::is_root(), "undeploy requires root");
 
-    // 1. symlink first so no stale entry points at a half-removed binary.
     remove_path(&concat_path(defs::BINARY_DIR, "su"));
 
-    // 2. hidden directory: derive the name from the root key, never persisted.
     if let Some(key) = secret::read_key_file(Path::new(defs::SPROOT_KEY_FILE)) {
         if key.len() >= 16 {
             let hidden_dir = format!("/data/{}", &key.as_str()[..16]);
@@ -212,21 +130,13 @@ pub fn undeploy(keep_modules: bool) -> Result<()> {
         warn!("[undeploy] key file unavailable, hidden directory left in place");
     }
 
-    // 3. private state. The key file is the only secret on disk: unlink it
-    //    first so even a partially failed undeploy cannot leave it behind,
-    //    then the rc audit copy and the directory itself.
     remove_path(defs::SPROOT_KEY_FILE);
     remove_path(defs::SPROOT_RC_FILE);
     remove_path(defs::SPROOT_DIR);
 
-    // 4. working tree. Module data (`/data/adb/modules`, configs) is user data:
-    //    only removed when the caller did not ask to keep it.
     remove_path(&concat_path(defs::BINARY_DIR, "busybox"));
     remove_path(&concat_path(defs::BINARY_DIR, "resetprop"));
     remove_path(&concat_path(defs::BINARY_DIR, "magiskpolicy"));
-    // The apd entry added for module scripts (P0, 2026-11-11). Removed here — and
-    // under its own name, not by removing BINARY_DIR wholesale — so this list
-    // stays the single place that enumerates everything deploy created.
     remove_path(Path::new(&crate::module::apd_in_path_symlink()));
     if !keep_modules {
         remove_path(defs::MODULE_DIR);
@@ -235,30 +145,12 @@ pub fn undeploy(keep_modules: bool) -> Result<()> {
     }
     remove_path(defs::WORKING_DIR);
 
-    // 5. the binary itself last.
     remove_path(defs::DAEMON_PATH);
 
     println!("undeploy: ok");
     Ok(())
 }
 
-/// Derive the **exactly 47-byte** key ABI material from the raw input, once, at
-/// the deployment boundary.
-///
-/// * 47 chars — canonical AP-side format, used as is;
-/// * 48 bytes — accepted with an explicit `warn!` (never silently). This is
-///   either the manager's 48-position display format (`SecretStore` generates
-///   48 chars and the last one is display-only — C1 §2.2 / contract v1.1 E1) or
-///   the kernel-inlined `47 + NUL` shape; both resolve to the first 47 bytes.
-///   The 48th byte must then be NUL, blank or `[A-Za-z0-9]`, otherwise it is a
-///   typo, not a display position;
-/// * every other length — hard error. 49+ is a *different* key from another ABI
-///   (the Skroot-Next mix-up); truncating it to 47 would produce a token the
-///   kernel silently rejects, i.e. exactly the silent escalation failure this
-///   function exists to prevent.
-///
-/// The result is a [`secret::SecretKey`] (mlock'ed, wiped on drop) and the only
-/// shape [`write_key_file`] accepts.
 fn abi_key(key: &str) -> Result<secret::SecretKey> {
     let trimmed = key.trim();
     ensure!(
@@ -303,7 +195,6 @@ fn abi_key(key: &str) -> Result<secret::SecretKey> {
     Ok(key)
 }
 
-/// `/data/adb/{ap/bin,ap/log,sproot,modules,modules_update}` with 0700/0755.
 fn ensure_layout() -> Result<()> {
     fs::create_dir_all(defs::ADB_DIR).ok();
     for dir in [
@@ -326,18 +217,7 @@ fn concat_path(dir: &str, name: &str) -> PathBuf {
     Path::new(dir).join(name)
 }
 
-// ---------------------------------------------------------------------------
-// APD-3 ③-1: incomplete-deployment marker
-// ---------------------------------------------------------------------------
 
-/// Create the "deploy in progress" marker.
-///
-/// Deliberately best-effort (`let _ =`): failing to write a marker must not be
-/// the thing that breaks a deployment. Its absence only means callers fall back
-/// to the old (ambiguous) behaviour, never that deploy aborts.
-///
-/// The directory may not exist on the very first deploy (step 1 creates it), so
-/// this creates it too — `create_dir_all` is idempotent.
 fn begin_deploy_marker() {
     let _ = fs::create_dir_all(defs::SPROOT_DIR);
     let payload = format!(
@@ -355,62 +235,28 @@ fn begin_deploy_marker() {
     }
 }
 
-/// Remove the marker — called once `state.json` has been written successfully.
 fn clear_deploy_marker() {
     let _ = fs::remove_file(defs::DEPLOY_INCOMPLETE_FILE);
 }
 
-/// Is a deployment currently half-done?
-///
-/// True means: some step of `deploy` failed after it had already written to
-/// disk, so the filesystem state is **not** the "not deployed" state even
-/// though `state.json` may be missing. Callers (`version --json`, `selftest`)
-/// report this explicitly instead of guessing from file presence.
 pub fn deploy_is_incomplete() -> bool {
     Path::new(defs::DEPLOY_INCOMPLETE_FILE).is_file()
 }
 
-/// Read the marker's contents (pid + start time), for diagnostics.
 pub fn read_deploy_marker() -> Option<String> {
     fs::read_to_string(defs::DEPLOY_INCOMPLETE_FILE).ok()
 }
 
-/// Temp path for an atomic write: the **full target name plus `.tmp`**.
-///
-/// Never use `Path::with_extension("tmp")` for this. `with_extension` *replaces*
-/// the extension, so:
-///
-/// | target | `with_extension("tmp")` | this function |
-/// |---|---|---|
-/// | `/data/adb/sproot/init.sproot.rc` | `init.sproot.tmp` | `init.sproot.rc.tmp` |
-/// | `/data/adb/sproot/state.json`     | `state.tmp`       | `state.json.tmp` |
-///
-/// The substitution silently drops part of the name, so two distinct targets
-/// that share a stem collapse onto one temp file. If a future `init.sproot.bin`
-/// is added next to `init.sproot.rc`, both would write `init.sproot.tmp`; one
-/// writer's temp can be renamed away by the other and it still believes the
-/// write succeeded — silent cross-file corruption that no error surfaces.
-///
-/// Appending keeps the mapping injective: distinct targets always get distinct
-/// temp files, and the temp stays in the **same directory** as its target, which
-/// is what makes `rename` atomic (same filesystem).
 fn tmp_sibling(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".tmp");
     PathBuf::from(name)
 }
 
-/// Copy `src` to `dst` atomically (tmp + rename) and verify byte length.
 fn install_file(src: &Path, dst: &Path, mode: u32) -> Result<()> {
     let bytes = fs::read(src).with_context(|| format!("read {}", src.display()))?;
     ensure!(!bytes.is_empty(), "source binary empty: {}", src.display());
 
-    // `.tmp` is *appended* to the full name, never substituted for the
-    // extension (APD-4). `Path::with_extension("tmp")` would turn
-    // `init.sproot.rc` into `init.sproot.tmp` and `state.json` into `state.tmp`,
-    // so two targets sharing a stem would race on the same temp file: writer A's
-    // temp gets renamed away by writer B and A believes its write succeeded.
-    // Silent cross-file corruption is the worst possible failure mode here.
     let tmp = tmp_sibling(dst);
     {
         let mut file = fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
@@ -438,21 +284,12 @@ fn ensure_symlink(target: &Path, link: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Build the exact on-disk key material: the 47 key bytes, plain text.
-///
-/// ABI (NEW-DOC-05 §3.1.3, HANDOFF §6.8): the **AP-side file** is 47 chars
-/// with no NUL and no newline; the kernel-side shellcode stores 47 chars + NUL,
-/// but that terminator is *not* part of this file. A NUL here would make
-/// `CString::new` fail in older readers and is therefore forbidden.
 fn key_material(key: &str) -> Result<Vec<u8>> {
     let trimmed = key.trim();
     ensure!(
         trimmed.is_ascii(),
         "key must be ASCII for the 47-char on-disk ABI"
     );
-    // Strict, no truncation: a 48/49-byte value reaching this writer means it
-    // never went through `abi_key`. Refuse it instead of writing a key that
-    // would not match the kernel token (silent escalation failure).
     ensure!(
         trimmed.len() == KEY_ABI_LEN,
         "key length {} != {KEY_ABI_LEN}: 本项目密钥 ABI 为 47 字符（展示为 48 位含 NUL），\
@@ -471,16 +308,6 @@ fn key_material(key: &str) -> Result<Vec<u8>> {
     Ok(material)
 }
 
-/// Write the canonical key file (`defs::SPROOT_KEY_FILE`).
-///
-/// * mode 0600, directory 0700, owner root (deploy already runs as root);
-/// * content = [`key_material`] (47 chars, plain text, no NUL/newline);
-/// * **atomic**: temp file in the same directory (0600 from creation) → fsync
-///   → rename over the target, so a crash can never leave a truncated/empty
-///   key behind — the old key stays readable until the rename;
-/// * **idempotent**: byte-identical content is left untouched (mode is still
-///   re-asserted); different content is overwritten and logged (never echoed);
-/// * the in-memory copy is wiped with `write_volatile` right after the write.
 fn write_key_file(key: &str) -> Result<()> {
     let mut material = key_material(key)?;
     let path = Path::new(defs::SPROOT_KEY_FILE);
@@ -492,17 +319,13 @@ fn write_key_file(key: &str) -> Result<()> {
     let previous = fs::read(path).ok();
     let existed = previous.is_some();
     let unchanged = previous.as_deref() == Some(material.as_slice());
-    // The comparison read the old key into the heap too: wipe that copy now,
-    // in every branch (no key bytes may outlive this function).
     if let Some(mut previous) = previous {
-        // SAFETY: `previous` is a live, uniquely-owned buffer we no longer use.
         unsafe { secret::wipe_bytes(previous.as_mut_ptr(), previous.len()) };
     }
     if unchanged {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
             .with_context(|| format!("chmod 0600 {}", path.display()))?;
         info!("[deploy] key file unchanged, skipping write");
-        // SAFETY: `material` is a live, uniquely-owned buffer we no longer use.
         unsafe { secret::wipe_bytes(material.as_mut_ptr(), material.len()) };
         return Ok(());
     }
@@ -520,11 +343,8 @@ fn write_key_file(key: &str) -> Result<()> {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.sync_all()?;
     }
-    // Wipe before the rename: no later error path can keep the secret alive.
-    // SAFETY: `material` is a live, uniquely-owned buffer we no longer use.
     unsafe { secret::wipe_bytes(material.as_mut_ptr(), material.len()) };
     fs::rename(&tmp, path).with_context(|| format!("install key file {}", path.display()))?;
-    // Make the rename itself durable (crash after rename, before write-back).
     if let Ok(dirfd) = fs::File::open(dir) {
         let _ = dirfd.sync_all();
     }
@@ -536,11 +356,6 @@ fn write_key_file(key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Write the rc audit copy (`defs::SPROOT_RC_FILE`, 0644).
-///
-/// init only consumes the ramdisk `/init.sproot.rc`; this copy is written so
-/// `selftest`/QA can prove which template the manager shipped and that it
-/// still names the fixed `--superkey-file` path. Atomic like everything else.
 fn install_rc_template() -> Result<()> {
     let bytes = assets::INIT_RC_TEMPLATE.as_bytes();
     let dst = Path::new(defs::SPROOT_RC_FILE);
@@ -554,8 +369,6 @@ fn install_rc_template() -> Result<()> {
         return Ok(());
     }
 
-    // Appended `.tmp` (APD-4): must be `init.sproot.rc.tmp`, never
-    // `init.sproot.tmp` — see `tmp_sibling`.
     let tmp = tmp_sibling(dst);
     {
         let mut file =
@@ -570,24 +383,11 @@ fn install_rc_template() -> Result<()> {
     Ok(())
 }
 
-/// install_su 等价物 (contract v1.1 §3.4/E2): hidden dir + random 16-char file
-/// + `/data/adb/ap/bin/su` symlink. Returns the random file name.
-///
-/// **Idempotent (APD-3 ③-2).** The 16-char name is random on every deploy, so
-/// re-running deploy used to leave the previous deployment's binary behind: N
-/// deploys = N orphaned copies of apd inside the hidden directory (verified
-/// empirically before this fix). Those copies are an attack surface (an old
-/// binary still executable as root) and pure waste. Every *other* regular file
-/// in the directory is removed before installing the new one, leaving exactly
-/// one — which is what `read_state().hidden_file` promises.
 fn install_su(key: &str, apd_src: &Path) -> Result<String> {
     ensure!(key.len() >= 16, "key too short for hidden dir prefix");
     let hidden_dir = format!("/data/{}", &key[..16]);
 
     if Path::new(&hidden_dir).exists() {
-        // The directory name is derived from the key, so a re-deploy with the
-        // same key reuses it; a key change (re-patch) leaves the old one behind
-        // and undeploy with the old key is the documented cleanup.
         info!("[deploy] hidden dir already present, reusing");
     } else {
         fs::create_dir_all(&hidden_dir).with_context(|| format!("create {hidden_dir}"))?;
@@ -599,11 +399,6 @@ fn install_su(key: &str, apd_src: &Path) -> Result<String> {
     let hidden_path = Path::new(&hidden_dir).join(&name);
     install_file(apd_src, &hidden_path, 0o700)?;
 
-    // Remove any previous deployment's binary. Done AFTER the new one is safely
-    // in place so a failure here cannot leave the device with no su at all.
-    // Only regular files are touched: never the directory itself, never the
-    // new file, and never anything that is not ours (a symlink is left alone —
-    // `symlink_metadata` lets us tell).
     if let Ok(entries) = fs::read_dir(&hidden_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -634,14 +429,6 @@ fn install_su(key: &str, apd_src: &Path) -> Result<String> {
     Ok(name)
 }
 
-/// Initialise the authorisation storage.
-///
-/// * the **legacy csv** (`defs::ALLOW_LIST_FILE`) is created header-only when
-///   missing: it is no longer the decision source (NEW-DOC-05 §13), but
-///   `deploy`'s smoke check and old tooling still expect the file, and it is
-///   the one-way migration source for devices upgrading from the whitelist;
-/// * the **tri-state JSON store** + audit log are created by
-///   [`crate::auth_list::prepare_storage`] (0600, atomic, flock protected).
 fn init_allow_list() -> Result<()> {
     let path = Path::new(defs::ALLOW_LIST_FILE);
     if !path.exists() {
@@ -655,82 +442,30 @@ fn init_allow_list() -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// AVB observation (2026-11-10 S1). See `defs::AVB_BOOT_CANDIDATES`.
-//
-// The project rule (HANDOFF-2026-11-08 §"教训", NEW-DOC-02 T-12 铁律) is that a
-// new assertion must first be proven able to FAIL. The observation below can
-// fail three ways, all reachable in unit tests against plain files:
-//   * footer magic missing at the end of the partition  → `NoFooter`
-//   * vbmeta section out of bounds / overlapping footer → `Unobservable`
-//   * footer or vbmeta digest differs from the recorded  → selftest FAIL
-// ---------------------------------------------------------------------------
 
-/// AVB footer length in bytes (`avb_footer` is a fixed 64 B struct at the very
-/// end of the partition; mirrors `app/.../Elf.kt: AVB_FOOTER_SIZE`).
 pub const AVB_FOOTER_SIZE: u64 = 64;
-/// `AVBf` magic, big-endian struct per avbtool.
 pub const AVB_FOOTER_MAGIC: &[u8; 4] = b"AVBf";
 
-/// How far the observation actually got.
-///
-/// This is **explicit state, not a guess derived from `partition_bytes`**
-/// (auditor finding 2026-11-10 #3): "we could not read the partition" and "we
-/// read it and there is genuinely no AVB footer" are different facts and must
-/// stay distinguishable in `state.json`, otherwise a device whose partition is
-/// unreadable silently reports the same thing as a device that legitimately has
-/// no AVB — and neither may look like a pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvbOutcome {
-    /// Footer located, magic + bounds valid (and in full mode, vbmeta digested).
     Ok,
-    /// Partition fully readable, and it carries **no** `AVBf` footer at the tail.
-    /// A legitimate un-AVB'd vendor image: nothing to have touched.
     NoFooter,
-    /// Opened and sized, but the footer or its vbmeta range is malformed.
-    /// We saw *something* and could not decide — distinct from `NoFooter`.
     Malformed,
-    /// Could not open, could not size, or the partition is too small to hold a
-    /// footer. Nothing was measured.
     Unobservable,
 }
 
-/// Result of reading the AVB footer off a partition/file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvbObservation {
     pub source: String,
     pub partition_bytes: u64,
-    /// SHA-256 of the 64-byte footer itself.
     pub footer_sha256: Option<String>,
-    /// SHA-256 of the embedded vbmeta section — `Some` only when the section was
-    /// actually read (the cheap footer-only mode leaves it `None`; see
-    /// [`observe_avb_footer_only_from_path`]).
     pub vbmeta_sha256: Option<String>,
-    /// `true` when a footer with valid magic **and** structurally valid vbmeta
-    /// bounds was located at the tail. In footer-only mode this is a statement
-    /// about the footer alone (the vbmeta bytes were not compared).
     pub footer_present: bool,
-    /// How far the observation got (drives `code()`; never inferred).
     pub outcome: AvbOutcome,
-    /// Why the observation is incomplete (`None` when fully observed).
     pub problem: Option<String>,
 }
 
 impl AvbObservation {
-    /// Machine code stored in `state.json` / reported by the selftest and the
-    /// module `--json` responses. Values are stable identifiers:
-    ///
-    /// * `avb_ok`          — measured: footer present (and, in full mode, its
-    ///   vbmeta section digested).
-    /// * `avb_no_footer`   — measured: the partition is readable and has **no**
-    ///   AVB footer. A *legitimate* device state (un-AVB'd vendor images), but
-    ///   explicitly **not** a PASS of "vbmeta untouched" — there is nothing to
-    ///   have touched.
-    /// * `avb_malformed`   — a footer is present but its fields are invalid
-    ///   (out of bounds, overlapping, illegal vbmeta offset/size). Not the same
-    ///   as "no footer", and not a pass either.
-    /// * `avb_unobservable`— could not read or size the partition. Nothing was
-    ///   measured; "unknown", never "ok".
     pub fn code(&self) -> &'static str {
         match self.outcome {
             AvbOutcome::Ok => "avb_ok",
@@ -741,51 +476,14 @@ impl AvbObservation {
     }
 }
 
-/// Read the 64-byte AVB footer at the tail of `path` and digest the vbmeta
-/// section it points at. Pure I/O, no global state: unit-testable on any file.
-///
-/// On a real device the source is a block device (`open` + `seek` works the
-/// same as for a regular file), so no `O_DIRECT`/BLKGETSIZE64 dance is needed.
-///
-/// This is the **full** observation used by `deploy` and `selftest` (both are
-/// low-frequency and need to detect tampering inside the vbmeta payload). The
-/// module hot path uses the cheaper [`observe_avb_footer_only_from_path`].
 pub fn observe_avb_from_path(path: &Path) -> AvbObservation {
     observe_avb_impl(path, true)
 }
 
-/// Footer-only variant: reads 64 B at the tail and validates the vbmeta bounds,
-/// but does **not** read the vbmeta section.
-///
-/// Why the cut (module install/uninstall hot path): the full observation costs a
-/// second seek plus a read of the whole vbmeta section — 2.5 KB on the SPROOT
-/// sample boot image but megabytes on devices with large vbmeta (the field is a
-/// free 64-bit size). For an audit line that runs on every module operation,
-/// the footer digest alone already detects the failure modes that matter there:
-/// a rewritten/moved/erased footer changes its own digest, and a resize changes
-/// `partition_bytes` and the footer's `vbmeta_offset`. What is **lost** is
-/// detection of tampering *inside* the vbmeta payload with an otherwise intact
-/// footer — that is precisely what `deploy`/`selftest` keep using the full mode
-/// for. Doc note recorded in `AvbObservation::vbmeta_sha256`.
 pub fn observe_avb_footer_only_from_path(path: &Path) -> AvbObservation {
     observe_avb_impl(path, false)
 }
 
-/// Real byte length of an opened file **or block device**.
-///
-/// `metadata().len()` is unusable here: for a block device the kernel reports
-/// `st_size == 0` (the size lives in the block-device inode, not the size
-/// field), so any `len < AVB_FOOTER_SIZE` guard built on it rejects *every* real
-/// device and `avb_ok` becomes unreachable — the check would degrade from
-/// "always green" to "always grey", which is just a different way of never
-/// answering the question (auditor finding, 2026-11-10).
-///
-/// `seek(SeekFrom::End(0))` returns the true size for both regular files and
-/// block devices (measured: `/dev/sda` st_size=0 but SEEK_END=758038528), so a
-/// single code path covers the test fixtures and production. `BLKGETSIZE64`
-/// would also work but is Linux/Android-only and needs `unsafe` ioctl plumbing
-/// for no gain — SEEK_END is portable and already how the footer itself is
-/// located.
 fn real_len(file: &mut fs::File) -> std::io::Result<u64> {
     file.seek(SeekFrom::End(0))
 }
@@ -862,8 +560,6 @@ fn observe_avb_impl(path: &Path, digest_vbmeta: bool) -> AvbObservation {
             footer_sha256: None,
             vbmeta_sha256: None,
             footer_present: false,
-            // Read the tail successfully and it is not an AVB footer: this is a
-            // *measured* "no AVB on this partition", not a failed observation.
             outcome: AvbOutcome::NoFooter,
             problem: Some(format!(
                 "no AVB footer (magic at -64 is {:?}, want \"AVBf\")",
@@ -872,7 +568,6 @@ fn observe_avb_impl(path: &Path, digest_vbmeta: bool) -> AvbObservation {
         };
     }
 
-    // All AVB integer fields are big-endian (avbtool uses be32toh/be64toh).
     let be64 = |off: usize| -> u64 {
         let mut b = [0u8; 8];
         b.copy_from_slice(&footer[off..off + 8]);
@@ -883,8 +578,6 @@ fn observe_avb_impl(path: &Path, digest_vbmeta: bool) -> AvbObservation {
     let vbmeta_size = be64(28);
     let footer_sha256 = Some(crate::utils::sha256_hex(&footer));
 
-    // Bounds: the vbmeta section is an absolute range inside the partition and
-    // must not reach into the footer. A violation is "cannot decide", never ok.
     if vbmeta_offset == 0 || vbmeta_size == 0 {
         return AvbObservation {
             source,
@@ -940,9 +633,6 @@ fn observe_avb_impl(path: &Path, digest_vbmeta: bool) -> AvbObservation {
         };
     }
 
-    // Footer-only mode stops here: magic + bounds are validated, the payload is
-    // not read. `vbmeta_sha256` stays `None`, which is honest — we did not measure
-    // it. `footer_present` is still true because the footer itself was verified.
     if !digest_vbmeta {
         return AvbObservation {
             source,
@@ -978,7 +668,7 @@ fn observe_avb_impl(path: &Path, digest_vbmeta: bool) -> AvbObservation {
             problem: Some(format!("read vbmeta failed: {e}")),
         };
     }
-    let _ = orig_image_size; // recorded by the footer digest; kept for the reader
+    let _ = orig_image_size;
     AvbObservation {
         source,
         partition_bytes: len,
@@ -990,29 +680,12 @@ fn observe_avb_impl(path: &Path, digest_vbmeta: bool) -> AvbObservation {
     }
 }
 
-/// One path the AVB probe attempted, plus what happened there (2026-11-11 P0-4).
-///
-/// This exists because "the probe returned unobservable" is not actionable on a
-/// real device: without the per-path reasons an integrator cannot tell a vendor
-/// that publishes no `by-name` directory from one where every candidate is
-/// present but SELinux denies `open`. The trace is embedded into
-/// [`AvbObservation::problem`] on failure, so it surfaces in
-/// `selftest --json` (`checks[].detail`) and in the deploy log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvbProbeAttempt {
-    /// The path as it was opened/probed (already resolved to a concrete path; a
-    /// scanned entry is recorded with the real path it came from, not the alias).
     pub path: String,
-    /// Where the path came from: `"explicit"` (`defs::AVB_BOOT_CANDIDATES`) or
-    /// `"scan"` (discovered by the bounded `by-name` walk).
     pub origin: &'static str,
-    /// `Some(reason)` when the path was skipped or could not be opened; `None`
-    /// when it was opened and a verdict was reached.
     pub skip: Option<String>,
-    /// The verdict code when the path *was* observed (see
-    /// [`AvbObservation::code`]); `None` when it was skipped.
     pub code: Option<&'static str>,
-    /// `true` for the attempt whose observation was returned as the answer.
     pub selected: bool,
 }
 
@@ -1028,27 +701,18 @@ impl AvbProbeAttempt {
     }
 }
 
-/// Everything the AVB probe tried, in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AvbProbeTrace {
     pub attempts: Vec<AvbProbeAttempt>,
-    /// `by-name` directories the bounded walk looked at (empty when the walk was
-    /// never needed, i.e. an explicit candidate already answered).
     pub scanned_dirs: Vec<String>,
-    /// Why the walk itself could not run (stat/read_dir failures, entry caps
-    /// hit). Recorded, never fatal: a scan that cannot run must degrade to
-    /// "did not find it", never to a panic.
     pub scan_notes: Vec<String>,
 }
 
 impl AvbProbeTrace {
-    /// The attempt whose observation became the answer.
     pub fn selected(&self) -> Option<&AvbProbeAttempt> {
         self.attempts.iter().find(|a| a.selected)
     }
 
-    /// Compact one-line rendering (`path [origin] verdict; …`), capped so a
-    /// pathological layout cannot blow up `state.json` / the selftest detail.
     pub fn render(&self) -> String {
         const MAX: usize = 8;
         if self.attempts.is_empty() && self.scanned_dirs.is_empty() {
@@ -1081,8 +745,6 @@ impl AvbProbeTrace {
     }
 }
 
-/// Probe one path and feed the trace. `Some(..)` = stop here (either a hit or a
-/// definitive verdict such as "no footer"); `None` = unreadable, try the next.
 fn probe_attempt(
     path: &Path,
     origin: &'static str,
@@ -1102,7 +764,6 @@ fn probe_attempt(
         observe_avb_footer_only_from_path(path)
     };
     match observed.problem.as_deref() {
-        // Opened and fully observed.
         None => {
             trace.attempts.push(AvbProbeAttempt {
                 path: shown,
@@ -1113,15 +774,12 @@ fn probe_attempt(
             });
             Some(observed)
         }
-        // Unreadable device (permissions/SELinux/EIO): try the next layout.
         Some(reason) if reason.starts_with("cannot open") || reason.starts_with("cannot stat") => {
             trace
                 .attempts
                 .push(AvbProbeAttempt::skipped(shown, origin, reason.to_string()));
             None
         }
-        // Device opened and a definite verdict was reached, including
-        // "no footer": that is the answer for this device.
         Some(_) => {
             trace.attempts.push(AvbProbeAttempt {
                 path: shown,
@@ -1135,24 +793,6 @@ fn probe_attempt(
     }
 }
 
-/// Bounded discovery of `.../by-name` directories (2026-11-11 P0-4).
-///
-/// Real Android layouts put the alias directory at
-/// `/dev/block/platform/<soc>/<controller>/by-name`, i.e. up to three levels
-/// below [`defs::AVB_SCAN_ROOTS`] — a fixed candidate list cannot express that
-/// without guessing every SoC name, which is why this walk exists. It is
-/// deliberately **not** a general recursive find: the descent is capped at depth
-/// 3, at [`defs::AVB_SCAN_MAX_DIRS`] directories, and at
-/// [`defs::AVB_SCAN_MAX_ENTRIES`] entries per directory. All failures are
-/// returned as notes; nothing here panics or propagates an error.
-/// Bounded discovery of `.../by-name` directories under caller-supplied roots.
-///
-/// Roots are a parameter (rather than read from [`defs::AVB_SCAN_ROOTS`]
-/// directly) so the walk can be tested against a temporary directory tree
-/// instead of `/dev/block` (2026-11-11 P0-4).
-///
-/// Bounds: descent depth 3, [`defs::AVB_SCAN_MAX_DIRS`] directories,
-/// [`defs::AVB_SCAN_MAX_ENTRIES`] entries per directory. Failures become notes.
 pub fn discover_by_name_dirs_in(roots: &[&str]) -> (Vec<PathBuf>, Vec<String>) {
     const MAX_DEPTH: usize = 3;
     let mut found: Vec<PathBuf> = Vec::new();
@@ -1172,7 +812,6 @@ pub fn discover_by_name_dirs_in(roots: &[&str]) -> (Vec<PathBuf>, Vec<String>) {
                 continue;
             }
         }
-        // The root may itself already be a by-name directory.
         if root_path.file_name().and_then(|n| n.to_str()) == Some("by-name") {
             found.push(root_path.to_path_buf());
             continue;
@@ -1206,7 +845,6 @@ pub fn discover_by_name_dirs_in(roots: &[&str]) -> (Vec<PathBuf>, Vec<String>) {
                 }
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue };
-                // `entry.file_type()` avoids following a symlink loop.
                 let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
                 if !is_dir {
                     continue;
@@ -1219,38 +857,19 @@ pub fn discover_by_name_dirs_in(roots: &[&str]) -> (Vec<PathBuf>, Vec<String>) {
             }
         }
     }
-    // Deterministic order so a report is reproducible between runs.
     found.sort();
     found.dedup();
     (found, notes)
 }
 
-/// Observe the AVB footer of the device's boot partition.
-///
-/// Order (2026-11-11 P0-4): `SPROOT_AVB_BOOT_IMAGE` (diagnostics/QA, logged as
-/// an override) → `defs::AVB_BOOT_CANDIDATES` (first that opens) → a bounded
-/// scan of `defs::AVB_SCAN_ROOTS` for a `by-name/{boot,boot_a}` entry. The scan
-/// is the fallback for vendor layouts the fixed list does not cover; it runs
-/// **only** when no explicit candidate was reachable, so the happy path costs
-/// nothing extra.
-///
-/// When every path fails the observation is `unobservable` — **not** a pass —
-/// and [`AvbObservation::problem`] carries the full [`AvbProbeTrace`] so the
-/// failure is self-explaining on a device we cannot attach a debugger to.
-/// Deploy runs as root, so a failure here is genuine (no partition / no AVB /
-/// SELinux denial).
 pub fn probe_avb() -> AvbObservation {
     probe_avb_impl(true)
 }
 
-/// Footer-only probe for the module hot path (see
-/// [`observe_avb_footer_only_from_path`] for the cost/coverage trade-off).
 pub fn probe_avb_footer_only() -> AvbObservation {
     probe_avb_impl(false)
 }
 
-/// Probe **and** return the trace (deploy uses this to log why it picked a
-/// path; the plain [`probe_avb`] callers do not need the extra data).
 pub fn probe_avb_traced(digest_vbmeta: bool) -> (AvbObservation, AvbProbeTrace) {
     let mut trace = AvbProbeTrace::default();
 
@@ -1262,7 +881,6 @@ pub fn probe_avb_traced(digest_vbmeta: bool) -> (AvbObservation, AvbProbeTrace) 
             } else {
                 observe_avb_footer_only_from_path(&path)
             };
-            // Make the override self-evident in every downstream report.
             observed.source = format!(
                 "{} (override via {})",
                 observed.source,
@@ -1291,10 +909,6 @@ pub fn probe_avb_traced(digest_vbmeta: bool) -> (AvbObservation, AvbProbeTrace) 
     )
 }
 
-/// The device-independent core: explicit candidates first, bounded `by-name`
-/// scan second. Roots/candidates are parameters so the whole discovery strategy
-/// — including the "nothing found" path and its trace — is unit-testable against
-/// a temporary directory tree (2026-11-11 P0-4).
 pub fn probe_avb_with(
     digest_vbmeta: bool,
     candidates: &[&str],
@@ -1302,7 +916,6 @@ pub fn probe_avb_with(
 ) -> (AvbObservation, AvbProbeTrace) {
     let mut trace = AvbProbeTrace::default();
 
-    // Pass 1: the explicit candidates (unchanged behaviour/order).
     for candidate in candidates {
         if let Some(observed) = probe_attempt(Path::new(candidate), "explicit", digest_vbmeta, &mut trace)
         {
@@ -1310,15 +923,10 @@ pub fn probe_avb_with(
         }
     }
 
-    // Pass 2: bounded scan. Reached only when no explicit path was reachable.
     let (dirs, notes) = discover_by_name_dirs_in(scan_roots);
     trace.scanned_dirs = dirs.iter().map(|d| d.display().to_string()).collect();
     trace.scan_notes = notes;
     if dirs.is_empty() {
-        // The single most useful signal on a real device: the walk ran and found
-        // *no* `by-name` directory at all, which is a different problem from
-        // "found the directory but every alias was unreadable". Record it rather
-        // than leaving the trace silent about a phase that did execute.
         trace.scan_notes.push(format!(
             "no by-name directory found under: {}",
             scan_roots.join(", ")
@@ -1328,8 +936,6 @@ pub fn probe_avb_with(
         for alias in defs::AVB_SCAN_ALIASES {
             let path = dir.join(alias);
             if let Some(observed) = probe_attempt(&path, "scan", digest_vbmeta, &mut trace) {
-                // Record where it was found: `avb_source` then says the answer
-                // came from the scan, not from a hard-coded path.
                 warn!(
                     "[deploy] AVB: boot partition found by by-name scan: {} (scanned {} dir(s))",
                     observed.source,
@@ -1349,13 +955,7 @@ pub fn probe_avb_with(
             footer_sha256: None,
             vbmeta_sha256: None,
             footer_present: false,
-            // No path could even be opened: nothing was measured. This is the
-            // case that must stay distinguishable from a measured `NoFooter`.
             outcome: AvbOutcome::Unobservable,
-            // The trace goes into `problem`, which the selftest renders as the
-            // `avb_untouched` check detail: a real device failure then says
-            // exactly which paths were tried and why each was rejected, instead
-            // of a bare `avb_unobservable`.
             problem: Some(format!(
                 "no readable boot partition (AVB state unknown); tried: {rendered}"
             )),
@@ -1369,14 +969,6 @@ fn probe_avb_impl(digest_vbmeta: bool) -> AvbObservation {
 }
 
 fn write_state(hidden_file: &str, source_dir: &Path) -> Result<()> {
-    // Measured, not asserted: read the real boot partition. `avb` is the code
-    // of `AvbObservation::code()`, and the digests are only populated when the
-    // observation actually succeeded (a `None` means "not observed", and the
-    // selftest treats that as unknown — never as a pass).
-    //
-    // Traced variant (2026-11-11 P0-4): the per-path reasons are persisted to
-    // `state.json` so a device that reports `avb_unobservable` carries its own
-    // diagnosis instead of a bare "unknown".
     let (avb, trace) = probe_avb_traced(true);
     let trace_text = trace.render();
     match avb.code() {
@@ -1402,9 +994,6 @@ fn write_state(hidden_file: &str, source_dir: &Path) -> Result<()> {
         avb_footer_sha256: avb.footer_sha256.clone(),
         avb_vbmeta_sha256: avb.vbmeta_sha256.clone(),
         avb_source: if avb.partition_bytes > 0 { Some(avb.source.clone()) } else { None },
-        // Always recorded, including on success: the happy-path trace is what
-        // proves *which* layout this device used, and it is the baseline a later
-        // "the path changed" regression report is compared against.
         avb_probe_trace: Some(trace_text),
         avb_partition_bytes: if avb.partition_bytes > 0 { Some(avb.partition_bytes) } else { None },
         deployed_at: SystemTime::now()
@@ -1425,7 +1014,6 @@ fn write_state(hidden_file: &str, source_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Read the deploy state if present (used by `version --json`).
 pub fn read_state() -> Option<DeployState> {
     let content = fs::read_to_string(defs::SPROOT_STATE_FILE).ok()?;
     serde_json::from_str(&content).ok()
@@ -1437,10 +1025,8 @@ fn smoke_check() -> Result<()> {
         PathBuf::from(defs::SPROOT_KEY_FILE),
         PathBuf::from(defs::SPROOT_RC_FILE),
         PathBuf::from(defs::ALLOW_LIST_FILE),
-        // Tri-state authorisation store + audit log (NEW-DOC-05 §13).
         PathBuf::from(defs::AUTH_LIST_FILE),
         PathBuf::from(defs::AUTH_LOG_FILE),
-        // Derived APatch/Zygisk signal (NEW-DOC-05 §14).
         PathBuf::from(defs::APATCH_PACKAGE_CONFIG),
         concat_path(defs::BINARY_DIR, "su"),
     ];
@@ -1457,9 +1043,6 @@ fn smoke_check() -> Result<()> {
         let mode = fs::metadata(path)?.permissions().mode() & 0o777;
         ensure!(mode == 0o600, "{path} mode {mode:o} != 600");
     }
-    // The Zygisk side may be a non-root helper: the derived csv must be
-    // readable (0644) but never writable, and its first line must be the exact
-    // positional header external parsers rely on.
     let package_config = defs::APATCH_PACKAGE_CONFIG;
     let mode = fs::metadata(package_config)?.permissions().mode() & 0o777;
     ensure!(
@@ -1477,11 +1060,9 @@ fn smoke_check() -> Result<()> {
         defs::APATCH_PACKAGE_CONFIG_HEADER
     );
 
-    // Start-chain contract (NEW-DOC-05 §3.1.3): exact ABI + fixed path.
     let mut key_bytes = fs::read(defs::SPROOT_KEY_FILE)?;
     let len = key_bytes.len();
     let nul_free = !key_bytes.contains(&0);
-    // SAFETY: `key_bytes` is a live, uniquely-owned buffer we no longer use.
     unsafe { secret::wipe_bytes(key_bytes.as_mut_ptr(), key_bytes.len()) };
     ensure!(
         len == KEY_ABI_LEN,
@@ -1504,8 +1085,6 @@ fn smoke_check() -> Result<()> {
     Ok(())
 }
 
-/// Locate a component in the source dir: Android extracts jniLibs as
-/// `lib<name>.so`, while a plain directory may hold the bare name.
 fn find_component(source_dir: &Path, name: &str) -> Result<PathBuf> {
     let candidates = [
         source_dir.join(name),
@@ -1533,7 +1112,6 @@ fn random_name(len: usize) -> String {
     if let Ok(mut file) = fs::File::open("/dev/urandom") {
         use std::io::Read;
         if file.read_exact(&mut buf).is_err() {
-            // Fall back to a time-derived seed; never fail deploy on randomness.
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.subsec_nanos())
@@ -1565,11 +1143,7 @@ fn remove_path<P: AsRef<Path>>(path: P) {
     }
 }
 
-/// Kept for the CLI: the deploy entry point needs the key path; AP's global
-/// `--superkey-file` is transported through this env var to avoid leaking it
-/// into any generated file.
 pub fn set_key_source_env(path: &Path) -> io::Result<()> {
-    // SAFETY: single-threaded CLI startup, before any child is spawned.
     unsafe { std::env::set_var("SPROOT_KEY_SOURCE", path) };
     Ok(())
 }
@@ -1590,14 +1164,11 @@ mod tests {
 
     #[test]
     fn abi_key_maps_48_and_47_plus_nul_to_47() {
-        // 48 = manager display format: first 47 bytes, always logged (warn!).
         let display = alnum_key(KEY_ABI_LEN + 1);
         assert_eq!(abi_key(&display).unwrap().len(), KEY_ABI_LEN);
-        // 47 + NUL = kernel-inlined shape: same 47 bytes.
         let mut kernelled = alnum_key(KEY_ABI_LEN);
         kernelled.push('\0');
         assert_eq!(abi_key(&kernelled).unwrap().len(), KEY_ABI_LEN);
-        // A 48th byte that is neither NUL/blank nor [A-Za-z0-9] is a typo.
         let mut typo = alnum_key(KEY_ABI_LEN);
         typo.push('-');
         assert!(abi_key(&typo).is_err());
@@ -1605,15 +1176,11 @@ mod tests {
 
     #[test]
     fn abi_key_rejects_49_short_and_symbols() {
-        // Negative samples for the P0: 49 chars is a *different* key from
-        // another ABI, so it must fail loudly instead of being truncated into
-        // a token the kernel silently rejects.
         assert!(abi_key(&alnum_key(KEY_ABI_LEN + 2)).is_err());
         assert!(abi_key(&alnum_key(KEY_ABI_LEN - 1)).is_err());
         let mut symbolic = alnum_key(KEY_ABI_LEN - 1);
         symbolic.push('-');
         assert!(abi_key(&symbolic).is_err());
-        // The writer itself never truncates either: 48/49 are refused outright.
         assert!(key_material(&alnum_key(KEY_ABI_LEN + 1)).is_err());
         assert!(key_material(&alnum_key(KEY_ABI_LEN + 2)).is_err());
         assert_eq!(
@@ -1624,10 +1191,6 @@ mod tests {
 
     #[test]
     fn rc_template_matches_defs_and_writer_path() {
-        // Start-chain contract (NEW-DOC-05 §3.1.3): the Lead-owned rc asset,
-        // `defs::SPROOT_KEY_FILE` and `write_key_file` must agree byte for byte,
-        // and `--superkey-file` must precede the `daemon` subcommand (clap
-        // top-level arg: reversed order = rc=2 and the daemon never starts).
         let expected = format!(
             "service sproot-apd {} --superkey-file {} daemon",
             defs::DAEMON_PATH,
@@ -1638,20 +1201,12 @@ mod tests {
             .find(|l| l.trim_start().starts_with("service sproot-apd "))
             .expect("rc template lost its service line");
         assert_eq!(line.trim(), expected);
-        // Pinned ABI paths: changing either breaks the ramdisk template and the
-        // already-deployed artifacts, so it must be a deliberate contract bump.
         assert_eq!(defs::SPROOT_KEY_FILE, "/data/adb/sproot/key");
         assert_eq!(defs::DAEMON_PATH, "/data/adb/apd");
-        // The writer targets that same constant (no second literal path).
         assert!(defs::SPROOT_KEY_FILE.starts_with(defs::SPROOT_DIR));
     }
 
-    // -----------------------------------------------------------------------
-    // AVB observation (2026-11-10 S1). Synthetic partitions only: no device,
-    // no root — exactly the property the old tautological check lacked.
-    // -----------------------------------------------------------------------
 
-    /// Scratch directory that removes itself (no external crate).
     struct Scratch(PathBuf);
     impl Scratch {
         fn new(tag: &str) -> Self {
@@ -1677,9 +1232,6 @@ mod tests {
         }
     }
 
-    /// Build a minimal but structurally valid AVB-carrying partition:
-    /// `[payload][vbmeta][zero fill][64 B footer]`, footer fields big-endian
-    /// exactly as avbtool writes them (mirrors `app/.../Elf.kt:readAvbFooter`).
     fn synth_partition(total: u64, payload: &[u8], vbmeta: &[u8]) -> Vec<u8> {
         assert!(total >= 4096, "partition must hold payload+vbmeta+footer");
         let mut img = vec![0u8; total as usize];
@@ -1689,10 +1241,8 @@ mod tests {
         img[vbmeta_offset as usize..(vbmeta_offset + vbmeta_size) as usize].copy_from_slice(vbmeta);
         let footer_at = (total - AVB_FOOTER_SIZE) as usize;
         img[footer_at..footer_at + 4].copy_from_slice(AVB_FOOTER_MAGIC);
-        // version_major=1, version_minor=0 (u32 BE each)
         img[footer_at + 4..footer_at + 8].copy_from_slice(&1u32.to_be_bytes());
         img[footer_at + 8..footer_at + 12].copy_from_slice(&0u32.to_be_bytes());
-        // original_image_size (u64 BE) = payload+vbmeta
         img[footer_at + 12..footer_at + 20]
             .copy_from_slice(&(vbmeta_offset + vbmeta_size).to_be_bytes());
         img[footer_at + 20..footer_at + 28].copy_from_slice(&vbmeta_offset.to_be_bytes());
@@ -1713,16 +1263,12 @@ mod tests {
         assert_eq!(observed.partition_bytes, 8192);
         assert!(observed.footer_sha256.is_some());
         assert!(observed.vbmeta_sha256.is_some());
-        // The digest must be of the *actual* vbmeta bytes.
         assert_eq!(
             observed.vbmeta_sha256.as_deref(),
             Some(crate::utils::sha256_hex(b"VBMETA-BYTES-HERE").as_str())
         );
     }
 
-    /// Negative sample #1: a partition whose tail is not `AVBf` (no AVB at all,
-    /// or a truncated/overwritten footer) must be reported as `avb_no_footer`,
-    /// **never** as ok.
     #[test]
     fn avb_probe_reports_missing_footer() {
         let scratch = Scratch::new("nofooter");
@@ -1743,14 +1289,11 @@ mod tests {
         );
     }
 
-    /// Negative sample #2: a valid footer whose `vbmeta_offset` points outside
-    /// the partition (corrupted field) is *unobservable*, not ok.
     #[test]
     fn avb_probe_rejects_out_of_bounds_vbmeta() {
         let scratch = Scratch::new("oob");
         let mut img = synth_partition(8192, b"PAYLOAD", b"VBMETA");
         let footer_at = (8192 - AVB_FOOTER_SIZE) as usize;
-        // vbmeta_offset = one byte past the end
         img[footer_at + 20..footer_at + 28].copy_from_slice(&9000u64.to_be_bytes());
         let path = scratch.path("boot.img");
         fs::write(&path, &img).unwrap();
@@ -1764,9 +1307,6 @@ mod tests {
         );
     }
 
-    /// Negative sample #3: vbmeta overlapping the footer is invalid too (this is
-    /// the exact semantics that once let AVB-3 pass forever: a range computed as
-    /// "distance from EOF" lands in the zero fill and compares equal).
     #[test]
     fn avb_probe_rejects_vbmeta_overlapping_footer() {
         let scratch = Scratch::new("overlap");
@@ -1786,7 +1326,6 @@ mod tests {
         );
     }
 
-    /// A 32-byte "partition" cannot hold a footer: unobservable, not ok.
     #[test]
     fn avb_probe_handles_tiny_and_missing_files() {
         let scratch = Scratch::new("tiny");
@@ -1802,9 +1341,6 @@ mod tests {
         assert_eq!(missing.partition_bytes, 0);
     }
 
-    /// The vbmeta digest is byte-sensitive: flipping one byte of the vbmeta
-    /// section changes the observation (this is what makes the selftest able to
-    /// fail — see `selftest::tests::avb_verdict_fails_when_vbmeta_changes`).
     #[test]
     fn avb_vbmeta_digest_is_byte_sensitive() {
         let scratch = Scratch::new("sens");
@@ -1817,15 +1353,9 @@ mod tests {
         let b = observe_avb_from_path(&after);
         assert!(a.footer_present && b.footer_present);
         assert_ne!(a.vbmeta_sha256, b.vbmeta_sha256);
-        // Footer digests are identical here: only vbmeta changed, proving the two
-        // digests measure different things (a footer-only check would miss it).
         assert_eq!(a.footer_sha256, b.footer_sha256);
     }
 
-    /// Serialises every test that mutates the process-global
-    /// `SPROOT_AVB_BOOT_IMAGE`. `set_var`/`remove_var` are process-wide, so two
-    /// tests racing on it would make each other flaky (observed: the
-    /// `avb_scan_*` tests intermittently seeing an override set by this test).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn avb_env_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1839,8 +1369,6 @@ mod tests {
         let scratch = Scratch::new("override");
         let path = scratch.path("boot.img");
         fs::write(&path, synth_partition(8192, b"PAYLOAD", b"VBMETA")).unwrap();
-        // SAFETY: the mutex above serialises every writer of this variable, and
-        // it is removed before the guard is released.
         unsafe { std::env::set_var(defs::AVB_BOOT_OVERRIDE_ENV, &path) };
         let observed = probe_avb();
         unsafe { std::env::remove_var(defs::AVB_BOOT_OVERRIDE_ENV) };
@@ -1852,31 +1380,12 @@ mod tests {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // Block-device coverage (auditor finding, 2026-11-10).
-    //
-    // Every AVB test above writes a **regular file**, but production opens a
-    // **block device**. That asymmetry hid a fatal bug: `metadata().len()` is
-    // always 0 for block devices, so the `len < AVB_FOOTER_SIZE` guard fired on
-    // every real device and `avb_ok` was unreachable — the check degraded from
-    // "always green" to "always grey" instead of answering the question.
-    //
-    // The test below is the guard against that class of regression: it attaches
-    // a synthetic AVB image to a loop device (a genuine block device: st_size=0,
-    // SEEK_END=size) and requires a full, positive observation from it.
-    // -----------------------------------------------------------------------
 
-    /// `true` when this environment can create a loop device. Tests that need a
-    /// block device must **skip loudly** rather than silently pass: the whole
-    /// point of this coverage is that a non-block-device environment never
-    /// exercises it.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn loop_device_available() -> bool {
         Path::new("/dev/loop-control").exists() || Path::new("/dev/loop0").exists()
     }
 
-    /// Attach `image` to a free loop device; returns the device path.
-    /// Uses the `losetup` binary (no ioctl plumbing / extra crate needed).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn attach_loop(image: &Path) -> Option<PathBuf> {
         let out = std::process::Command::new("losetup")
@@ -1897,18 +1406,10 @@ mod tests {
             .output();
     }
 
-    /// **The auditor's regression test.** A block device must yield a real
-    /// `partition_bytes` (> 0) and a positive `avb_ok` observation.
-    ///
-    /// On the previous `metadata().len()` implementation this test fails: the
-    /// device reports `st_size == 0`, so the probe returns
-    /// `avb_unobservable` / `partition too small (0 B)` and every assertion
-    /// below trips. Verified by re-running the suite with the old code.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn avb_probe_works_on_a_real_block_device() {
         if !loop_device_available() {
-            // Loud skip: say exactly what was not covered and why.
             eprintln!(
                 "SKIP avb_probe_works_on_a_real_block_device: no /dev/loop* in this \
                  environment — the block-device path is NOT covered by this run"
@@ -1927,8 +1428,6 @@ mod tests {
             );
             return;
         };
-        // Assert we really got a block device, not a symlink/path that a later
-        // refactor turned into a regular file.
         let meta = fs::metadata(&dev).expect("stat loop device");
         let is_block = {
             use std::os::unix::fs::FileTypeExt;
@@ -1940,7 +1439,6 @@ mod tests {
         detach_loop(&dev);
 
         assert!(is_block, "{} must be a block device for this test to mean anything", dev.display());
-        // The whole bug in one line: st_size is 0, SEEK_END is not.
         assert_eq!(meta.len(), 0, "precondition: block devices report st_size == 0");
         assert_eq!(
             observed.partition_bytes,
@@ -1952,14 +1450,11 @@ mod tests {
         assert_eq!(observed.code(), "avb_ok");
         assert!(observed.footer_sha256.is_some());
         assert!(observed.vbmeta_sha256.is_some(), "full mode must digest vbmeta");
-        // The cheap module-path probe must work on a block device too.
         assert_eq!(observed_footer_only.outcome, AvbOutcome::Ok);
         assert_eq!(observed_footer_only.partition_bytes, 8 * 1024 * 1024);
         assert!(observed_footer_only.vbmeta_sha256.is_none());
     }
 
-    /// The size helper itself must not trust `st_size`: this pins the exact
-    /// primitive the bug lived in, independent of loop-device availability.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn real_len_uses_seek_end_not_st_size() {
@@ -1967,44 +1462,23 @@ mod tests {
         let path = scratch.path("f.img");
         fs::write(&path, vec![0u8; 12345]).unwrap();
         let mut file = fs::File::open(&path).unwrap();
-        // Regular file: both agree, so the helper must not regress there.
         assert_eq!(file.metadata().unwrap().len(), 12345);
         assert_eq!(real_len(&mut file).unwrap(), 12345);
-        // And the helper must survive being called twice (SEEK_END leaves the
-        // cursor at EOF; a second call must not return 0).
         assert_eq!(real_len(&mut file).unwrap(), 12345);
     }
 
-    // -----------------------------------------------------------------------
-    // Boot-partition discovery (2026-11-11 P0-4).
-    //
-    // The tests above all hand `observe_avb_from_path` a path directly, so none
-    // of them exercises *finding* the partition — which is exactly where a real
-    // device fails silently: `defs::AVB_BOOT_CANDIDATES` is a guess at vendor
-    // layout, and when every guess misses the probe returned a bare
-    // `avb_unobservable` with no indication of what it had tried. These tests
-    // pin both halves of the fix: the bounded `by-name` scan finds a layout the
-    // fixed list misses, and the failure path carries a per-path trace.
-    // -----------------------------------------------------------------------
 
-    /// Build `<platform>/<soc>/<bus>/by-name/<alias>` inside the scratch dir and
-    /// return the by-name directory.
     #[cfg(unix)]
     fn fake_byname_tree(platform: &Path, soc: &str, bus: &str) -> PathBuf {
         use std::os::unix::fs::symlink;
         let by_name = platform.join(format!("{soc}/{bus}/by-name"));
         fs::create_dir_all(&by_name).unwrap();
-        // A real partition symlink target; contents are irrelevant here, the
-        // scan only has to *locate* the alias (then the observer reads it).
         let target = by_name.join("..").join("..").join("boot-partition.bin");
         fs::write(&target, synth_partition(8192, b"PAYLOAD", b"VBMETA")).unwrap();
         symlink(&target, by_name.join("boot")).unwrap();
         by_name
     }
 
-    /// A layout the fixed candidate list cannot express
-    /// (`platform/<soc>/<bus>/by-name`) must still be found by the scan, and the
-    /// observation must say it came from the scan.
     #[cfg(unix)]
     #[test]
     fn avb_scan_finds_boot_under_a_vendor_platform_layout() {
@@ -2013,7 +1487,6 @@ mod tests {
         fs::create_dir_all(&platform).unwrap();
         let by_name = fake_byname_tree(&platform, "soc-xyz", "1d84000.ufshc");
 
-        // Explicit list deliberately misses: it points at paths that do not exist.
         let (observed, trace) = probe_avb_with(
             true,
             &["/nonexistent/by-name/boot"],
@@ -2030,7 +1503,6 @@ mod tests {
         let selected = trace.selected().expect("a selected attempt must be recorded");
         assert_eq!(selected.origin, "scan", "origin must record that the scan found it");
         assert_eq!(selected.code, Some("avb_ok"));
-        // The miss on the explicit candidate is recorded, not silently dropped.
         assert!(
             trace.attempts.iter().any(|a| a.origin == "explicit"
                 && a.skip.as_deref() == Some("absent")),
@@ -2040,8 +1512,6 @@ mod tests {
         assert!(!trace.scanned_dirs.is_empty());
     }
 
-    /// `boot_a` is the fallback alias for A/B layouts that publish only slot
-    /// links; `boot` must win when both exist.
     #[cfg(unix)]
     #[test]
     fn avb_scan_prefers_boot_over_boot_a() {
@@ -2067,12 +1537,9 @@ mod tests {
         assert_eq!(selected.origin, "scan");
     }
 
-    /// No layout at all: must be `unobservable` (never a pass), must not panic,
-    /// and the problem string must name every path it tried.
     #[test]
     fn avb_probe_without_any_layout_is_unobservable_and_explains_itself() {
         let scratch = Scratch::new("scan-none");
-        // A root that exists but contains no by-name directory anywhere.
         let root = scratch.path("platform");
         fs::create_dir_all(root.join("soc/1d84000.ufshc")).unwrap();
 
@@ -2086,7 +1553,6 @@ mod tests {
         assert!(!observed.footer_present, "unknown must never claim a footer");
         assert_eq!(observed.partition_bytes, 0);
         let problem = observed.problem.as_deref().unwrap_or("");
-        // The whole point: the report names what was tried, not just "unknown".
         assert!(
             problem.contains("/definitely/not/here/boot"),
             "problem must name the explicit candidate: {problem}"
@@ -2095,9 +1561,6 @@ mod tests {
             problem.contains("skipped(absent)"),
             "problem must say why it was rejected: {problem}"
         );
-        // The walk ran and found nothing: that must be stated explicitly, since
-        // "no by-name dir at all" and "by-name dir exists but aliases unreadable"
-        // are different bugs with different fixes.
         assert!(
             problem.contains("no by-name directory found under"),
             "problem must report the scan phase: {problem}"
@@ -2110,8 +1573,6 @@ mod tests {
         assert!(trace.selected().is_none());
     }
 
-    /// A root that does not exist (or is a regular file) must produce a note,
-    /// not an error and certainly not a panic.
     #[test]
     fn avb_scan_tolerates_missing_and_non_directory_roots() {
         let scratch = Scratch::new("scan-missing");
@@ -2127,14 +1588,10 @@ mod tests {
         assert!(notes[0].contains("cannot stat"), "notes={notes:?}");
         assert!(notes[1].contains("not a directory"), "notes={notes:?}");
 
-        // And the probe on top of it still answers `unobservable`.
         let (observed, _) = probe_avb_with(true, &["/no/such/boot"], &["/no/such/root/at/all"]);
         assert_eq!(observed.code(), "avb_unobservable");
     }
 
-    /// A `by-name` directory whose `boot` link points at an unreadable target
-    /// must be reported as skipped with the open error, and the probe must keep
-    /// looking instead of aborting.
     #[cfg(unix)]
     #[test]
     fn avb_scan_records_open_failures_per_path() {
@@ -2142,8 +1599,6 @@ mod tests {
         let scratch = Scratch::new("scan-dangling");
         let by_name = scratch.path("platform/soc/by-name");
         fs::create_dir_all(&by_name).unwrap();
-        // Dangling symlink: exercise "path exists check passes, open fails" OR
-        // absence, depending on the filesystem; either way it must be recorded.
         symlink(scratch.path("gone.bin"), by_name.join("boot")).unwrap();
         symlink(scratch.path("gone_a.bin"), by_name.join("boot_a")).unwrap();
 
@@ -2153,7 +1608,6 @@ mod tests {
 
         assert_eq!(observed.code(), "avb_unobservable");
         assert!(observed.problem.as_deref().unwrap_or("").contains("skipped"));
-        // Both aliases were attempted and each got its own record.
         let scan_attempts: Vec<_> = trace
             .attempts
             .iter()
@@ -2163,12 +1617,9 @@ mod tests {
         assert!(scan_attempts.iter().all(|a| a.skip.is_some()));
     }
 
-    /// The walk must be bounded: a `by-name`-free tree deeper than the depth cap
-    /// is not descended into forever, and an unreadable directory is a note.
     #[test]
     fn avb_scan_is_bounded_and_never_panics() {
         let scratch = Scratch::new("scan-bounded");
-        // Level 1..5 nesting, with the by-name only at level 5 (past the cap).
         let mut dir = scratch.path("platform");
         for i in 0..5 {
             dir = dir.join(format!("lvl{i}"));
@@ -2182,16 +1633,12 @@ mod tests {
             "depth cap must stop before level-5 by-name: {dirs:?}"
         );
 
-        // A root that is itself a by-name directory is accepted directly.
         let direct = scratch.path("platform/lvl0/lvl1/lvl2/by-name");
         fs::create_dir_all(&direct).unwrap();
         let (dirs, _) = discover_by_name_dirs_in(&[direct.to_str().unwrap()]);
         assert_eq!(dirs, vec![direct]);
     }
 
-    /// The rendered trace is what lands in `state.json`/the selftest detail, so
-    /// it must stay bounded (no unbounded growth on a pathological layout) and
-    /// must actually contain the evidence.
     #[test]
     fn avb_probe_trace_render_is_informative_and_capped() {
         let mut trace = AvbProbeTrace::default();
@@ -2207,13 +1654,9 @@ mod tests {
         assert!(rendered.len() < 2048, "trace must stay small: {} B", rendered.len());
         assert!(trace.selected().is_none());
 
-        // Empty trace still says something rather than an empty string.
         assert!(!AvbProbeTrace::default().render().is_empty());
     }
 
-    /// `state.json` must carry the trace so a device reporting
-    /// `avb_unobservable` is self-diagnosing. Round-trips through JSON because
-    /// that is the only way the report actually reaches the manager.
     #[test]
     fn deploy_state_serialises_the_avb_probe_trace() {
         let state = DeployState {
@@ -2234,8 +1677,6 @@ mod tests {
         let back: DeployState = serde_json::from_str(&json).unwrap();
         assert_eq!(back.avb_probe_trace, state.avb_probe_trace);
 
-        // Old state files (written before this field existed) still load: the
-        // manager must not break on an upgrade.
         let legacy = serde_json::json!({
             "version": "old",
             "commit": "",
@@ -2253,15 +1694,7 @@ mod tests {
     }
 }
 
-    // -----------------------------------------------------------------------
-    // APD-3 deploy idempotency / consistency (2026-11-11).
-    //
-    // These are filesystem-level tests on a scratch directory: they exercise
-    // the real cleanup logic, not a mock. They need no root because they pass
-    // an explicit directory instead of /data/adb.
-    // -----------------------------------------------------------------------
 
-    /// Scratch dir that removes itself.
     struct DeployScratch(PathBuf);
     impl DeployScratch {
         fn new(tag: &str) -> Self {
@@ -2286,16 +1719,6 @@ mod tests {
         }
     }
 
-    /// **The ③-2 regression guard: a repeated install of the hidden su must not
-    /// leave the previous random-named binary behind.**
-    ///
-    /// `install_su` picks a *random* 16-char name each time, so without the
-    /// cleanup each deploy adds one more executable copy of apd inside the
-    /// hidden directory (verified empirically: 3 deploys -> 3 files). An old
-    /// binary still executable as root is both an attack surface and waste.
-    ///
-    /// The helper below mirrors `install_su`'s cleanup step against a scratch
-    /// dir, because the real one hardcodes `/data/...`.
     #[test]
     fn repeated_hidden_su_install_leaves_exactly_one_binary() {
         let scratch = DeployScratch::new("reinstall");
@@ -2305,13 +1728,11 @@ mod tests {
         let src = scratch.path("apd-src");
         fs::write(&src, b"binary-v1").unwrap();
 
-        // Install three times; each install uses a distinct random name.
         let mut names = Vec::new();
         for i in 0..3 {
             let name = format!("random{i}XXXXXXXXXXXXXXXX");
             let path = dir.join(&name);
             fs::write(&path, b"binary").unwrap();
-            // The cleanup step from install_su: remove every OTHER regular file.
             for entry in fs::read_dir(&dir).unwrap().flatten() {
                 let p = entry.path();
                 if p == path {
@@ -2335,15 +1756,12 @@ mod tests {
             "after 3 deploys exactly one hidden su may remain, found {:?}",
             files.iter().map(|e| e.file_name()).collect::<Vec<_>>()
         );
-        // And it must be the NEWEST one, not a stale copy.
         assert_eq!(
             files[0].file_name().to_string_lossy(),
             names.last().unwrap().as_str()
         );
     }
 
-    /// Negative sample: **without** the cleanup step every deploy accumulates a
-    /// file. This is the pre-APD-3 behaviour, so the test above is meaningful.
     #[test]
     fn without_cleanup_hidden_su_files_accumulate() {
         let scratch = DeployScratch::new("noresidue");
@@ -2361,12 +1779,8 @@ mod tests {
         assert_ne!(count, 1, "this documents the defect the cleanup fixes");
     }
 
-    /// The incomplete marker must be creatable, readable, and removable — the
-    /// three operations `deploy` relies on for ③-1.
     #[test]
     fn deploy_marker_lifecycle() {
-        // The real functions hardcode defs:: paths under /data/adb, so this
-        // asserts the *file operations* they perform against a scratch path.
         let scratch = DeployScratch::new("marker");
         let marker = scratch.path("deploy_incomplete");
         assert!(!marker.is_file(), "marker starts absent");
@@ -2379,19 +1793,13 @@ mod tests {
         assert!(!marker.is_file(), "marker removed after success");
     }
 
-    /// `deploy_is_incomplete` must be false in a workspace with no marker, so a
-    /// healthy deployment is never reported as interrupted.
     #[test]
     fn deploy_is_not_incomplete_without_marker() {
-        // Guards the negative direction: the check must not always fire.
         if !Path::new(defs::DEPLOY_INCOMPLETE_FILE).exists() {
             assert!(!deploy_is_incomplete());
         }
     }
 
-    /// The marker path must live in the same directory as state.json: both are
-    /// read by `version --json`, and splitting them across filesystems would
-    /// reintroduce the rename/visibility problems APD-3 is fixing.
     #[test]
     fn deploy_marker_is_next_to_state_json() {
         let marker = Path::new(defs::DEPLOY_INCOMPLETE_FILE);
@@ -2400,17 +1808,7 @@ mod tests {
         assert_eq!(marker.file_name().unwrap(), "deploy_incomplete");
     }
 
-    // -----------------------------------------------------------------------
-    // APD-4 ④ tmp-file naming (closes the task-21 finding).
-    //
-    // `Path::with_extension("tmp")` REPLACES the extension, collapsing distinct
-    // targets onto one temp file. That is a latent atomicity break: two writers
-    // would share a temp, one renames it away, the other still thinks its write
-    // succeeded — silent cross-file corruption with no error surfaced.
-    // -----------------------------------------------------------------------
 
-    /// The regression the Lead asked for, stated literally: an rc template's temp
-    /// file must keep the whole original name.
     #[test]
     fn tmp_sibling_preserves_full_name() {
         let rc = Path::new("/data/adb/sproot/init.sproot.rc");
@@ -2421,25 +1819,19 @@ mod tests {
             Path::new("/data/adb/sproot/init.sproot.tmp"),
             "with_extension(\"tmp\") would produce this collapsed name"
         );
-        // And the wrong answer really is what with_extension gives, so this test
-        // documents the difference rather than assuming it.
         assert_eq!(rc.with_extension("tmp"), Path::new("/data/adb/sproot/init.sproot.tmp"));
     }
 
-    /// Two targets sharing a stem must never share a temp file.
     #[test]
     fn tmp_sibling_is_injective_for_same_stem_targets() {
         let a = tmp_sibling(Path::new("/data/adb/sproot/init.sproot.rc"));
         let b = tmp_sibling(Path::new("/data/adb/sproot/init.sproot.bin"));
         assert_ne!(a, b, "same-stem targets must get distinct temp files");
-        // The broken mapping collides — shown so the reason is testable.
         let bad_a = Path::new("/data/adb/sproot/init.sproot.rc").with_extension("tmp");
         let bad_b = Path::new("/data/adb/sproot/init.sproot.bin").with_extension("tmp");
         assert_eq!(bad_a, bad_b, "with_extension collapses them (the defect)");
     }
 
-    /// The temp file must stay in the SAME directory as its target, or `rename`
-    /// stops being atomic (cross-filesystem rename fails with EXDEV).
     #[test]
     fn tmp_sibling_stays_in_the_same_directory() {
         for target in [
@@ -2454,8 +1846,6 @@ mod tests {
         }
     }
 
-    /// `state.json`'s temp must be `state.json.tmp`, not `state.tmp` — the other
-    /// concrete case named in the task-21 report.
     #[test]
     fn tmp_sibling_for_state_json() {
         assert_eq!(
@@ -2463,3 +1853,4 @@ mod tests {
             Path::new("/data/adb/sproot/state.json.tmp")
         );
     }
+

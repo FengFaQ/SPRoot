@@ -1,7 +1,3 @@
-//! Stub used when the `resetprop` feature is disabled (license-clean build).
-//!
-//! Never fails silently: the CLI subcommand and internal callers get an explicit
-//! error explaining why the capability is absent.
 
 use anyhow::{Result, bail};
 
@@ -26,3 +22,4 @@ pub fn load_system_prop_file(_path: &std::path::Path) -> Result<()> {
 pub fn set_prop(_name: &str, _value: &str) -> Result<()> {
     bail!("resetprop support is disabled in this license-clean build")
 }
+

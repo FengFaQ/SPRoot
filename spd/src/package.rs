@@ -1,14 +1,3 @@
-//! Authorisation-table CSV I/O for SPRoot (contract v1.1 §3.2/§3.3, E4).
-//!
-//! One file, six columns: `pkg,exclude,allow,uid,to_uid,sctx`. The v1.0
-//! `exclude_list` side file is deliberately not implemented (E4): `exclude` is
-//! a row field, so "excluded" = `exclude == 1` on the matching row.
-//!
-//! Consistency model:
-//! * every writer takes an exclusive `flock` on [`defs::ALLOW_LIST_LOCK_FILE`];
-//! * writes are tmp-file + rename, so readers never see a torn generation;
-//! * a torn read (parse failure) must never be committed as an empty table —
-//!   the callers (`auth_list`) keep the historical fail-open/fuse semantics.
 
 use std::{
     fs::{File, OpenOptions},
@@ -61,10 +50,6 @@ fn is_blank_record(record: &csv::StringRecord) -> bool {
     record.iter().all(|f| f.trim().is_empty())
 }
 
-/// Read + validate the table (5 attempts, 1s apart, so a concurrent rename is
-/// tolerated). `valid == false` means the file must not be rewritten from this
-/// snapshot — callers decide between "abort rewrite" (refresh) and "deny"
-/// (auth decision).
 pub fn read_ap_package_config_validated() -> PackageConfigRead {
     let max_retry = 5;
     for _ in 0..max_retry {
@@ -77,9 +62,6 @@ pub fn read_ap_package_config_validated() -> PackageConfigRead {
             }
         };
 
-        // has_headers(false): the manager and AP both emit a header line, but a
-        // headerless file left by an older tool must not silently swallow its
-        // first grant row; parse every row and skip the header by content.
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(false)
             .trim(csv::Trim::All)
@@ -137,11 +119,6 @@ pub fn read_ap_package_config() -> Vec<PackageConfig> {
     read_ap_package_config_validated().configs
 }
 
-/// Commit a table generation: tmp file in the same directory, fsync, rename.
-/// The caller must already hold the write lock (see [`ConfigLock`]).
-///
-/// Legacy csv path: unused since the tri-state JSON store became authoritative
-/// (NEW-DOC-05 §13); kept for the one-way migration record.
 #[allow(dead_code)]
 pub fn write_ap_package_config(package_configs: &[PackageConfig]) -> io::Result<()> {
     let max_retry = 5;
@@ -155,8 +132,6 @@ pub fn write_ap_package_config(package_configs: &[PackageConfig]) -> io::Result<
                 continue;
             }
         };
-        // 0600: the table holds package names and uid mappings only, but the
-        // daemon owns it and no other component needs to read it.
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
 
         let mut writer = csv::WriterBuilder::new()
@@ -205,21 +180,11 @@ pub fn write_ap_package_config(package_configs: &[PackageConfig]) -> io::Result<
     Err(io::Error::other("Failed after max retries"))
 }
 
-/// Exclusive advisory lock over the whole read-modify-write cycle.
-///
-/// `flock` (not POSIX record locks) is used so that the daemon, the
-/// uid-listener thread and the `auth` CLI serialise on the same inode and the
-/// lock is released automatically when the fd is closed (no stale-lock file
-/// problem). Blocking acquire with a bounded retry loop keeps a hung writer
-/// from wedging boot; the fallback is "proceed unlocked" only for reads.
 pub struct ConfigLock {
     _file: Option<File>,
 }
 
 impl ConfigLock {
-    /// Take the lock, blocking. Returns a guard even if the lock file cannot be
-    /// opened (best effort, matching the historical "proceed unlocked" warning
-    /// semantics) — the atomic rename still keeps readers consistent.
     pub fn acquire() -> ConfigLock {
         let file = match OpenOptions::new()
             .create(true)
@@ -247,7 +212,6 @@ impl ConfigLock {
 
 impl Drop for ConfigLock {
     fn drop(&mut self) {
-        // Closing the fd releases the flock; explicit unlock keeps intent clear.
         if let Some(file) = &self._file {
             unsafe {
                 libc::flock(file.as_raw_fd(), libc::LOCK_UN);
@@ -256,12 +220,6 @@ impl Drop for ConfigLock {
     }
 }
 
-/// Parse `/data/system/packages.list` into `(package, uid)` pairs.
-///
-/// Returns `None` when the file is missing, unreadable or has no parsable
-/// entry: an empty list is almost certainly a torn read (PackageManager
-/// rewrites it via tmp+rename), so callers must **not** prune grants against
-/// `None` (same fuse as the historical csv sync).
 pub fn read_system_packages() -> Option<Vec<(String, i32)>> {
     let lines = read_lines("/data/system/packages.list").ok()?;
     let mut packages = Vec::new();
@@ -291,14 +249,6 @@ where
     File::open(filename).map(|file| io::BufReader::new(file).lines())
 }
 
-/// Prune rows of uninstalled packages and refresh uids from the system package
-/// list. **Caller must hold a [`ConfigLock`]** (this variant neither locks nor
-/// logs beyond warnings).
-///
-/// Legacy csv path: since the tri-state upgrade (NEW-DOC-05 §13) the
-/// authoritative table is the JSON store and the csv is only a one-way
-/// migration source, so nothing calls this anymore. Kept for audit and for
-/// tools that still read the old format.
 #[allow(dead_code)]
 pub fn synchronize_package_uid_locked() -> io::Result<()> {
     info!("[synchronize_package_uid] Start synchronizing allow list with system packages...");
@@ -307,9 +257,6 @@ pub fn synchronize_package_uid_locked() -> io::Result<()> {
     for _ in 0..max_retry {
         match read_lines("/data/system/packages.list") {
             Ok(lines) => {
-                // Skip bad lines instead of `map_while(Result::ok)`: truncating
-                // at the first error would drop the tail of the list and the
-                // retain() below would then revoke grants for those packages.
                 #[allow(clippy::lines_filter_map_ok)]
                 let lines: Vec<_> = lines.filter_map(|line| line.ok()).collect();
 
@@ -319,10 +266,6 @@ pub fn synchronize_package_uid_locked() -> io::Result<()> {
                     .map(|pkg| pkg.to_string())
                     .collect();
 
-                // An empty/blank packages.list is almost certainly a torn read
-                // (PackageManager rewrites it via .tmp + rename) rather than a
-                // device with no packages. Retaining against it would wipe
-                // every persisted grant, so refuse to sync in that case.
                 if system_packages.is_empty() {
                     warn!(
                         "[synchronize_package_uid] packages.list has no parsable entries, aborting sync"
@@ -330,8 +273,6 @@ pub fn synchronize_package_uid_locked() -> io::Result<()> {
                     return Err(io::Error::other("packages.list is empty"));
                 }
 
-                // A torn allow_list read must fail-open: syncing (and
-                // persisting) against an empty snapshot would drop grants.
                 let read = read_ap_package_config_validated();
                 if !read.valid {
                     warn!("[synchronize_package_uid] allow_list unreadable, skipping sync");
@@ -391,12 +332,9 @@ pub fn synchronize_package_uid_locked() -> io::Result<()> {
     Err(io::Error::other("Failed after max retries"))
 }
 
-/// Public wrapper: takes the write lock, then prunes/updates the table.
-///
-/// Legacy csv path (see [`synchronize_package_uid_locked`]); unused since the
-/// tri-state JSON store became authoritative.
 #[allow(dead_code)]
 pub fn synchronize_package_uid() -> io::Result<()> {
     let _lock = ConfigLock::acquire();
     synchronize_package_uid_locked()
 }
+

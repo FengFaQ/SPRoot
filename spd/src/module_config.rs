@@ -11,12 +11,11 @@ use log::{debug, warn};
 use crate::{defs, utils::ensure_dir_exists};
 
 #[allow(clippy::unreadable_literal)]
-const MODULE_CONFIG_MAGIC: u32 = 0x4150544D; // "APTM"
+const MODULE_CONFIG_MAGIC: u32 = 0x4150544D;
 const MODULE_CONFIG_VERSION: u32 = 1;
 
-// Validation limits
 pub const MAX_CONFIG_KEY_LEN: usize = 256;
-pub const MAX_CONFIG_VALUE_LEN: usize = 1024 * 1024; // 1MB
+pub const MAX_CONFIG_VALUE_LEN: usize = 1024 * 1024;
 pub const MAX_CONFIG_COUNT: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,11 +33,6 @@ impl ConfigType {
     }
 }
 
-/// Validate config key
-/// Uses the same validation rules as module_id: ^[a-zA-Z][a-zA-Z0-9._-]+$
-/// - Must start with a letter (a-zA-Z)
-/// - Followed by one or more alphanumeric, dot, underscore, or hyphen characters
-/// - Minimum length: 2 characters
 pub fn validate_config_key(key: &str) -> Result<()> {
     if key.is_empty() {
         bail!("Config key cannot be empty");
@@ -51,7 +45,6 @@ pub fn validate_config_key(key: &str) -> Result<()> {
         );
     }
 
-    // Use same pattern as module_id for consistency
     let re = regex_lite::Regex::new(r"^[a-zA-Z][a-zA-Z0-9._-]+$")?;
     if !re.is_match(key) {
         bail!("Invalid config key: '{key}'. Must match /^[a-zA-Z][a-zA-Z0-9._-]+$/");
@@ -60,9 +53,6 @@ pub fn validate_config_key(key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate config value
-/// Only enforces maximum length - no character restrictions
-/// Values are stored in binary format with length prefix, so any UTF-8 data is safe
 pub fn validate_config_value(value: &str) -> Result<()> {
     if value.len() > MAX_CONFIG_VALUE_LEN {
         bail!(
@@ -72,11 +62,9 @@ pub fn validate_config_value(value: &str) -> Result<()> {
         );
     }
 
-    // No character restrictions - binary storage format handles all UTF-8 safely
     Ok(())
 }
 
-/// Validate config count
 fn validate_config_count(config: &HashMap<String, String>) -> Result<()> {
     if config.len() > MAX_CONFIG_COUNT {
         bail!(
@@ -87,16 +75,6 @@ fn validate_config_count(config: &HashMap<String, String>) -> Result<()> {
     Ok(())
 }
 
-/// Validate a module id used as a config directory name (BUG-APD-10, 2026-11-12).
-///
-/// Same rule as module_config keys and the zip `module.prop` id
-/// (module.rs: `^[a-zA-Z][a-zA-Z0-9._-]+$`): the id becomes a path component
-/// under [`MODULE_CONFIG_DIR`], so a traversal-shaped input (`../x`, `a/b`,
-/// absolute paths) must be rejected at this trust boundary instead of being
-/// spliced into an arbitrary `/data/adb/...` location.
-///
-/// Note `.`/`..` are rejected by the regex itself (it requires a letter first),
-/// so both `internal.`-prefixed and raw module ids are safe once validated.
 pub fn validate_module_id(module_id: &str) -> Result<()> {
     if module_id.is_empty() {
         bail!("Module id cannot be empty");
@@ -117,24 +95,20 @@ pub fn validate_module_id(module_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Get the config directory path for a module
 fn get_config_dir(module_id: &str) -> PathBuf {
     Path::new(defs::MODULE_CONFIG_DIR).join(module_id)
 }
 
-/// Get the config file path for a module
 fn get_config_path(module_id: &str, config_type: ConfigType) -> PathBuf {
     get_config_dir(module_id).join(config_type.filename())
 }
 
-/// Ensure the config directory exists
 fn ensure_config_dir(module_id: &str) -> Result<PathBuf> {
     let dir = get_config_dir(module_id);
     ensure_dir_exists(&dir)?;
     Ok(dir)
 }
 
-/// Load config from binary file
 pub fn load_config(module_id: &str, config_type: ConfigType) -> Result<HashMap<String, String>> {
     let config_path = get_config_path(module_id, config_type);
 
@@ -146,7 +120,6 @@ pub fn load_config(module_id: &str, config_type: ConfigType) -> Result<HashMap<S
     let mut file = File::open(&config_path)
         .with_context(|| format!("Failed to open config file: {}", config_path.display()))?;
 
-    // Read magic
     let mut magic_buf = [0u8; 4];
     file.read_exact(&mut magic_buf)
         .with_context(|| "Failed to read magic")?;
@@ -156,7 +129,6 @@ pub fn load_config(module_id: &str, config_type: ConfigType) -> Result<HashMap<S
         bail!("Invalid config magic: expected 0x{MODULE_CONFIG_MAGIC:08x}, got 0x{magic:08x}");
     }
 
-    // Read version
     let mut version_buf = [0u8; 4];
     file.read_exact(&mut version_buf)
         .with_context(|| "Failed to read version")?;
@@ -166,23 +138,17 @@ pub fn load_config(module_id: &str, config_type: ConfigType) -> Result<HashMap<S
         bail!("Unsupported config version: expected {MODULE_CONFIG_VERSION}, got {version}");
     }
 
-    // Read count
     let mut count_buf = [0u8; 4];
     file.read_exact(&mut count_buf)
         .with_context(|| "Failed to read count")?;
     let count = u32::from_le_bytes(count_buf);
 
-    // The file is untrusted input: enforce the same limits as the write side
-    // before allocating, or a corrupted file could claim huge lengths and OOM
-    // the boot-time daemon.
     if count as usize > MAX_CONFIG_COUNT {
         bail!("Config entry count {count} exceeds max {MAX_CONFIG_COUNT}");
     }
 
-    // Read entries
     let mut config = HashMap::new();
     for i in 0..count {
-        // Read key length
         let mut key_len_buf = [0u8; 4];
         file.read_exact(&mut key_len_buf)
             .with_context(|| format!("Failed to read key length for entry {i}"))?;
@@ -191,14 +157,12 @@ pub fn load_config(module_id: &str, config_type: ConfigType) -> Result<HashMap<S
             bail!("Config key length {key_len} exceeds max {MAX_CONFIG_KEY_LEN} for entry {i}");
         }
 
-        // Read key data
         let mut key_buf = vec![0u8; key_len];
         file.read_exact(&mut key_buf)
             .with_context(|| format!("Failed to read key data for entry {i}"))?;
         let key = String::from_utf8(key_buf)
             .with_context(|| format!("Invalid UTF-8 in key for entry {i}"))?;
 
-        // Read value length
         let mut value_len_buf = [0u8; 4];
         file.read_exact(&mut value_len_buf)
             .with_context(|| format!("Failed to read value length for entry {i}"))?;
@@ -209,7 +173,6 @@ pub fn load_config(module_id: &str, config_type: ConfigType) -> Result<HashMap<S
             );
         }
 
-        // Read value data
         let mut value_buf = vec![0u8; value_len];
         file.read_exact(&mut value_buf)
             .with_context(|| format!("Failed to read value data for entry {i}"))?;
@@ -227,34 +190,19 @@ pub fn load_config(module_id: &str, config_type: ConfigType) -> Result<HashMap<S
     Ok(config)
 }
 
-/// Temp path for an atomic write: the **full target name plus `.tmp`**
-/// (BUG-APD-7, 2026-11-12).
-///
-/// Never use `Path::with_extension("tmp")` here. `with_extension` *replaces*
-/// the extension, so the mapping is not injective: `persist.config` would
-/// become `persist.tmp`, and any future sibling target with the same stem
-/// (e.g. `persist.bin`) would share that one temp file — two writers racing on
-/// the same temp, one renaming the other's file away while both believe their
-/// write succeeded. This is the exact defect the same fix closed in
-/// `deploy::tmp_sibling` (APD-4); module_config had inherited the old pattern.
-/// Appending keeps the mapping injective and the temp in the same directory,
-/// which is what makes the `rename` atomic (same filesystem).
 fn tmp_sibling(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".tmp");
     PathBuf::from(name)
 }
 
-/// Save config to binary file
 pub fn save_config(
     module_id: &str,
     config_type: ConfigType,
     config: &HashMap<String, String>,
 ) -> Result<()> {
-    // Validate config count
     validate_config_count(config)?;
 
-    // Validate all keys and values
     for (key, value) in config {
         validate_config_key(key).with_context(|| format!("Invalid config key: '{key}'"))?;
         validate_config_value(value)
@@ -264,46 +212,35 @@ pub fn save_config(
     ensure_config_dir(module_id)?;
 
     let config_path = get_config_path(module_id, config_type);
-    // Appended `.tmp` (BUG-APD-7): must be `<name>.config.tmp`, never the
-    // extension-collapsed `<stem>.tmp` — see `tmp_sibling`.
     let temp_path = tmp_sibling(&config_path);
 
-    // Write to temporary file first
     let mut file = File::create(&temp_path)
         .with_context(|| format!("Failed to create temp config file: {}", temp_path.display()))?;
 
-    // Write magic
     file.write_all(&MODULE_CONFIG_MAGIC.to_le_bytes())
         .with_context(|| "Failed to write magic")?;
 
-    // Write version
     file.write_all(&MODULE_CONFIG_VERSION.to_le_bytes())
         .with_context(|| "Failed to write version")?;
 
-    // Write count
     let count = config.len() as u32;
     file.write_all(&count.to_le_bytes())
         .with_context(|| "Failed to write count")?;
 
-    // Write entries
     for (key, value) in config {
-        // Write key length
         let key_bytes = key.as_bytes();
         let key_len = key_bytes.len() as u32;
         file.write_all(&key_len.to_le_bytes())
             .with_context(|| format!("Failed to write key length for '{key}'"))?;
 
-        // Write key data
         file.write_all(key_bytes)
             .with_context(|| format!("Failed to write key data for '{key}'"))?;
 
-        // Write value length
         let value_bytes = value.as_bytes();
         let value_len = value_bytes.len() as u32;
         file.write_all(&value_len.to_le_bytes())
             .with_context(|| format!("Failed to write value length for '{key}'"))?;
 
-        // Write value data
         file.write_all(value_bytes)
             .with_context(|| format!("Failed to write value data for '{key}'"))?;
     }
@@ -311,7 +248,6 @@ pub fn save_config(
     file.sync_all()
         .with_context(|| "Failed to sync config file")?;
 
-    // Atomic rename
     fs::rename(&temp_path, &config_path).with_context(|| {
         format!(
             "Failed to rename config file: {} -> {}",
@@ -328,7 +264,6 @@ pub fn save_config(
     Ok(())
 }
 
-/// Get a single config value
 #[allow(dead_code)]
 pub fn get_config_value(
     module_id: &str,
@@ -339,26 +274,22 @@ pub fn get_config_value(
     Ok(config.get(key).cloned())
 }
 
-/// Set a single config value
 pub fn set_config_value(
     module_id: &str,
     key: &str,
     value: &str,
     config_type: ConfigType,
 ) -> Result<()> {
-    // Validate input early for better error messages
     validate_config_key(key)?;
     validate_config_value(value)?;
 
     let mut config = load_config(module_id, config_type)?;
     config.insert(key.to_string(), value.to_string());
 
-    // Note: save_config will also validate, but this provides earlier feedback
     save_config(module_id, config_type, &config)?;
     Ok(())
 }
 
-/// Delete a single config value
 pub fn delete_config_value(module_id: &str, key: &str, config_type: ConfigType) -> Result<()> {
     let mut config = load_config(module_id, config_type)?;
 
@@ -370,7 +301,6 @@ pub fn delete_config_value(module_id: &str, key: &str, config_type: ConfigType) 
     Ok(())
 }
 
-/// Clear all config values
 pub fn clear_config(module_id: &str, config_type: ConfigType) -> Result<()> {
     let config_path = get_config_path(module_id, config_type);
 
@@ -383,7 +313,6 @@ pub fn clear_config(module_id: &str, config_type: ConfigType) -> Result<()> {
     Ok(())
 }
 
-/// Merge persist and temp configs (temp takes priority)
 pub fn merge_configs(module_id: &str) -> Result<HashMap<String, String>> {
     let mut merged = match load_config(module_id, ConfigType::Persist) {
         Ok(config) => config,
@@ -401,7 +330,6 @@ pub fn merge_configs(module_id: &str) -> Result<HashMap<String, String>> {
         }
     };
 
-    // Temp config overrides persist config
     for (key, value) in temp {
         merged.insert(key, value);
     }
@@ -409,8 +337,6 @@ pub fn merge_configs(module_id: &str) -> Result<HashMap<String, String>> {
     Ok(merged)
 }
 
-/// Get all module configs (for iteration)
-/// Loads all configs in a single pass to minimize I/O overhead
 pub fn get_all_module_configs() -> Result<HashMap<String, HashMap<String, String>>> {
     let config_root = Path::new(defs::MODULE_CONFIG_DIR);
 
@@ -439,7 +365,6 @@ pub fn get_all_module_configs() -> Result<HashMap<String, HashMap<String, String
                 }
                 Err(e) => {
                     warn!("Failed to load config for module '{module_id}': {e}");
-                    // Continue processing other modules
                 }
             }
         }
@@ -448,16 +373,6 @@ pub fn get_all_module_configs() -> Result<HashMap<String, HashMap<String, String
     Ok(all_configs)
 }
 
-/// Clear all temporary configs (called during post-fs-data).
-///
-/// BUG-APD-12 fix (2026-11-12): individual removal failures are no longer
-/// folded into `Ok(())`. The caller's contract is "temp configs are cleared on
-/// every reboot"; because temp overrides persist in [`merge_configs`], a
-/// silently surviving `tmp.config` keeps overriding its module's persisted
-/// config across reboots with nothing but a debug/warn line to show for it.
-/// The remaining failures are now returned as a list (and logged at warn), so
-/// the caller can retry or at least surface the residue; `Ok` means every
-/// temp config that existed was actually removed.
 pub fn clear_all_temp_configs() -> Result<Vec<String>> {
     let config_root = Path::new(defs::MODULE_CONFIG_DIR);
 
@@ -509,7 +424,6 @@ pub fn clear_all_temp_configs() -> Result<Vec<String>> {
     Ok(failed)
 }
 
-/// Clear all configs for a module (called during uninstall)
 pub fn clear_module_configs(module_id: &str) -> Result<()> {
     let config_dir = get_config_dir(module_id);
 
@@ -531,18 +445,9 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
-    // -----------------------------------------------------------------------
-    // BUG-APD-10 (2026-11-12): module ids become path components under
-    // MODULE_CONFIG_DIR. Every traversal shape the id regex rejects is listed
-    // explicitly — the negative samples ARE the fix.
-    // -----------------------------------------------------------------------
 
     #[test]
     fn validate_module_id_accepts_documented_shapes() {
-        // NOTE: the shared id regex requires >= 2 chars (letter first, then one
-        // or more body chars) — same rule as module.rs's zip-id check, so a
-        // single-letter id "m" is (by the shared rule) rejected; the positive
-        // samples below respect that.
         for ok in [
             "my_module",
             "ab",
@@ -552,7 +457,6 @@ mod tests {
         ] {
             assert!(validate_module_id(ok).is_ok(), "{ok} must be accepted");
         }
-        // Single char is rejected by the shared regex (documented, intentional).
         assert!(validate_module_id("m").is_err());
     }
 
@@ -570,7 +474,7 @@ mod tests {
             "with space",
             "with,,comma",
             "",
-            "internal../x", // dot-run after a letter is fine for keys, but '..' inside fails
+            "internal../x",
         ] {
             assert!(
                 validate_module_id(bad).is_err(),
@@ -579,8 +483,6 @@ mod tests {
         }
     }
 
-    /// The acceptance regex must agree with module.rs's zip-id rule; a drift
-    /// would let an install path accept an id the config path rejects.
     #[test]
     fn validate_module_id_agrees_with_the_zip_id_regex() {
         let re = regex_lite::Regex::new(r"^[a-zA-Z][a-zA-Z0-9._-]+$").unwrap();
@@ -593,12 +495,6 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // BUG-APD-7 (2026-11-12): temp naming must append `.tmp` to the FULL name,
-    // never substitute the extension (`with_extension` collapses distinct
-    // targets onto one temp file — see deploy::tmp_sibling for the original
-    // finding).
-    // -----------------------------------------------------------------------
 
     #[test]
     fn tmp_sibling_preserves_full_name() {
@@ -607,7 +503,6 @@ mod tests {
             tmp_sibling(cfg),
             Path::new("/data/adb/ap/module_configs/mod/persist.config.tmp")
         );
-        // And the wrong answer really is what with_extension gives.
         assert_eq!(
             cfg.with_extension("tmp"),
             Path::new("/data/adb/ap/module_configs/mod/persist.tmp")
@@ -622,7 +517,6 @@ mod tests {
             persist, future_sibling,
             "same-stem targets must get distinct temp files"
         );
-        // The broken mapping collides — shown so the defect stays testable.
         assert_eq!(
             Path::new("persist.config").with_extension("tmp"),
             Path::new("persist.bin").with_extension("tmp")
@@ -636,9 +530,6 @@ mod tests {
         assert_eq!(tmp.parent(), target.parent());
     }
 
-    /// Binary round-trip through the real `save_config`/`load_config` pair on a
-    /// scratch dir: proves the renamed temp path did not break the writer, and
-    /// that the value/priority semantics (temp overrides persist) still hold.
     #[test]
     fn save_and_load_roundtrip_on_scratch_dir() {
         let scratch = std::env::temp_dir().join(format!(
@@ -651,11 +542,6 @@ mod tests {
         ));
         let module_id = scratch.file_name().unwrap().to_string_lossy().to_string();
 
-        // Point MODULE_CONFIG_DIR at the scratch dir for the duration.
-        // defs::MODULE_CONFIG_DIR is a &str const, so instead of mutating it we
-        // exercise the public functions whose path derivation goes through
-        // get_config_dir — which reads the const. To keep this hermetic we
-        // build the paths directly against the scratch dir instead.
         let persist_path = scratch.join(defs::PERSIST_CONFIG_NAME);
         let temp_path = scratch.join(defs::TEMP_CONFIG_NAME);
         std::fs::create_dir_all(&scratch).unwrap();
@@ -679,15 +565,11 @@ mod tests {
         let _ = module_id;
     }
 
-    /// Serialisation helpers mirroring save_config/load_config's wire format,
-    /// used by the round-trip test above (the real functions derive their paths
-    /// from the `defs::` constants, which cannot be redirected in a test).
     fn encode_config(config: &HashMap<String, String>) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::new();
         out.extend_from_slice(&MODULE_CONFIG_MAGIC.to_le_bytes());
         out.extend_from_slice(&MODULE_CONFIG_VERSION.to_le_bytes());
         out.extend_from_slice(&(config.len() as u32).to_le_bytes());
-        // Deterministic order so the encoding is reproducible.
         let mut keys: Vec<&String> = config.keys().collect();
         keys.sort();
         for key in keys {
@@ -735,3 +617,4 @@ mod tests {
         Ok(config)
     }
 }
+

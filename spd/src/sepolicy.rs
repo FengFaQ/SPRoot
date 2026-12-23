@@ -4,7 +4,6 @@ use policy::{SePolicy, format_statement_help};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-/// Write adapter for formatting
 struct WriteAdapter<T>(T);
 
 impl<T: Write> std::fmt::Write for WriteAdapter<T> {
@@ -13,43 +12,33 @@ impl<T: Write> std::fmt::Write for WriteAdapter<T> {
     }
 }
 
-/// MagiskPolicy - SELinux Policy Patch Tool
 #[derive(Debug, clap::Args)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Args {
-    /// Load monolithic sepolicy from FILE
     #[arg(long = "load", value_name = "FILE")]
     load: Option<PathBuf>,
 
-    /// Load from precompiled sepolicy or compile split cil policies
     #[arg(long = "load-split")]
     load_split: bool,
 
-    /// Compile split cil policies
     #[arg(long = "compile-split")]
     compile_split: bool,
 
-    /// Dump monolithic sepolicy to FILE
     #[arg(long = "save", value_name = "FILE")]
     save: Option<PathBuf>,
 
-    /// Immediately load sepolicy into the kernel
     #[arg(long = "live")]
     live: bool,
 
-    /// Apply built-in Magisk sepolicy rules
     #[arg(long = "magisk")]
     magisk: bool,
 
-    /// Apply rules from FILE, read and parsed line by line as policy statements
     #[arg(long = "apply", value_name = "FILE")]
     apply: Vec<PathBuf>,
 
-    /// Print all rules in the loaded sepolicy
     #[arg(long = "print-rules")]
     print_rules: bool,
 
-    /// Policy statements to apply
     #[arg(required = false)]
     policies: Vec<String>,
 }
@@ -74,9 +63,6 @@ pub fn policy_main(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
-/// Entry point for magiskpolicy multicall.
-///
-/// `args` should include argv[0] (the program name).
 fn run_from_args(args: &[String]) -> Result<()> {
     let parser = match MagiskPolicyParser::try_parse_from(args) {
         Ok(cli) => cli,
@@ -99,13 +85,11 @@ pub fn get_policy_main(args: &[String]) -> Result<SePolicy> {
     let parser = MagiskPolicyParser::try_parse_from(args)?;
     let cli = parser.arg;
 
-    // Validate mutually exclusive options
     let load_count = cli.load.iter().count() + cli.compile_split as usize + cli.load_split as usize;
     if load_count > 1 {
         bail!("Multiple load source supplied");
     }
 
-    // Load policy
     let mut sepol = if let Some(ref file) = cli.load {
         SePolicy::from_file(file)
             .with_context(|| format!("Cannot load policy from {}", file.display()))?
@@ -120,8 +104,6 @@ pub fn get_policy_main(args: &[String]) -> Result<SePolicy> {
     Ok(sepol)
 }
 
-/// Load the live SELinux policy, apply Magisk rules and push it into the kernel.
-/// Equivalent to `magiskpolicy --magisk --live`.
 pub fn apply_magisk_policy_live() -> Result<()> {
     let mut sepol = get_policy_main(&["magiskpolicy".to_string(), "--live".to_string()])
         .context("Cannot load policy")?;
@@ -132,16 +114,12 @@ pub fn apply_magisk_policy_live() -> Result<()> {
     Ok(())
 }
 
-/// Execute magiskpolicy logic
-/// Subcommand will direct call that, skip run_from_args
 pub fn execute(cli: &Args) -> Result<()> {
-    // Validate mutually exclusive options
     let load_count = cli.load.iter().count() + cli.compile_split as usize + cli.load_split as usize;
     if load_count > 1 {
         bail!("Multiple load source supplied");
     }
 
-    // Load policy
     let mut sepol = if let Some(ref file) = cli.load {
         SePolicy::from_file(file)
             .with_context(|| format!("Cannot load policy from {}", file.display()))?
@@ -198,7 +176,6 @@ fn execute_next(cli: &Args, sepol: &mut SePolicy) -> Result<()> {
     Ok(())
 }
 
-/// Print usage information
 fn print_usage(cmd: &str) {
     eprintln!(
         r#"MagiskPolicy - SELinux Policy Patch Tool
@@ -227,3 +204,4 @@ it will load from current live policies (/sys/fs/selinux/policy)
     let _ = format_statement_help(&mut WriteAdapter(io::stderr()));
     eprintln!();
 }
+

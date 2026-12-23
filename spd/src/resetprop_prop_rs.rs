@@ -23,7 +23,6 @@ impl fmt::Display for WaitTimeoutError {
 
 impl std::error::Error for WaitTimeoutError {}
 
-/// Magisk-compatible Android system property tool.
 #[derive(Parser)]
 #[command(
     name = "resetprop",
@@ -34,47 +33,36 @@ impl std::error::Error for WaitTimeoutError {}
 )]
 #[allow(clippy::struct_excessive_bools)]
 struct Args {
-    /// Skip property_service (force direct mmap operation).
     #[arg(short = 'n', long = "skip-svc")]
     skip_svc: bool,
 
-    /// Also operate on persistent property storage (persist.* files).
     #[arg(short = 'p', long = "persistent")]
     persistent: bool,
 
-    /// Only read persistent properties from storage.
     #[arg(short = 'P')]
     persist_only: bool,
 
-    /// Delete the named property.
     #[arg(short = 'd', long = "delete")]
     delete: bool,
 
-    /// Verbose output.
     #[arg(short = 'v', long = "verbose")]
     verbose: bool,
 
-    /// Wait for a property to exist or change from a given value to another value.
     #[arg(short = 'w', long = "wait")]
     wait: bool,
 
-    /// Timeout in seconds for --wait (default: wait forever).
     #[arg(long = "timeout", value_parser = parse_timeout)]
     timeout: Option<Duration>,
 
-    /// Load and set properties from FILE.
     #[arg(short = 'f', long = "file")]
     file: Option<String>,
 
-    /// Rebuild a property area by SELinux context name, or all property areas if name is not given.
     #[arg(short = 'c', long = "rebuild", alias = "compact")]
     rebuild: bool,
 
-    /// Show SELinux context when listing properties, or if -c is used, rebuild the property area containing the property NAME.
     #[arg(short = 'Z')]
     show_context: bool,
 
-    /// Force rebuild all property areas, should be used with `-c` . Without this flag set, only abnormal property areas will be rebuilt.
     #[arg(long = "force")]
     force: bool,
 
@@ -115,9 +103,6 @@ pub fn resetprop_main(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
-/// Entry point for resetprop multicall and subcommand.
-///
-/// `args` should include argv[0] (the program name).
 fn run_from_args(args: &[String]) -> Result<()> {
     let cli = match Args::try_parse_from(args) {
         Ok(cli) => cli,
@@ -144,7 +129,6 @@ fn run_from_args(args: &[String]) -> Result<()> {
         rebuild: false,
     };
 
-    // Validate: at most one special mode
     let special_modes = u8::from(cli.wait) + u8::from(cli.delete) + u8::from(cli.file.is_some());
     if special_modes > 1 {
         bail!("multiple operation modes detected");
@@ -154,7 +138,6 @@ fn run_from_args(args: &[String]) -> Result<()> {
         bail!("Only -d can be used with -c");
     }
 
-    // -w: wait mode
     if cli.wait {
         let name = cli.name().context("--wait requires a property name")?;
         let ok = rp
@@ -173,7 +156,6 @@ fn run_from_args(args: &[String]) -> Result<()> {
         return Ok(());
     }
 
-    // -f: load from file
     if let Some(path) = &cli.file {
         let file = File::open(path).with_context(|| format!("Failed to open {path}"))?;
         let reader = BufReader::new(file);
@@ -182,7 +164,6 @@ fn run_from_args(args: &[String]) -> Result<()> {
         return Ok(());
     }
 
-    // -d: delete
     if cli.delete {
         let name = cli.name().context("--delete requires a property name")?;
         let deleted = rp.delete(name).context("delete failed")?;
@@ -213,19 +194,16 @@ fn run_from_args(args: &[String]) -> Result<()> {
     let value = cli.value();
 
     match (name, value) {
-        // resetprop name value (set)
         (Some(name), Some(value)) => {
             rp.set(name, value)
                 .with_context(|| format!("Failed to set {name}"))?;
         }
 
-        // resetprop name (get)
         (Some(name), None) => match rp.get(name) {
             Some(val) => println!("{val}"),
             None => bail!("{name} not found"),
         },
 
-        // resetprop (list all)
         (None, None) => {
             let props = rp.list_all().context("Failed to list properties")?;
             for (name, value) in &props {
@@ -233,7 +211,6 @@ fn run_from_args(args: &[String]) -> Result<()> {
             }
         }
 
-        // resetprop <no name> <value> — invalid
         (None, Some(_)) => {
             bail!("property name is required");
         }
@@ -242,9 +219,6 @@ fn run_from_args(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Load system.prop file using internal resetprop API.
-///
-/// Equivalent to `resetprop -n --file <path>`.
 pub fn load_system_prop_file(path: &Path) -> Result<()> {
     sys_prop::init().context("Failed to initialize system property API")?;
 
@@ -266,7 +240,6 @@ pub fn load_system_prop_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Set a single system property, bypassing the property service (like resetprop -n).
 pub fn set_prop(name: &str, value: &str) -> Result<()> {
     sys_prop::init().context("Failed to initialize system property API")?;
 
@@ -283,3 +256,4 @@ pub fn set_prop(name: &str, value: &str) -> Result<()> {
         .with_context(|| format!("Failed to set {name}"))?;
     Ok(())
 }
+

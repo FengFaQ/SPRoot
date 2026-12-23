@@ -31,13 +31,6 @@ pub fn load_all_lua_modules(lua: &Lua) -> LuaResult<()> {
     };
 
     if modules_dir.exists() {
-        // BUG-APD-8 fix (2026-11-12): the old fallback
-        // `unwrap_or_else(|_| fs::read_dir("/dev/null").unwrap())` panicked
-        // whenever modules/ existed but read_dir failed (ENOTDIR: replaced by a
-        // plain file; or EACCES) — read_dir("/dev/null") is always ENOTDIR, so
-        // the fallback itself blew up, and a panic here (release = abort)
-        // killed the whole post-fs-data process. A failed read_dir just means
-        // "no modules to load": continue with an empty table.
         let Ok(entries) = fs::read_dir(modules_dir) else {
             warn!("cannot read {}, skipping lua module load", modules_dir.display());
             return Ok(());
@@ -153,3 +146,4 @@ pub fn run_lua(id: &str, function: &str, on_each_module: bool, _wait: bool) -> m
 
     Ok(())
 }
+

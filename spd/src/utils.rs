@@ -41,7 +41,6 @@ pub fn ensure_dir_exists<T: AsRef<Path>>(dir: T) -> Result<()> {
     }
 }
 
-// todo: ensure
 pub fn ensure_binary<T: AsRef<Path>>(path: T) -> Result<()> {
     set_permissions(&path, Permissions::from_mode(0o755))?;
     Ok(())
@@ -70,11 +69,6 @@ pub fn run_command(
     Ok(child)
 }
 
-/// SHA-256 hex digest of `data`, computed with the deployed busybox.
-///
-/// No crypto crate is added on purpose (dependency-free build, contract v1.1
-/// §8.3 only needs an integrity marker). Returns `None` when busybox is not
-/// available yet (pre-deploy), in which case callers emit JSON `null`.
 pub fn sha256_hex_stdin(data: &[u8]) -> Option<String> {
     let busybox = Path::new(crate::defs::BINARY_DIR).join("busybox");
     if !busybox.exists() {
@@ -100,13 +94,6 @@ pub fn sha256_hex_stdin(data: &[u8]) -> Option<String> {
         .map(|digest| digest.to_string())
 }
 
-/// Pure-Rust SHA-256 (lowercase hex).
-///
-/// Needed by the authorisation audit log, which hashes the *sanitised command
-/// digest* on the daemon hot path: spawning busybox per request (as
-/// [`sha256_hex_stdin`] does) would be both slow and unavailable during the
-/// first-boot window. Deliberately dependency-free (no crypto crate is added —
-/// the licence-clean `--no-default-features` build must stay identical).
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -179,11 +166,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-/// Wait for `child` with a deadline. Returns `Ok(Some(status))` when it exited
-/// in time, `Ok(None)` after killing the child's **process group** on timeout.
-////// Module scripts are spawned with `process_group(0)` (module.rs), so killing
-/// `-pid` also kills their subshells — otherwise a hung `post-fs-data.sh` would
-/// keep the whole boot blocked and defeat the deadline (NEW-DOC-05 §5.2/§5.5).
 pub fn wait_timeout(child: &mut Child, timeout: Duration) -> Result<Option<ExitStatus>> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -194,14 +176,10 @@ pub fn wait_timeout(child: &mut Child, timeout: Duration) -> Result<Option<ExitS
         }
         if std::time::Instant::now() >= deadline {
             let pid = child.id();
-            // Negative pid targets the process group when the caller made the
-            // child a group leader (`process_group(0)`); the plain pid covers
-            // callers that did not. Both are best-effort.
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
                 libc::kill(pid as i32, libc::SIGKILL);
             }
-            // Reap; ignore errors (already-exited race is harmless).
             let _ = child.wait();
             return Ok(None);
         }
@@ -209,8 +187,6 @@ pub fn wait_timeout(child: &mut Child, timeout: Duration) -> Result<Option<ExitS
     }
 }
 pub fn is_safe_mode(superkey: Option<&str>) -> bool {
-    // Contract v1.0 §3.5: three paths, any hit means safe mode.
-    // Path 1+2: system properties (upstream behaviour, unchanged).
     let safemode = getprop("persist.sys.safemode")
         .filter(|prop| prop == "1")
         .is_some()
@@ -221,11 +197,6 @@ pub fn is_safe_mode(superkey: Option<&str>) -> bool {
     if safemode {
         return true;
     }
-    // Path 3: manual file flag (/data/adb/sproot/safemode, contract §3.5
-    // ruling note). Replaces the former kernel query (0x1112); gives users a
-    // manual trigger without touching system props. `superkey` is kept in the
-    // signature for call-site compatibility; the kernel path it used to gate
-    // no longer exists (silent removal, contract §3.5 "kernel 不参与").
     let _ = superkey;
     let file_flag = Path::new(defs::SPROOT_SAFEMODE_FILE).exists();
     info!("safemode_file: {}", file_flag);
@@ -301,8 +272,6 @@ pub fn get_tmp_path() -> &'static str {
 mod tests {
     use super::*;
 
-    /// Known-answer vectors (FIPS 180-4) for the built-in digest used by the
-    /// authorisation audit log.
     #[test]
     fn sha256_matches_known_vectors() {
         assert_eq!(
@@ -317,8 +286,8 @@ mod tests {
             sha256_hex(b"The quick brown fox jumps over the lazy dog"),
             "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
         );
-        // Multi-block input (crosses the 64-byte padding boundary twice).
         assert_eq!(sha256_hex("a".repeat(1000).as_bytes()).len(), 64);
         assert_ne!(sha256_hex(b"abc"), sha256_hex(b"abd"));
     }
 }
+

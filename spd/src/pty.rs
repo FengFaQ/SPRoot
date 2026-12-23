@@ -16,9 +16,6 @@ use libc::{
     pthread_sigmask, sigaddset, sigemptyset, sigset_t, sigwait, waitpid, winsize,
 };
 
-/// Portable errno accessor: `std::io::Error::last_os_error()` reads the
-/// per-thread errno on every target (glibc and bionic alike), avoiding the
-/// glibc-only `__errno_location` symbol that the bionic `libc` crate lacks.
 fn last_errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
@@ -34,10 +31,8 @@ use rustix::{
 
 use crate::{defs::PTS_NAME, utils::get_tmp_path};
 
-// https://github.com/topjohnwu/Magisk/blob/5627053b7481618adfdf8fa3569b48275589915b/native/src/core/su/pts.cpp
 
 fn get_pty_num<F: AsFd>(fd: F) -> Result<u32> {
-    // TIOCGPTN: Get the PTY number
     const TIOCGPTN: Opcode = opcode::read::<u32>(b'T', 0x30);
     Ok(unsafe {
         let tiocgptn = Getter::<TIOCGPTN, u32>::new();
@@ -159,15 +154,12 @@ fn create_transfer(ptmx: OwnedFd) -> Result<()> {
                 break;
             }
             if last_errno() != EINTR {
-                // Permanent waitpid failure (e.g. ECHILD): the child is gone and
-                // its real exit status is unknowable.
                 exit(1);
             }
         }
         if libc::WIFEXITED(status) {
             libc::WEXITSTATUS(status)
         } else if libc::WIFSIGNALED(status) {
-            // Shell convention for a child killed by a signal.
             128 + libc::WTERMSIG(status)
         } else {
             1
@@ -208,3 +200,4 @@ pub fn prepare_pty() -> Result<()> {
     }
     Ok(())
 }
+

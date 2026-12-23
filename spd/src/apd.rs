@@ -49,7 +49,6 @@ pub fn root_shell() -> Result<()> {
 
 #[cfg(unix)]
 pub fn root_shell() -> Result<()> {
-    // we are root now, this was set in kernel!
     let env_args: Vec<String> = env::args().collect();
     let args = env_args
         .iter()
@@ -99,9 +98,6 @@ pub fn root_shell() -> Result<()> {
         "Specify a supplementary group. The first specified supplementary group is also used as a primary group if the option -g is not specified.",
         "GROUP",
     );
-    // Accepted for Magisk-compatible invocations (su -cn/-z/-Z <context>) from legacy
-    // root apps. Per-session SELinux context switching is not implemented, so the
-    // requested context is ignored with a warning below.
     opts.optopt(
         "Z",
         "context",
@@ -110,7 +106,6 @@ pub fn root_shell() -> Result<()> {
     );
     opts.optflag("", "no-pty", "Do not allocate a new pseudo terminal.");
 
-    // Replace -cn and -z with -Z, -mm with -M for backwards compatibility (same as Magisk)
     let args = args
         .into_iter()
         .map(|e| {
@@ -154,16 +149,12 @@ pub fn root_shell() -> Result<()> {
     let mount_master = matches.opt_present("M");
 
     if let Some(context) = matches.opt_str("Z") {
-        // P2: real setcon (no libselinux dependency). The request is honoured
-        // before the shell is exec'd; a failure is logged but not fatal (the
-        // session still works in the current context, same as Magisk's fallback).
         match crate::selinux::setcon(&context) {
             std::result::Result::Ok(()) => log::info!("su: switched SELinux context to {context}"),
             Err(e) => log::warn!("su: setcon({context}) failed: {e}"),
         }
     }
 
-    // -g overrides the primary group, -G appends supplementary groups
     let groups = matches
         .opt_strs("G")
         .into_iter()
@@ -176,7 +167,6 @@ pub fn root_shell() -> Result<()> {
         })
         .collect::<Vec<u32>>();
 
-    // we've made sure that -c is the last option and it already contains the whole command, no need to construct it again
     let args = matches
         .opt_str("c")
         .map(|cmd| vec!["-c".to_string(), cmd])
@@ -188,24 +178,13 @@ pub fn root_shell() -> Result<()> {
         free_idx += 1;
     }
 
-    // use current uid if no user specified, these has been done in kernel!
     let mut uid = unsafe { libc::getuid() };
     let mut gid = unsafe { libc::getgid() };
-    // Authorisation point (contract v1.1 §3.2, E3). The requesting uid is NOT
-    // recoverable from `getuid()` (the SK hook already rewrote it to 0), and
-    // the v1.0 `SP_REQUEST_UID` kernel env injection was proven impossible, so:
-    // * socket session  -> daemon set REQUEST_UID_ENV from SO_PEERCRED (trusted:
-    //   the daemon is root and forks this child itself);
-    // * root context    -> env absent; only root can execute the 0700 hidden
-    //   `su`, so the request is authorised by definition.
     let request_uid = std::env::var(crate::supercall::REQUEST_UID_ENV)
         .ok()
         .and_then(|v| v.parse::<i32>().ok());
     let decision = crate::auth_list::authorize(request_uid);
     if decision != crate::auth_list::Decision::Allow {
-        // Silent deny: same visible behaviour as SK's silent kernel reject —
-        // exit non-zero without explaining (contract §2.3 no information leak).
-        // Strict whitelist: only an explicit allow reaches this shell.
         log::warn!(
             "[root_shell] unauthorized request (decision={})",
             decision.as_str()
@@ -214,8 +193,6 @@ pub fn root_shell() -> Result<()> {
     }
     if free_idx < matches.free.len() {
         let name = &matches.free[free_idx];
-        // getpwnam needs a NUL-terminated C string; String::as_ptr() is not
-        // guaranteed to be one, which is UB and made every lookup fail.
         let c_name = CString::new(name.as_str())?;
         (uid, gid) = unsafe {
             #[cfg(target_arch = "aarch64")]
@@ -227,8 +204,6 @@ pub fn root_shell() -> Result<()> {
                 Some(pw) => (pw.pw_uid, pw.pw_gid),
                 None => match name.parse::<u32>() {
                     Result::Ok(uid) => (uid, uid),
-                    // Refuse to start rather than silently handing out uid 0
-                    // for an unknown user (same behavior as Magisk).
                     Err(_) => {
                         eprintln!("su: unknown user: {name}");
                         std::process::exit(1);
@@ -250,14 +225,11 @@ pub fn root_shell() -> Result<()> {
         gid = groups[0];
     }
 
-    // https://github.com/topjohnwu/Magisk/blob/master/native/src/core/su/su_daemon.cpp#L408
     let arg0 = if is_login { "-" } else { &shell };
 
     let mut command = &mut Command::new(&shell);
 
     if !preserve_env {
-        // This is actually incorrect, I don't know why.
-        // command = command.env_clear();
 
         let pw = unsafe { libc::getpwuid(uid).as_ref() };
 
@@ -276,11 +248,9 @@ pub fn root_shell() -> Result<()> {
         }
     }
 
-    // add /data/adb/ap/bin to PATH
     #[cfg(any(target_os = "linux", target_os = "android"))]
     add_path_to_env(defs::BINARY_DIR)?;
 
-    // when AP_RC_PATH exists and ENV is not set, set ENV to AP_RC_PATH
     if PathBuf::from(defs::AP_RC_PATH).exists() && env::var("ENV").is_err() {
         command = command.env("ENV", defs::AP_RC_PATH);
     }
@@ -290,15 +260,11 @@ pub fn root_shell() -> Result<()> {
     {
         log::error!("failed to prepare pty: {:?}", e);
     }
-    // escape from the current cgroup and become session leader
-    // WARNING!!! This cause some root shell hang forever!
-    // command = command.process_group(0);
     command = unsafe {
         command.pre_exec(move || {
             umask(0o22);
             utils::switch_cgroups();
 
-            // switch to global mount namespace
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let global_namespace_enable =
                 std::fs::read_to_string(defs::GLOBAL_NAMESPACE_FILE).unwrap_or("0".to_string());
@@ -325,3 +291,4 @@ fn add_path_to_env(path: &str) -> Result<()> {
     unsafe { env::set_var("PATH", new_path_env) };
     Ok(())
 }
+

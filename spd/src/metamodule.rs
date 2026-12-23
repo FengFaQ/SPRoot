@@ -1,8 +1,3 @@
-//! Metamodule management
-//!
-//! This module handles all metamodule-related functionality.
-//! Metamodules are special modules that manage how regular modules are mounted
-//! and provide hooks for module installation/uninstallation.
 
 use std::{
     collections::HashMap,
@@ -15,7 +10,6 @@ use log::{info, warn};
 
 use crate::{assets, defs, module::ModuleType::All};
 
-/// Determine whether the provided module properties mark it as a metamodule
 pub fn is_metamodule(props: &HashMap<String, String>) -> bool {
     props.get("metamodule").is_some_and(|s| {
         let trimmed = s.trim();
@@ -23,16 +17,12 @@ pub fn is_metamodule(props: &HashMap<String, String>) -> bool {
     })
 }
 
-/// Get metamodule path if it exists
-/// The metamodule is stored in /data/adb/modules/{id} with a symlink at /data/adb/metamodule
 pub fn get_metamodule_path() -> Option<PathBuf> {
     let path = Path::new(defs::METAMODULE_DIR);
 
-    // Check if symlink exists and resolve it
     if path.is_symlink()
         && let Ok(target) = std::fs::read_link(path)
     {
-        // If target is relative, resolve it
         let resolved = if target.is_absolute() {
             target
         } else {
@@ -48,7 +38,6 @@ pub fn get_metamodule_path() -> Option<PathBuf> {
         );
     }
 
-    // Fallback: search for metamodule=1 in modules directory
     let mut result = None;
     let _ = crate::module::foreach_module(All, |module_path| {
         if let Ok(props) = crate::module::read_module_prop(module_path)
@@ -66,7 +55,6 @@ pub fn get_metamodule_path() -> Option<PathBuf> {
     result
 }
 
-/// Get Metamodule Id
 pub fn get_metamodule_id() -> Option<String> {
     get_metamodule_path().and_then(|path| {
         path.file_name()
@@ -75,23 +63,15 @@ pub fn get_metamodule_id() -> Option<String> {
     })
 }
 
-/// Check if metamodule exists
 pub fn has_metamodule() -> bool {
     get_metamodule_path().is_some()
 }
 
-/// Check if it's safe to install a regular module
-/// Returns Ok(()) if safe, Err(is_disabled) if blocked
-/// - Err(true) means metamodule is disabled
-/// - Err(false) means metamodule is in other unstable state
 pub fn check_install_safety() -> Result<(), bool> {
-    // No metamodule → safe
     let Some(metamodule_path) = get_metamodule_path() else {
         return Ok(());
     };
 
-    // No metainstall.sh → safe (uses default installer)
-    // The staged update directory may contain the latest scripts, so check both locations
     let has_metainstall = metamodule_path
         .join(defs::METAMODULE_METAINSTALL_SCRIPT)
         .exists()
@@ -105,27 +85,21 @@ pub fn check_install_safety() -> Result<(), bool> {
         return Ok(());
     }
 
-    // Check for marker files
     let has_update = metamodule_path.join(defs::UPDATE_FILE_NAME).exists();
     let has_remove = metamodule_path.join(defs::REMOVE_FILE_NAME).exists();
     let has_disable = metamodule_path.join(defs::DISABLE_FILE_NAME).exists();
 
-    // Stable state (no markers) → safe
     if !has_update && !has_remove && !has_disable {
         return Ok(());
     }
 
-    // Return true if disabled, false for other unstable states
     Err(has_disable && !has_update && !has_remove)
 }
 
-/// Create or update the metamodule symlink
-/// Points /data/adb/metamodule -> /data/adb/modules/{module_id}
 pub fn ensure_symlink<P>(module_path: P) -> Result<()>
 where
     P: AsRef<Path>,
 {
-    // METAMODULE_DIR might have trailing slash, so we need to trim it
     let symlink_path = Path::new(defs::METAMODULE_DIR.trim_end_matches('/'));
     let module_path = module_path.as_ref();
 
@@ -135,19 +109,16 @@ where
         module_path.display()
     );
 
-    // Remove existing symlink if it exists
     if symlink_path.exists() || symlink_path.is_symlink() {
         info!("Removing old metamodule symlink/path");
         if symlink_path.is_symlink() {
             std::fs::remove_file(symlink_path).with_context(|| "Failed to remove old symlink")?;
         } else {
-            // Could be a directory, remove it
             std::fs::remove_dir_all(symlink_path)
                 .with_context(|| "Failed to remove old directory")?;
         }
     }
 
-    // Create symlink
     #[cfg(unix)]
     std::os::unix::fs::symlink(module_path, symlink_path)
         .with_context(|| format!("Failed to create symlink to {}", module_path.display()))?;
@@ -156,7 +127,6 @@ where
     Ok(())
 }
 
-/// Remove the metamodule symlink
 pub fn remove_symlink() -> Result<()> {
     let symlink_path = Path::new(defs::METAMODULE_DIR.trim_end_matches('/'));
 
@@ -169,15 +139,11 @@ pub fn remove_symlink() -> Result<()> {
     Ok(())
 }
 
-/// Get the install script content, using metainstall.sh from metamodule if available
-/// Returns the script content to be executed
 pub fn get_install_script(
     is_metamodule: bool,
     installer_content: &str,
     install_module_script: &str,
 ) -> Result<String> {
-    // Check if there's a metamodule with metainstall.sh
-    // Only apply this logic for regular modules (not when installing metamodule itself)
     let install_script = if is_metamodule {
         info!("Installing metamodule, using default installer");
         install_module_script.to_string()
@@ -206,20 +172,14 @@ pub fn get_install_script(
     Ok(install_script)
 }
 
-/// Check if metamodule script exists and is ready to execute
-/// Returns None if metamodule doesn't exist, is disabled, or script is missing
-/// Returns Some(script_path) if script is ready to execute
 fn check_metamodule_script(script_name: &str) -> Option<PathBuf> {
-    // Check if metamodule exists
     let metamodule_path = get_metamodule_path()?;
 
-    // Check if metamodule is disabled
     if metamodule_path.join(defs::DISABLE_FILE_NAME).exists() {
         info!("Metamodule is disabled, skipping {script_name}");
         return None;
     }
 
-    // Check if script exists
     let script_path = metamodule_path.join(script_name);
     if !script_path.exists() {
         return None;
@@ -228,7 +188,6 @@ fn check_metamodule_script(script_name: &str) -> Option<PathBuf> {
     Some(script_path)
 }
 
-/// Execute metamodule's metauninstall.sh for a specific module
 pub fn exec_metauninstall_script(module_id: &str) -> Result<()> {
     let Some(metauninstall_path) = check_metamodule_script(defs::METAMODULE_METAUNINSTALL_SCRIPT)
     else {
@@ -256,7 +215,6 @@ pub fn exec_metauninstall_script(module_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Execute metamodule mount script
 pub fn exec_mount_script(module_dir: &str) -> Result<()> {
     let Some(mount_script) = check_metamodule_script(defs::METAMODULE_MOUNT_SCRIPT) else {
         return Ok(());
@@ -282,7 +240,6 @@ pub fn exec_mount_script(module_dir: &str) -> Result<()> {
     Ok(())
 }
 
-/// Execute metamodule script for a specific stage
 pub fn exec_stage_script(stage: &str, block: bool) -> Result<()> {
     let Some(script_path) = check_metamodule_script(&format!("{stage}.sh")) else {
         return Ok(());
@@ -293,3 +250,4 @@ pub fn exec_stage_script(stage: &str, block: bool) -> Result<()> {
     info!("Metamodule {stage}.sh executed successfully");
     Ok(())
 }
+

@@ -1,25 +1,3 @@
-//! `apd selftest [--json]` — capability / diagnostic self-check.
-//!
-//! Two call sites are supported (lead requirement, 2026-11-08):
-//!
-//! * **App first-boot self-check**: the manager `exec`s the APK-bundled
-//!   `nativeLibraryDir/libapd.so selftest --superkey-file <tmp>` **before**
-//!   anything is deployed. In that stage most deployment checks are *expected*
-//!   to be absent, so they must not report `FAIL` — the check reports
-//!   `stage=undeployed`, only self/escalation capabilities are critical, and
-//!   the exit code stays 0 when the binary itself is healthy.
-//! * **Deployed health check**: after `deploy`, the same command (or
-//!   `apd daemon --selftest`) reports `stage=deployed` and every deployment
-//!   invariant (key mode/mlock, allow list, hidden su, daemon, version match,
-//!   AVB audit) becomes critical.
-//!
-//! The binary path is self-identified via `current_exe()`; `/data/adb/apd` is
-//! never assumed to be the running executable.
-//!
-//! Exit code: 0 = all critical checks pass, 1 = at least one critical failure
-//! (CLI contract: CALL v1.1 §8.5). JSON keys are stable for QA automation:
-//! top-level `ok` / `stage` / `checks[]`, each check `name` / `ok` /
-//! `critical` / `detail`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -31,20 +9,6 @@ use serde::Serialize;
 
 use crate::{auth_list, daemon, defs, deploy, secret, selinux};
 
-/// Outcome of one check.
-///
-/// `status` was added by the 2026-11-10 S1 fix so "cannot be determined" is
-/// renderable without either lying (`ok: true` — what the old `avb_untouched`
-/// comparison effectively did) or crying wolf (`[FAIL]` for an unreadable block
-/// device). `ok` is kept as the machine-readable criticality input and for
-/// existing consumers; `status` is additive and never contradicts it:
-///
-/// | status  | ok    | meaning                                          |
-/// |---------|-------|--------------------------------------------------|
-/// | ok      | true  | asserted and measured                            |
-/// | fail    | false | asserted and violated (a real regression)        |
-/// | unknown | false | could not be determined — **not** a pass         |
-/// | pending | true  | not applicable yet (`stage=undeployed`)          |
 #[derive(Serialize)]
 struct Check {
     name: &'static str,
@@ -65,10 +29,6 @@ impl Check {
         }
     }
 
-    /// A check that could not be determined. Never rendered as `ok`, and never
-    /// counted as a critical failure (project convention: an unobservable
-    /// environment must not be reported as a defect — but it must not be
-    /// reported as a pass either).
     fn unknown(name: &'static str, detail: String) -> Self {
         Check {
             name,
@@ -79,7 +39,6 @@ impl Check {
         }
     }
 
-    /// Placeholder for a deployment-dependent check while nothing is deployed.
     fn pending(name: &'static str, detail: &str) -> Self {
         Check {
             name,
@@ -95,11 +54,6 @@ fn mode_of(path: &Path) -> Option<u32> {
     fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o777)
 }
 
-/// `zygiskd` PID, or `None` when it is not running / not observable.
-///
-/// NeoZygisk and OnyxZygisk both name the helper process `zygiskd`; the check
-/// must never turn a missing component into a false failure (this round is a
-/// placeholder — see `defs::APATCH_PACKAGE_CONFIG` docs).
 fn zygiskd_pid() -> Option<u32> {
     for entry in fs::read_dir("/proc").ok()?.flatten() {
         let Some(pid) = entry
@@ -125,7 +79,6 @@ fn zygiskd_pid() -> Option<u32> {
     None
 }
 
-/// `version=` from a Magisk/APatch `module.prop` body (first match).
 fn parse_module_prop_version(text: &str) -> Option<String> {
     text.lines().find_map(|line| {
         line.trim()
@@ -135,10 +88,6 @@ fn parse_module_prop_version(text: &str) -> Option<String> {
     })
 }
 
-/// Bundled Zygisk module version, if one is installed.
-///
-/// Phase 1: SPRoot does not ship/own a Zygisk module yet, so this normally
-/// returns `None`; the selftest reports "not installed" instead of failing.
 fn zygisk_module_prop() -> Option<(String, String)> {
     let mut candidates: Vec<PathBuf> = fs::read_dir(defs::MODULE_DIR)
         .ok()?
@@ -163,17 +112,6 @@ fn zygisk_module_prop() -> Option<(String, String)> {
     None
 }
 
-/// Verdict for the raw bytes behind `--superkey-file` (NEW-DOC-05 §12).
-///
-/// * `len == 47 && nul_free` — canonical AP-side ABI → pass, no warning;
-/// * `len == 48 && nul_free` — **legacy** manager/APK format. The runtime uses
-///   the first 47 bytes (`supercall::escalation_token`, logged), so an upgraded
-///   install must **pass with a `legacy48` annotation**, not be reported as
-///   `needs_repair` (Lead 2026-11-09). A re-deploy rewrites the file to 47;
-/// * anything else (wrong length, embedded NUL, mode ≠ 0600) — fail; those are
-///   either a manual edit or a truncated write, not a legacy format.
-///
-/// Returns `(ok, legacy48)` so the caller can emit the warning + detail.
 fn superkey_abi_verdict(mode: u32, len: usize, nul_free: bool) -> (bool, bool) {
     let legacy48 = len == 48 && nul_free;
     (mode == 0o600 && nul_free && (len == 47 || legacy48), legacy48)
@@ -183,9 +121,6 @@ fn is_executable(path: &Path) -> bool {
     mode_of(path).map(|m| m & 0o111 != 0).unwrap_or(false)
 }
 
-/// True when `/proc/<pid>/cmdline` is exactly the resident daemon
-/// (`/data/adb/apd daemon ...`). A stale instance-lock pid then cannot be
-/// mistaken for a running service (pid reuse or a plain `apd` invocation).
 fn is_daemon_process(pid: u32) -> bool {
     let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
@@ -196,24 +131,15 @@ fn is_daemon_process(pid: u32) -> bool {
         return false;
     };
     let is_apd = *argv0 == "apd" || argv0.ends_with("/apd");
-    // `apd daemon --selftest` is this very check, not the resident service.
     is_apd
         && args.iter().any(|arg| *arg == "daemon")
         && !args.iter().any(|arg| *arg == "--selftest")
 }
 
-/// What the `apd` entry at `path` actually is.
-///
-/// The three states are deliberately distinct: a *missing* entry and a *wrong*
-/// entry need different remediation text, and neither may be conflated with the
-/// passing case.
 #[derive(Debug, PartialEq, Eq)]
 enum SymlinkState {
-    /// Exists and resolves to [`defs::DAEMON_PATH`].
     Correct,
-    /// Nothing there.
     Missing,
-    /// Present but resolves elsewhere.
     Wrong(String),
 }
 
@@ -227,31 +153,18 @@ fn symlink_target_state(path: &str) -> SymlinkState {
                 SymlinkState::Correct
             }
             Ok(target) => SymlinkState::Wrong(target.display().to_string()),
-            // A dangling link: it exists but resolves nowhere, which is a wrong
-            // entry rather than an absent one.
             Err(_) => SymlinkState::Wrong("<dangling>".to_string()),
         },
     }
 }
 
-/// Can we actually look at the directories that `apd` would be resolved from?
-///
-/// Same role as [`proc_scan_available`] for the daemon check: "not found" is only
-/// a *defect* when we were allowed to look. When the directories are unreadable
-/// (EACCES on a parent, or the mount is absent) the honest answer is `unknown`,
-/// not `fail` — but it is never `ok` either.
 fn path_probe_is_determinable() -> bool {
     [defs::BINARY_DIR, defs::ADB_DIR].iter().any(|dir| {
         let path = Path::new(dir);
-        // A readable directory settles it; a *missing* directory (NotFound) also
-        // settles it (the entry really is absent, which is the defect we report).
         fs::read_dir(path).is_ok() || !path.exists()
     })
 }
 
-/// PID of the running daemon: the instance-lock pid first, then a `/proc` scan.
-/// `None` only means "no daemon observed"; the caller decides whether that is
-/// determinable (see [`proc_scan_available`]).
 fn running_daemon_pid() -> Option<u32> {
     if let Some(pid) = daemon::daemon_pid() {
         if is_daemon_process(pid) {
@@ -273,13 +186,10 @@ fn running_daemon_pid() -> Option<u32> {
     None
 }
 
-/// Can we enumerate `/proc` at all? If not, "daemon not found" is unknown, not
-/// a failure — `rc_started` must never report a false negative.
 fn proc_scan_available() -> bool {
     fs::read_dir("/proc").is_ok()
 }
 
-/// Where the currently running binary lives — reported, never assumed.
 fn running_from() -> (PathBuf, &'static str) {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("<unknown>"));
     let text = exe.to_string_lossy();
@@ -293,30 +203,6 @@ fn running_from() -> (PathBuf, &'static str) {
     (exe, origin)
 }
 
-// ---------------------------------------------------------------------------
-// AVB audit verdict (2026-11-10 S1). Pure function: inputs are the recorded
-// deployment state and a fresh observation of the boot partition, so every
-// branch below is reachable from a unit test with no device.
-//
-// Decision table (`ok` / `critical`):
-//
-// | recorded avb        | fresh observation            | ok    | why                     |
-// |---------------------|------------------------------|-------|-------------------------|
-// | any                 | unobservable (no device)     | false | unknown ≠ pass          |
-// | avb_unobservable    | unobservable                 | false | deploy could not measure|
-// | avb_no_footer       | no footer                    | false | nothing was verified    |
-// | avb_no_footer       | footer appeared              | false | partition rewritten     |
-// | avb_ok              | no footer now                | false | footer destroyed        |
-// | avb_ok              | footer, digests differ       | false | footer/vbmeta modified  |
-// | avb_ok              | footer, digests equal        | true  | measured and unchanged  |
-// | missing/unknown str | any                          | false | state.json tampered/old |
-//
-// `critical` is always true here: once `deploy` recorded a measured value, a
-// later divergence is real evidence of an AVB-touching operation. When the
-// observation is impossible we still fail (unknown is not a pass) but mark it
-// non-critical, so an unobservable block device does not send the device into
-// `needs_repair` forever — the detail says `unknown` and QA sees it.
-// ---------------------------------------------------------------------------
 fn avb_verdict(
     state: Option<&deploy::DeployState>,
     observed: &deploy::AvbObservation,
@@ -333,7 +219,6 @@ fn avb_verdict(
     let recorded_code = state.avb.as_str();
     let live = observed.code();
 
-    // 1. Could we measure at all?
     if live == "avb_unobservable" {
         return Check::unknown(
             "avb_untouched",
@@ -344,10 +229,6 @@ fn avb_verdict(
         );
     }
 
-    // 2. Deploy itself never got a measurement — nothing to compare against.
-    //    `avb_malformed` is likewise not a baseline: a footer whose fields are
-    //    illegal tells us nothing about what the boot partition "should" look
-    //    like.
     if recorded_code != "avb_ok" && recorded_code != "avb_no_footer" {
         return Check::unknown(
             "avb_untouched",
@@ -358,10 +239,6 @@ fn avb_verdict(
         );
     }
 
-    // 1b. A footer exists now but its fields are invalid (out of bounds,
-    //     overlapping, illegal vbmeta offset/size). That is a *positive*
-    //     observation of corruption — reported as FAIL, and never as the
-    //     "no footer" branch below (auditor finding 2026-11-10 #3).
     if live == "avb_malformed" {
         let was_ok = recorded_code == "avb_ok";
         return Check::new(
@@ -381,7 +258,6 @@ fn avb_verdict(
         );
     }
 
-    // 3. A previously observed footer is gone now.
     if recorded_code == "avb_ok" && live == "avb_no_footer" {
         return Check::new(
             "avb_untouched",
@@ -396,7 +272,6 @@ fn avb_verdict(
         );
     }
 
-    // 4. A footer appeared where deploy saw none.
     if recorded_code == "avb_no_footer" && live == "avb_ok" {
         return Check::new(
             "avb_untouched",
@@ -410,8 +285,6 @@ fn avb_verdict(
         );
     }
 
-    // 5. Both observations say "no footer": a legitimate un-AVB'd device, but
-    //    there is nothing to have untouched, so this must not read as a pass.
     if live == "avb_no_footer" {
         return Check::unknown(
             "avb_untouched",
@@ -423,7 +296,6 @@ fn avb_verdict(
         );
     }
 
-    // 6. Both sides claim a footer: compare the actual bytes' digests.
     let footer_match = match (&state.avb_footer_sha256, &observed.footer_sha256) {
         (Some(recorded), Some(live)) => recorded == live,
         _ => false,
@@ -483,9 +355,6 @@ fn avb_verdict(
 
 fn short_sha(value: Option<&str>) -> String {
     match value {
-        // `&sha[..16]` would panic on a non-ASCII string whose byte 16 is not a
-        // char boundary, and release builds use `panic = "abort"` — a corrupted
-        // state.json must never abort the diagnostic command (auditor 2026-11-10).
         Some(sha) if sha.chars().count() >= 16 => {
             format!("{}…", sha.chars().take(16).collect::<String>())
         }
@@ -497,11 +366,9 @@ fn short_sha(value: Option<&str>) -> String {
 pub fn run(json: bool) -> Result<()> {
     let mut checks: Vec<Check> = Vec::new();
 
-    // Deployment stage decides the criticality of everything below.
     let deployed = Path::new(defs::DAEMON_PATH).exists();
     let stage = if deployed { "deployed" } else { "undeployed" };
 
-    // ---- process identity ------------------------------------------------
     let uid = unsafe { libc::getuid() };
     checks.push(Check::new(
         "root",
@@ -510,7 +377,6 @@ pub fn run(json: bool) -> Result<()> {
         format!("uid={uid} (root-exec/deploy expect 0)"),
     ));
 
-    // ---- self binary (never hardcode /data/adb/apd) -----------------------
     let (exe, origin) = running_from();
     let exe_ok = exe.is_file() && is_executable(&exe);
     checks.push(Check::new(
@@ -527,7 +393,6 @@ pub fn run(json: bool) -> Result<()> {
         ),
     ));
 
-    // ---- deployed binary ------------------------------------------------
     let deployed_bin = if deployed {
         Check::new(
             "deployed_binary",
@@ -544,7 +409,6 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(deployed_bin);
 
-    // ---- key file (0600, 47/48 alnum, lockable) --------------------------
     let key_check = if deployed || Path::new(defs::SPROOT_KEY_FILE).exists() {
         let mut detail = "missing".to_string();
         let mut ok = false;
@@ -580,25 +444,15 @@ pub fn run(json: bool) -> Result<()> {
         "platform allows locking key pages".to_string(),
     ));
 
-    // ---- self-start chain contract (NEW-DOC-05 §3.1.3) -------------------
-    // Raw bytes, not the parsed key: the AP-side ABI (47 plain-text bytes, no
-    // NUL) is what the injected rc's `--superkey-file` path must lead to, so it
-    // is verified here rather than inferred from a successful read.
     let key_path = Path::new(defs::SPROOT_KEY_FILE);
     let superkey_check = match fs::read(key_path) {
         Ok(mut bytes) => {
             let mode = mode_of(key_path).unwrap_or(0);
             let len = bytes.len();
             let nul_free = !bytes.contains(&0);
-            // The raw copy is key material: wipe it as soon as it is measured.
-            // SAFETY: `bytes` is a live, uniquely-owned buffer we no longer use.
             unsafe { secret::wipe_bytes(bytes.as_mut_ptr(), bytes.len()) };
             let (ok, legacy48) = superkey_abi_verdict(mode, len, nul_free);
             if legacy48 {
-                // Old manager / old APK wrote 48 bytes. It still escalates
-                // (first 47 used, logged by `escalation_token`), so this is a
-                // warning, not a broken deployment: never fail an upgraded
-                // install (Lead 2026-11-09). Re-deploy rewrites it to 47.
                 warn!(
                     "[selftest] {} 是历史 48 字节文件：AP 侧 ABI 为 47 字节，运行时按前 47 使用；建议重部署或重新生成密钥",
                     defs::SPROOT_KEY_FILE
@@ -630,8 +484,6 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(superkey_check);
 
-    // Audit copy of the ramdisk rc template; init reads /init.sproot.rc, so a
-    // missing audit copy is drift evidence, not a boot blocker.
     let rc_path = Path::new(defs::SPROOT_RC_FILE);
     let rc_check = if rc_path.is_file() {
         Check::new(
@@ -658,9 +510,6 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(rc_check);
 
-    // Did the rc actually start the daemon? Never critical: deployment without
-    // a reboot is a normal intermediate state, and an unreadable /proc must not
-    // be reported as a failure ("unknown (not applicable)").
     let rc_started_check = if !deployed {
         Check::new(
             "rc_started",
@@ -692,9 +541,6 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(rc_started_check);
 
-    // ---- authorisation table (tri-state JSON, NEW-DOC-05 §13) -------------
-    // The check name stays `allow_list` for schema stability (QA/UI already map
-    // it); the detail now reports the authoritative JSON store and its states.
     let acl_check = if deployed {
         let stats = auth_list::stats();
         Check::new(
@@ -717,16 +563,9 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(acl_check);
 
-    // ---- Zygisk / APatch compatibility signal (Phase 1 placeholder) ------
-    // NeoZygisk/OnyxZygisk identify the host as APatch via `apd -V` (10762) and
-    // read `/data/adb/ap/package_config`; this check surfaces whether a Zygisk
-    // helper is present/readable. Deliberately **not critical** this round: the
-    // built-in Zygisk packaging decision is still pending (Lead 2026-11-10).
     let package_config = Path::new(defs::APATCH_PACKAGE_CONFIG);
     let package_config_exists = package_config.is_file();
     let package_config_mode = mode_of(package_config).unwrap_or(0);
-    // We write 0644: readable by a non-root Zygisk helper (group/other read),
-    // and never writable by anyone but root.
     let package_config_readable = package_config_exists
         && (package_config_mode & 0o044) != 0
         && (package_config_mode & 0o022) == 0;
@@ -746,7 +585,6 @@ pub fn run(json: bool) -> Result<()> {
         ),
     ));
 
-    // ---- hidden su -------------------------------------------------------
     let su_link = format!("{}su", defs::BINARY_DIR);
     let su_check = if deployed {
         let ok = (|| {
@@ -764,7 +602,6 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(su_check);
 
-    // ---- directory modes -------------------------------------------------
     for (name, path, want) in [
         ("dir_sproot", defs::SPROOT_DIR, 0o700u32),
         ("dir_ap", defs::WORKING_DIR, 0o700),
@@ -779,20 +616,6 @@ pub fn run(json: bool) -> Result<()> {
         ));
     }
 
-    // ---- apd resolvable from a module script's PATH (P0, 2026-11-11) ------
-    //
-    // The failure this guards against is *silent* in production: NeoZygisk runs
-    // `Command::new("apd")` inside a module script, gets ENOENT, falls back to
-    // `RootImpl::None`, and the Zygisk chain just never works — logged at
-    // `debug!`, i.e. invisible on a device. So the check is critical: once
-    // deployed, "module scripts cannot find apd" is a real defect, not a warning.
-    //
-    // Three states, and "unknown" is never a pass:
-    //   * resolvable to DAEMON_PATH               -> ok
-    //   * resolved elsewhere / not at all / PATH
-    //     missing a required entry                -> fail (critical)
-    //   * cannot be determined (no /data/adb, no
-    //     read permission on the tree)             -> unknown (not critical)
     let apd_path_check = if !deployed {
         Check::pending("apd_in_path", "first-boot self-check")
     } else {
@@ -800,20 +623,10 @@ pub fn run(json: bool) -> Result<()> {
             &std::env::var("PATH").unwrap_or_default(),
         );
         let verdict = crate::module::apd_path_verdict(&path_env, |entry| {
-            // Resolve `entry/apd` the way execvp would: follow the symlink and
-            // canonicalise, so a link to the wrong place is caught.
             let candidate = Path::new(entry).join(crate::module::APD_IN_PATH_NAME);
             fs::canonicalize(candidate).ok()
         });
         let symlink = crate::module::apd_in_path_symlink();
-        // The symlink is asserted **separately** from resolution, because the
-        // `/data/adb` PATH entry is a fallback that would otherwise hide its
-        // absence entirely: with `/data/adb/apd` present, `apd` still resolves
-        // even when `bin/apd` is gone (verified on the CLI). That masking is
-        // exactly why a missing symlink must be reported rather than absorbed —
-        // it means deploy's contract is violated, and the next PATH change (a
-        // module that rewrites PATH, a busybox-only environment) would silently
-        // reintroduce the original Zygisk failure.
         let symlink_state = symlink_target_state(&symlink);
         match verdict {
             crate::module::ApdPathVerdict::Resolved => match symlink_state {
@@ -852,11 +665,6 @@ pub fn run(json: bool) -> Result<()> {
                     ),
                 ),
             },
-            // Before declaring a failure, ask whether we were *allowed to look*.
-            // `canonicalize` fails for ENOENT (a real defect) and also for EACCES
-            // on a parent directory (we simply cannot see it). Reporting the
-            // latter as FAIL would be crying wolf on an unobservable environment,
-            // which the project's `rc_started` convention forbids.
             crate::module::ApdPathVerdict::NotFound
                 if !path_probe_is_determinable() =>
             {
@@ -905,14 +713,8 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(apd_path_check);
 
-    // ---- daemon + socket -------------------------------------------------
     let mut daemon_alive = false;
     if deployed {
-        // BUG-APD-9 fix (2026-11-12): the lock-file pid alone cannot prove the
-        // daemon is alive — after a reboot the pid may have been reused by an
-        // unrelated process, making `alive=true` (and summary `daemon_ready`) a
-        // lie. `running_daemon_pid()` additionally verifies the /proc cmdline
-        // really is `apd daemon` (same standard the rc_started check uses).
         daemon_alive = running_daemon_pid().is_some();
         checks.push(Check::new(
             "daemon",
@@ -945,14 +747,6 @@ pub fn run(json: bool) -> Result<()> {
         sock_state,
     ));
 
-    // ---- deploy consistency (APD-3 ③-1) --------------------------------
-    //
-    // "File present but state says not deployed" must never be silent. Three
-    // facts are checked together, and any disagreement is reported rather than
-    // smoothed over:
-    //   binary present + state.json present  -> consistent ("deployed")
-    //   binary present + marker present      -> an interrupted deploy
-    //   binary present + neither             -> inconsistent (older build)
     let deploy_consistency = {
         let binary = Path::new(defs::DAEMON_PATH).exists();
         let state_present = deploy::read_state().is_some();
@@ -997,20 +791,6 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(deploy_consistency);
 
-    // ---- daemon subsystems (APD-2, 2026-11-11) ---------------------------
-    //
-    // The uid-listener and the auth socket are the daemon's two long-lived
-    // subsystems; before APD-2 they could die with one log line while every
-    // health check kept passing. The daemon now publishes its supervision state
-    // to `daemon_subsystems.json`, and this check reads it.
-    //
-    // Three outcomes, and "unknown" is never a pass:
-    //   * every subsystem `running`            -> ok
-    //   * any `gave_up`                        -> FAIL (critical): that subsystem
-    //     is down for the rest of the boot — su requests or list sync are dead
-    //   * no published state / daemon absent   -> unknown (not critical)
-    //
-    // A `restarting` subsystem is reported but not failed: it is recovering.
     let subsystems_check = if !deployed {
         Check::pending("daemon_subsystems", "first-boot self-check")
     } else {
@@ -1069,7 +849,6 @@ pub fn run(json: bool) -> Result<()> {
                         ),
                     )
                 } else if summary.is_empty() {
-                    // Published a file with no subsystem array: we cannot judge.
                     Check::unknown(
                         "daemon_subsystems",
                         format!("unknown — {detail} carries no `subsystems` array. NOT a pass."),
@@ -1094,7 +873,6 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(subsystems_check);
 
-    // ---- boot-loop guard -------------------------------------------------
     let boot_count = fs::read_to_string(defs::SPROOT_BOOT_COUNT_FILE)
         .ok()
         .map(|s| s.trim().to_string())
@@ -1107,7 +885,6 @@ pub fn run(json: bool) -> Result<()> {
         format!("boot_count={boot_count} safemode={safemode}"),
     ));
 
-    // ---- deploy state / version consistency / AVB audit ------------------
     let state = deploy::read_state();
     if deployed {
         let commit_match = state
@@ -1124,17 +901,6 @@ pub fn run(json: bool) -> Result<()> {
                 defs::VERSION_COMMIT.trim()
             ),
         ));
-        // ---- AVB audit: re-measure, never trust the recorded string --------
-        // 2026-11-10 S1 fix. Before this, deploy wrote the literal
-        // `"vbmeta_untouched"` and this check compared it to the same literal:
-        // structurally always PASS and unrelated to any real vbmeta (the exact
-        // anti-pattern AVB-3 shipped once, HANDOFF-2026-11-08 §"教训").
-        //
-        // Now the check *re-reads the boot partition* and compares its digests
-        // to the ones recorded at deploy time. Every branch that cannot measure
-        // reports `ok=false` with a reason — an unverifiable AVB claim must never
-        // render as `[ok]`. See `avb_verdict` for the decision table and its
-        // unit tests (`avb_verdict_*`), including the negative samples.
         let observed = deploy::probe_avb();
         checks.push(avb_verdict(state.as_ref(), &observed));
     } else {
@@ -1145,7 +911,6 @@ pub fn run(json: bool) -> Result<()> {
         checks.push(Check::pending("avb_untouched", "first-boot self-check"));
     }
 
-    // ---- SELinux ---------------------------------------------------------
     checks.push(Check::new(
         "selinux",
         true,
@@ -1158,11 +923,6 @@ pub fn run(json: bool) -> Result<()> {
     ));
 
     let critical_ok = checks.iter().filter(|c| c.critical).all(|c| c.ok);
-    // Stable summary for the manager UI (app-client maps these four states):
-    //   undeployed    — 未部署（App 首启自检，正常）
-    //   deployed      — 已部署但 daemon 未在跑（可能刚重启/被停）
-    //   daemon_ready  — 已部署且 daemon 在跑
-    //   needs_repair  — 已部署但有 critical 项失败
     let summary = if !deployed {
         "undeployed"
     } else if !critical_ok {
@@ -1183,8 +943,6 @@ pub fn run(json: bool) -> Result<()> {
     } else {
         println!("stage: {stage}");
         for c in &checks {
-            // `unknown` must never print as `[ok]` (2026-11-10 S1): an
-            // unverifiable assertion is not a passing one.
             println!(
                 "[{}] {}{} — {}",
                 c.status,
@@ -1205,7 +963,6 @@ pub fn run(json: bool) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// `module.prop` parsing used by the `zygisk` selftest check.
     #[test]
     fn module_prop_version_parsing() {
         assert_eq!(
@@ -1220,29 +977,18 @@ mod tests {
         assert_eq!(parse_module_prop_version(""), None);
     }
 
-    /// `superkey_file` verdict must not fail an upgraded install: a legacy
-    /// 48-byte file passes with the `legacy48` flag (warn + detail), while a
-    /// truly broken file (length/mode/NUL) still fails.
     #[test]
-    fn superkey_verdict_accepts_47_and_legacy_48() {        // canonical 47 plain bytes
+    fn superkey_verdict_accepts_47_and_legacy_48() {
         assert_eq!(superkey_abi_verdict(0o600, 47, true), (true, false));
-        // legacy 48: pass (so summary stays daemon_ready/deployed), flagged
         assert_eq!(superkey_abi_verdict(0o600, 48, true), (true, true));
-        // wrong mode / short / long / NUL-tainted → fail, not "legacy"
         assert_eq!(superkey_abi_verdict(0o644, 47, true), (false, false));
         assert_eq!(superkey_abi_verdict(0o600, 46, true), (false, false));
         assert_eq!(superkey_abi_verdict(0o600, 49, true), (false, false));
         assert_eq!(superkey_abi_verdict(0o600, 47, false), (false, false));
         assert_eq!(superkey_abi_verdict(0o600, 48, false), (false, false));
-        // 48 with a NUL is the kernel format copied in by hand, not legacy 48
         assert_eq!(superkey_abi_verdict(0o600, 48, false), (false, false));
     }
 
-    // -----------------------------------------------------------------------
-    // AVB verdict (2026-11-10 S1). These are the tests that make the check
-    // *falsifiable* — the property the previous `state.avb == "vbmeta_untouched"`
-    // comparison structurally could not have (write a constant, read it back).
-    // -----------------------------------------------------------------------
 
     fn avb_state(
         code: &str,
@@ -1271,11 +1017,6 @@ mod tests {
         vbmeta: Option<&str>,
         problem: Option<&str>,
     ) -> deploy::AvbObservation {
-        // Outcome mirrors what a real observation would report for these inputs,
-        // so tests exercise the same `code()` mapping as production:
-        //   no footer digest at all         -> Unobservable (nothing measured)
-        //   footer + vbmeta digests present -> Ok
-        //   footer digest but no vbmeta     -> footer-only mode, still Ok
         let (outcome, footer_present) = if footer.is_none() {
             (deploy::AvbOutcome::Unobservable, false)
         } else {
@@ -1292,8 +1033,6 @@ mod tests {
         }
     }
 
-    /// Like [`observed`] but lets the caller choose the outcome explicitly — used
-    /// to exercise `avb_malformed` / `avb_no_footer` branches.
     fn observed_as(
         code: &str,
         partition_bytes: u64,
@@ -1320,7 +1059,6 @@ mod tests {
     const F: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const V: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// The only PASS branch: deploy measured, and the re-measurement matches.
     #[test]
     fn avb_verdict_passes_only_on_matching_measurements() {
         let state = avb_state("avb_ok", Some(F), Some(V), Some(8192));
@@ -1332,13 +1070,9 @@ mod tests {
         assert!(c.detail.contains("measured OK"), "detail={}", c.detail);
     }
 
-    /// **Negative sample: footer destroyed.** Deploy saw a footer, the device now
-    /// has none → FAIL (and critical). Under the old tautology this scenario was
-    /// unreachable, because nobody ever read the partition.
     #[test]
     fn avb_verdict_fails_when_footer_disappears() {
         let state = avb_state("avb_ok", Some(F), Some(V), Some(8192));
-        // A *measured* no-footer (the partition was read; the magic is gone).
         let live = observed_as("avb_no_footer", 8192, Some("no AVB footer (magic at -64 is ...)"));
         let c = avb_verdict(Some(&state), &live);
         assert!(!c.ok, "missing footer must FAIL: {}", c.detail);
@@ -1347,9 +1081,6 @@ mod tests {
         assert!(c.detail.contains("missing now"), "detail={}", c.detail);
     }
 
-    /// **Negative sample: footer or vbmeta modified.** Same size, same footer
-    /// magic, different bytes → FAIL. The footer digest alone would catch a
-    /// footer rewrite; the vbmeta digest catches payload tampering.
     #[test]
     fn avb_verdict_fails_when_vbmeta_changes() {
         let state = avb_state("avb_ok", Some(F), Some(V), Some(8192));
@@ -1369,8 +1100,6 @@ mod tests {
         assert!(c.detail.contains("footer digest"), "detail={}", c.detail);
     }
 
-    /// **Negative sample: partition resized.** The footer lives at the end, so a
-    /// resize necessarily moves it — even with identical digests this must FAIL.
     #[test]
     fn avb_verdict_fails_when_partition_size_changes() {
         let state = avb_state("avb_ok", Some(F), Some(V), Some(8192));
@@ -1380,7 +1109,6 @@ mod tests {
         assert!(c.detail.contains("partition size"), "detail={}", c.detail);
     }
 
-    /// A footer appearing where there was none is also a rewrite → FAIL.
     #[test]
     fn avb_verdict_fails_when_footer_appears() {
         let state = avb_state("avb_no_footer", None, None, Some(8192));
@@ -1390,13 +1118,9 @@ mod tests {
         assert!(c.detail.contains("was rewritten"), "detail={}", c.detail);
     }
 
-    /// "No footer" on both sides is a legitimate un-AVB'd device, but it is
-    /// **not** a pass: nothing was verified. Non-critical so the device is not
-    /// pushed into `needs_repair` for a state we cannot act on.
     #[test]
     fn avb_verdict_no_footer_is_not_a_pass() {
         let state = avb_state("avb_no_footer", None, None, Some(8192));
-        // Readable partition that genuinely carries no AVB footer.
         let c = avb_verdict(
             Some(&state),
             &observed_as("avb_no_footer", 8192, Some("no AVB footer")),
@@ -1407,10 +1131,6 @@ mod tests {
         assert!(c.detail.contains("not a pass"), "detail={}", c.detail);
     }
 
-    /// **Unknown is never a pass.** An unreadable block device reports
-    /// `ok=false` + `status=unknown`, so the text UI prints neither `[ok]` nor
-    /// `[fail]` — matching the existing `rc_started` convention ("无法判定报
-    /// unknown 不误报失败") while still refusing to claim a pass.
     #[test]
     fn avb_verdict_unobservable_is_unknown_not_pass() {
         let state = avb_state("avb_ok", Some(F), Some(V), Some(8192));
@@ -1422,8 +1142,6 @@ mod tests {
         assert!(c.detail.contains("NOT a pass"), "detail={}", c.detail);
     }
 
-    /// Deploy itself could not measure (recorded `avb_unobservable`) → still not
-    /// a pass, even if the device is readable now: there is no baseline.
     #[test]
     fn avb_verdict_without_recorded_measurement_never_passes() {
         let state = avb_state("avb_unobservable", None, None, None);
@@ -1433,10 +1151,6 @@ mod tests {
         assert!(c.detail.contains("NOT a pass"), "detail={}", c.detail);
     }
 
-    /// The old sentinel string is now **worthless**: a state.json still holding
-    /// `"vbmeta_untouched"` (e.g. written by the buggy build) must fail loudly
-    /// rather than keep passing. This is the direct regression test for the S1
-    /// bug: with the old code this exact input returned `ok=true`.
     #[test]
     fn avb_verdict_rejects_legacy_self_referential_sentinel() {
         let legacy = avb_state("vbmeta_untouched", None, None, None);
@@ -1450,7 +1164,6 @@ mod tests {
         assert!(c.detail.contains("not a measurement"), "detail={}", c.detail);
     }
 
-    /// Missing state.json → not a pass.
     #[test]
     fn avb_verdict_without_state_is_not_a_pass() {
         let c = avb_verdict(None, &observed(8192, Some(F), Some(V), None));
@@ -1459,9 +1172,6 @@ mod tests {
         assert!(c.detail.contains("no state.json"), "detail={}", c.detail);
     }
 
-    /// `pending` (stage=undeployed) is the one non-`ok`-renderable exception:
-    /// it is "not applicable yet", not an assertion, so it stays `ok: true` with
-    /// a distinct status — and it must never be confused with `unknown`.
     #[test]
     fn pending_and_unknown_are_distinct_statuses() {
         let pending = Check::pending("avb_untouched", "first-boot self-check");
@@ -1474,56 +1184,38 @@ mod tests {
         assert!(!unknown.critical);
         assert_eq!(unknown.status, "unknown");
         assert_ne!(pending.status, unknown.status);
-        // Neither may ever render as the passing label.
         assert_ne!(unknown.status, "ok");
     }
 
-    // -----------------------------------------------------------------------
-    // `short_sha` must never panic (auditor finding 2026-11-10).
-    //
-    // It formats digests read from `state.json`, which an attacker or a bad write
-    // can fill with arbitrary bytes. The old `&sha[..16]` sliced by **byte** and
-    // panicked whenever byte 16 was not a UTF-8 char boundary — and release builds
-    // use `panic = "abort"`, so a corrupted state file would abort `apd selftest`
-    // instead of reporting the corruption.
-    // -----------------------------------------------------------------------
 
     #[test]
     fn short_sha_handles_multibyte_and_short_inputs() {
-        // Multi-byte chars: 16 *bytes* lands mid-character, 16 *chars* does not.
-        let multibyte = "Ω".repeat(40); // 2 bytes per char
+        let multibyte = "Ω".repeat(40);
         let out = short_sha(Some(&multibyte));
         assert_eq!(out.chars().count(), 17, "16 chars + ellipsis: {out}");
         assert!(out.ends_with('…'), "{out}");
 
-        // 3-byte and 4-byte code points, and a mix.
         for s in [
             "日本語".repeat(20),
             "😀".repeat(20),
-            format!("{}{}", "Ω".repeat(9), "日本語日本語日本"), // 9 + 8 = 17 chars
+            format!("{}{}", "Ω".repeat(9), "日本語日本語日本"),
         ] {
             let out = short_sha(Some(&s));
             assert!(out.ends_with('…'), "{out}");
         }
 
-        // A byte-16-boundary-violating prefix in isolation: 15 ASCII + 1 two-byte
-        // char means byte offset 16 is *inside* the char — the old code panicked.
         let boundary = format!("{}{}", "a".repeat(15), "Ω".repeat(10));
         let _ = short_sha(Some(&boundary));
 
-        // Short inputs pass through untouched; anything non-ASCII short is safe.
         assert_eq!(short_sha(Some("abc")), "abc");
         assert_eq!(short_sha(Some("Ω")), "Ω");
         assert_eq!(short_sha(None), "<none>");
 
-        // Exactly 16 chars still gets the ellipsis treatment.
         let sixteen = "a".repeat(16);
         assert_eq!(short_sha(Some(&sixteen)), format!("{}…", "a".repeat(16)));
-        // 15 chars is returned verbatim.
         assert_eq!(short_sha(Some(&"a".repeat(15))), "a".repeat(15));
     }
 
-    /// The malformed footer is its own outcome — not "no footer", not a pass.
     #[test]
     fn avb_verdict_malformed_footer_is_distinct_from_no_footer() {
         let state = avb_state("avb_ok", Some(F), Some(V), Some(8192));
@@ -1534,22 +1226,12 @@ mod tests {
         assert_eq!(c.status, "fail");
         assert!(c.detail.contains("structurally invalid"), "detail={}", c.detail);
 
-        // With no valid baseline it must still not pass.
         let no_baseline = avb_state("avb_no_footer", None, None, Some(8192));
         let c = avb_verdict(Some(&no_baseline), &malformed);
         assert!(!c.ok, "detail={}", c.detail);
         assert_eq!(c.status, "fail");
     }
 
-    // -----------------------------------------------------------------------
-    // `apd_in_path` symlink classification (P0, 2026-11-11).
-    //
-    // `symlink_target_state` is the piece that decides whether the deployed
-    // `bin/apd` entry is correct. It has to be asserted separately from PATH
-    // resolution because the `/data/adb` PATH entry masks a missing symlink
-    // (verified on the CLI: deleting `bin/apd` still resolved `apd`). These
-    // tests build real links in a temp dir, so no root and no device.
-    // -----------------------------------------------------------------------
 
     struct LinkScratch(PathBuf);
     impl LinkScratch {
@@ -1575,7 +1257,6 @@ mod tests {
         }
     }
 
-    /// A missing entry is `Missing`, never silently `Correct`.
     #[test]
     fn symlink_state_reports_missing() {
         let scratch = LinkScratch::new("missing");
@@ -1585,8 +1266,6 @@ mod tests {
         );
     }
 
-    /// A link to the wrong binary is `Wrong`, and the detail carries the target
-    /// so an operator can see *where* it points.
     #[test]
     fn symlink_state_reports_wrong_target() {
         let scratch = LinkScratch::new("wrong");
@@ -1603,8 +1282,6 @@ mod tests {
         }
     }
 
-    /// A dangling symlink exists but resolves nowhere: `Wrong`, not `Missing`
-    /// (the remediation differs — "recreate the link", not "deploy never ran").
     #[test]
     fn symlink_state_reports_dangling_as_wrong() {
         let scratch = LinkScratch::new("dangling");
@@ -1616,9 +1293,6 @@ mod tests {
         );
     }
 
-    /// A regular file (not a link) at that path is `Wrong`, not `Correct`:
-    /// deploy installs a *symlink* to the daemon, and a stale copy would run
-    /// outdated code.
     #[test]
     fn symlink_state_rejects_a_plain_file() {
         let scratch = LinkScratch::new("plainfile");
@@ -1630,3 +1304,4 @@ mod tests {
         }
     }
 }
+
