@@ -66,3 +66,18 @@
 - 工具：`tools/gh.py push` 保留经 gh-proxy.org 的推送回退。该回退会把 GitHub 令牌发给这个第三方代理；人类已知晓并明确同意继续使用。`kt_missing_imports.py` 现在能发现“调用了别的包的顶层函数却没 import”。
 
 `v2-stable` → `7429d3c`（`run30-1049`），首次包含修正后的内核认证块。
+
+
+## 第三轮逐行审查修复（提交 1052–1059）
+
+- 管理器/引擎认证链核对：内核触发串、embed 写入、spd execve 串、隐藏目录前缀、JNI UID、verify_patch 六处逐字节一致；非管理器 UID 无法提权，JNI 路径不会产出 uid=0 的门禁镜像。
+- KeyMatch 改为比较修补时记录的管理器 UID 指纹，不再因常量 token 永远显示“一致”。
+- 引擎报告在 manager-UID 模式下如实标注 `stored_len=16`、`abi=token16+nul+uid@32`、embed 组名与进度文案。
+- 模块安装器（installer.sh）：
+  - MODID 改取 Rust 已校验的 `AP_MODULE`，并对 `$MODPATH` 等统一加引号，杜绝重复 `id=` 行导致的路径穿越与 `rm -rf` 误删；
+  - `customize.sh` 与主体解压失败均 `abort`，不再把半解压模块标为成功；
+  - `set_perm*`、`mktouch`、`mark_remove` 参数加引号，`find` 的 `-o` 分组修正。
+- 安装暂存：Rust 预解压目录在安装脚本全部成功后才写 `.sproot_staged` 标记；`handle_updated_modules` 对无标记且非卸载的暂存目录直接清理，不再把中断安装的原始副本提升为正式模块；提升后删除标记；失败清理仅针对本次已解压的目录，不误删上次合法暂存；restorecon 同时作用于 staged 与 live 的 `system/`。
+- metamodule 的 metainstall 退出码改为 `exit $?` 正确回传。
+- 工作流 YAML 注释清理（214 行），原文备份 `md/ZS/comments-yml.md`；清理后全部 workflow 实测运行成功。
+- `v2-stable` → `079f77e`（`run38-1059`）。
