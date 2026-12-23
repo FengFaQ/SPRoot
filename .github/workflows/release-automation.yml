@@ -1,24 +1,3 @@
-# SPRoot 发布自动化
-#
-# 双轨制（2026-11-13 重构，替代旧 release-gate 的人工发布模式）：
-#
-#   job 1  pre-release —— 每次成功构建后自动创建 pre-release：
-#     - tag: pre-<short-sha>
-#     - 标记 pre-release，changelog（更新日志）只写在 pre 里
-#     - 附件：APK / skroot-patch / libskrootpatch.so / magiskboot / apd / 校验和
-#
-#   job 2  rolling-stable —— 把"正式版"指向最新：
-#     - tag: v2-stable（固定 tag，强制移动到最新成功构建的 commit）
-#     - **不含 changelog**（更新日志只在 pre），正文只写"指向 pre-<sha>"
-#     - 标记 pre-release=false（GitHub 把它排在 Releases 顶部的 Latest 位置）
-#     - 用户语义："正式版始终指向最新构建"
-#
-# 门禁：本工作流只做基本完整性断言（LIC 存在、APK AArch64、无 x86-64 混入），
-#       保留旧 release-gate 的 LIC/ARCH/VER 精神但精简；engine 再许可确认门禁
-#       按用户决定（2026-11-13）对 pre 与 stable 均**免除**。
-#
-# 触发：push 到 main（本工作流所在分支）成功跑完 build 链后自动执行；
-#       也可手动触发（跳过等待构建，直接聚合最新可用 artifacts）。
 
 name: Release automation
 
@@ -58,9 +37,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # 必须取完整历史：workflow_run 的目标可能是"刚完成构建、但 main 已前进"的
-          # 上一个 commit。fetch-depth: 1 时该对象不在本地，git tag -f 会报
-          # nonexistent object（2026-12-21 run 50734691281 真实失败）。
           fetch-depth: 0
 
       - name: Resolve target commit

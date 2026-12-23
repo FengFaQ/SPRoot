@@ -1,8 +1,5 @@
 name: License attribution guard (LIC-DRIFT)
 
-# 目的：`engine/src` 里的 15 个 patch 文件是 SKRoot 上游 proprietary 内容的逐字节副本。
-# 一旦被改动，LICENSES.md 的「完全相同」标注即成为错误陈述（法律风险）。
-# 本工作流在每次 push 时校验许可文件存在性 + 上游文件 sha256 指纹未漂移。
 
 on:
   push:

@@ -1,25 +1,3 @@
-# SPRoot 静态质量门禁（D7）
-#
-# 目的：v2 每次 push 都跑 quality/static/ 下的静态检查脚本（与 apk/apd/engine/licenses/release
-# 五个工作流不重复：本工作流只做「源码静态一致性」，不构建任何产物、不下载 artifact）：
-#   - check_licenses.py    许可标注漂移（LIC-DRIFT）；sha256 比对同时接受原始字节与
-#                           CRLF→LF 归一化字节（否则 Windows 检出必假红、CI 全绿），
-#                           --self-test 用 LF/CRLF 两种检出 + 篡改/缺 LICENSE 负样本证明
-#   - check_error_codes.py 错误码表一致性（docs §6.1 ↔ Models.kt/ApdClient.kt）
-#   - verify_patch.py --help   修补产物校验脚本 argparse 契约可用
-#   - verify_patch.py --self-test  合成夹具自检：V1~V7/BI/RB 每条断言都必须在
-#                               「已知坏样本」上 FAIL、在「已知好样本」上 PASS，
-#                               任一断言退化成永远 PASS → 本工作流红（AVB-3 空断言防线）
-#   - check_kt_syntax.py     Kotlin 字符串/三引号/括号配对 + 嵌套双引号（推前自检 #1）
-#   - check_kt_signatures.py Kotlin 具名参数 vs 函数定义签名（推前自检 #2）
-#   - check_kt_imports.py    Kotlin 跨包缺 import（推前自检 #3）
-#   - check_builtin_assets.py 内置模块物料校验（清单 ↔ 磁盘 ↔ Kotlin 表 三方一致，可复现防漂移）
-#   - check_module_json_schema.py `apd module list --json` 字段集三方对齐
-#                               （apd emit ↔ 文档 §3.1.1 ↔ 客户端 fromMap）
-# 三个 check_kt_* 的背景：连发两次「CI 才暴露的低级编译错误」后固化的本地自检，
-# 现在作为门禁拦住**所有**改 app/ 的提交（不只靠人记得跑）。
-#
-# 约定：三个脚本**必须存在且必须跑通**（缺失或退出码 != 0 → 本工作流红）。
 name: ci-static
 
 on:
@@ -157,10 +135,6 @@ jobs:
           python3 quality/static/verify_patch.py --help > /dev/null
           echo "verify_patch.py --help PASS"
 
-      # V1~V7 / BI / RB 共 400+ 行断言需要 --in/--out/--report 才会执行；只跑 --help
-      # 等于从未验证过任何一条真实断言（AVB-3 空断言事故的同类风险）。
-      # --self-test 用内存合成夹具把每条断言跑「正样本必须 PASS + 负样本必须变红」，
-      # 任一断言退化成永远 PASS → 本步骤红。这是硬门禁，不可降级为 warn。
       - name: verify_patch.py --self-test (断言真实性门禁)
         run: |
           set -e
