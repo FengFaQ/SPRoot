@@ -672,15 +672,52 @@ fn read_request(stream: &mut UnixStream) -> Result<String> {
     Ok(text)
 }
 
-fn drain_stream<S>(stream: S) -> std::thread::JoinHandle<Vec<u8>>
+type Drain = (
+    std::thread::JoinHandle<Vec<u8>>,
+    std::sync::Arc<AtomicBool>,
+);
+
+fn drain_stream<S>(stream: S) -> Drain
 where
-    S: std::io::Read + Send + 'static,
+    S: std::io::Read + std::os::fd::AsRawFd + Send + 'static,
 {
-    std::thread::spawn(move || {
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let worker = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 8192];
         let mut stream = stream;
+        let fd = stream.as_raw_fd();
         loop {
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut pfd, 1, 1000) };
+            if ready == 0 {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                continue;
+            }
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if pfd.revents & libc::POLLIN == 0 {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let room = DRAIN_OUTPUT_CAP.saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..n.min(room)]);
+                    }
+                }
+                continue;
+            }
             match stream.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
@@ -690,23 +727,26 @@ where
             }
         }
         buf
-    })
+        })
+    };
+    (worker, stop)
 }
 
 const DRAIN_OUTPUT_CAP: usize = 16 << 20;
 
-fn drain_result(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> String {
-    let Some(handle) = handle else {
+fn drain_result(drain: Option<Drain>) -> String {
+    let Some((handle, stop)) = drain else {
         return String::new();
     };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(handle.join().unwrap_or_default());
     });
-    match rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-        Err(_) => String::new(),
-    }
+    let result = rx.recv_timeout(Duration::from_secs(2));
+    stop.store(true, Ordering::Release);
+    result
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .unwrap_or_default()
 }
 
 fn run_su(su: &Path, cmd: &str, uid: u32) -> Result<(String, String, i32)> {
@@ -971,14 +1011,8 @@ mod tests {
             .unwrap_or_else(|| {
                 124
             });
-        let stdout = stdout_thread
-            .and_then(|h| h.join().ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-            .unwrap_or_default();
-        let stderr = stderr_thread
-            .and_then(|h| h.join().ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-            .unwrap_or_default();
+        let stdout = drain_result(stdout_thread);
+        let stderr = drain_result(stderr_thread);
         Ok((stdout, stderr, code))
     }
 
@@ -1027,11 +1061,11 @@ mod tests {
         let stderr_thread = child.stderr.take().map(drain_stream);
         let status = utils::wait_timeout(&mut child, Duration::from_secs(2)).expect("wait");
         assert!(status.is_none(), "the sleeper must be killed by the timeout");
-        let stdout = stdout_thread
-            .and_then(|h| h.join().ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-            .unwrap_or_default();
-        let _ = stderr_thread.map(|h| h.join());
+        let stdout = drain_result(stdout_thread);
+        if let Some((handle, stop)) = stderr_thread {
+            stop.store(true, Ordering::Release);
+            let _ = handle.join();
+        }
         assert!(
             stdout.contains("BEFORE-KILL"),
             "output produced before the kill must be returned, got {stdout:?}"
