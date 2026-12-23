@@ -1,12 +1,34 @@
 # ZS：代码注释清理前的关键约定备份
 
-本目录保存从源码注释中迁出的重要设计约束；代码文件按人类要求保持精简注释。
+本目录保存从源码注释中迁出的重要设计约束与原文备份；第一方源码已不保留解释性注释。
+
+## 注释清理范围与原文备份
+
+| 批次 | 提交 | 范围 | 删除行 | 注释原文备份 |
+|---|---|---|---:|---|
+| 1 | `1031` | `app/src/main/java/com/sproot/manager/**`（70 个 Kotlin） | 1973 | `comments-app.md` |
+| 2 | `1032` | `spd/src/*.rs`、`spd/tests/*.rs`（不含 `cli.rs`，25 个） | 约 3000 | `comments-spd.md` |
+| 3 | `1033` | `quality/static/*.py`、`tools/*.py`（28 个） | 约 700 | `comments-py.md` |
+
+剥离方法：按语言做词法扫描，只删注释、不碰字符串/字符字面量；整行注释直接删行。
+每个文件剥离前后用独立的词法剥离器比较“去空白代码骨架”，完全一致才落盘。
+
+### 有意保留的注释
+- `spd/src/cli.rs` 的 clap `///` 文档注释：会编进二进制作为子命令 `about` 文本，
+  `quality/static/check_apd_capabilities.py` 依赖它。
+- `engine/src/patch_*.cpp/.h`、`skroot_patch_main.cpp` 等上游衍生文件及 `engine/android` 第三方代码：
+  受 `LICENSES.md` 指纹与上游许可约束，未改动。
+- `spd/assets/init.sproot.rc`：注释参与 `check_rc_template.py` 的反例断言。
+- Python 的 shebang、`SPDX`/版权行、`# noqa`/`# type:` 等功能性指令。
+- 各语言的许可证/版权头一律保留。
+- `.github/workflows/*.yml` 的注释：`check_ci_wiring.py` 等门禁依据其中的接线说明，暂未清理。
+- Python 文档字符串（运行时对象）未清理。
 
 ## 管理器识别（无 Root 密钥）
 - 内核 do_execve 跳板嵌入：公开触发串 `SPROOTAutoAuthMa`（NUL 结尾）+ 偏移 32 处的 `manager_uid`（u32 LE）。
 - 仅当 `cred->uid == manager_uid` 时才清除 cred/seccomp；其他 UID 即使知道触发串也不能提权。
 - ADR 位移相对当前指令，UID 校验处必须重新计算偏移。
-- apd `supercall::escalate_manager()` 执行同一公开触发串；`SecretStore` 返回的 47 字符值仅为旧部署目录命名兼容，不再是秘密。
+- spd（原 apd，`apd` 目录是指向 `spd` 的兼容符号链接）`supercall::escalate_manager()` 执行同一公开触发串；`SecretStore` 返回的 47 字符值仅为旧部署目录命名兼容，不再是秘密。
 - 隐藏目录前缀取该兼容串前 16 字符 `SPROOTAutoAuthMa`，必须与内核认证块前缀一致。
 - 管理器 UID 在修补时写入；重装换 UID 后需重新修补刷入。
 
