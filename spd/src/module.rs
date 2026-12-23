@@ -904,22 +904,78 @@ fn install_module_staged(zip: &str, quiet: bool) -> Result<String> {
     archive.extract(&_module_update_dir)?;
 
     say(quiet, "- Running module installer");
-    exec_install_script(zip, is_metamodule, &module_id, quiet)?;
+    let live = LiveState::capture(Path::new(&module_dir));
+    let installed = (|| -> Result<()> {
+        exec_install_script(zip, is_metamodule, &module_id, quiet)?;
 
-    let module_system_dir = PathBuf::from(module_dir.clone()).join("system");
-    if module_system_dir.exists() {
-        #[cfg(unix)]
-        fs::set_permissions(&module_system_dir, fs::Permissions::from_mode(0o755))?;
-        restorecon::restore_syscon(&module_system_dir)?;
+        let module_system_dir = PathBuf::from(module_dir.clone()).join("system");
+        if module_system_dir.exists() {
+            #[cfg(unix)]
+            fs::set_permissions(&module_system_dir, fs::Permissions::from_mode(0o755))?;
+            restorecon::restore_syscon(&module_system_dir)?;
+        }
+
+        if is_metamodule {
+            say(quiet, "- Creating metamodule symlink");
+            metamodule::ensure_symlink(&module_dir)?;
+        }
+
+        mark_update()?;
+        Ok(())
+    })();
+    if let Err(e) = installed {
+        live.restore();
+        return Err(e);
     }
-
-    if is_metamodule {
-        say(quiet, "- Creating metamodule symlink");
-        metamodule::ensure_symlink(&module_dir)?;
-    }
-
-    mark_update()?;
     Ok(module_id)
+}
+
+struct LiveState {
+    dir: std::path::PathBuf,
+    had_disable: bool,
+    had_remove: bool,
+    module_prop: Option<Vec<u8>>,
+}
+
+impl LiveState {
+    fn capture(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            had_disable: dir.join("disable").exists(),
+            had_remove: dir.join("remove").exists(),
+            module_prop: fs::read(dir.join("module.prop")).ok(),
+        }
+    }
+
+    fn restore(&self) {
+        let flag = |name: &str, present: bool| {
+            let path = self.dir.join(name);
+            if present {
+                if !path.exists() {
+                    let _ = fs::File::create(&path);
+                }
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        };
+        flag("disable", self.had_disable);
+        flag("remove", self.had_remove);
+        let prop = self.dir.join("module.prop");
+        match &self.module_prop {
+            Some(bytes) => {
+                if let Err(e) = fs::write(&prop, bytes) {
+                    warn!("cannot restore {}: {e}", prop.display());
+                }
+            }
+            None => {
+                let _ = fs::remove_file(&prop);
+            }
+        }
+        warn!(
+            "install failed after the installer touched the live module dir; restored disable/remove flags and module.prop in {}",
+            self.dir.display()
+        );
+    }
 }
 
 pub fn install_module(zip: &str) -> Result<()> {
@@ -1999,6 +2055,23 @@ mod tests {
         assert_eq!(classify_install_error(&misleading), EXIT_IO_FAILED);
         assert_ne!(classify_install_error(&misleading), EXIT_TIMEOUT);
         assert_ne!(classify_install_error(&misleading), EXIT_SCRIPT_FAILED);
+    }
+
+    #[test]
+    fn failed_install_restores_live_module_state() {
+        let src = include_str!("module.rs");
+        let body = src
+            .split("fn install_module_staged(")
+            .nth(1)
+            .and_then(|rest| rest.split("pub fn install_module(").next())
+            .expect("install_module_staged must exist");
+        assert!(
+            body.contains("let live = LiveState::capture(")
+                && body.contains("exec_install_script(")
+                && body.contains("live.restore()"),
+            "the live module flags and module.prop must be captured before the installer runs \
+             and restored when any later step fails"
+        );
     }
 
     #[test]
