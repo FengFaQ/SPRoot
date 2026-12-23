@@ -96,4 +96,4 @@
 - bootimg：识别 zstd/xz 为未知压缩并拒绝；AVB footer 的 original_image_size 必须覆盖 kernel 且不超过文件（去 footer），否则 repack 失败；arm64 构建脚本强制 ANDROID_API 为 >=29 的整数。
 - 未修：bootimg 对其它未知压缩仍按 Raw 处理（合成 T-12 样本无 ARM64 magic，严格判断会破坏既有自检）；引擎畸形版本串 stoi 异常与符号偏移范围校验尚未改。
 
-`v2-stable` → `4a871c8`（`run41-1065`）。
+`v2-stable` → `20ce1cb`（`run42-1068`，含 `read_request` 2 秒总时限 `1067`）。
