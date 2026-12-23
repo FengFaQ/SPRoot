@@ -53,6 +53,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 @Composable
 fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
     var key by remember { mutableStateOf<String?>(null) }
@@ -64,8 +65,8 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
     fun reload() {
         loading = true
         Thread {
-            val k = key ?: runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull().also { key = it }
-            val r = if (k != null) ModuleRepository.list(context, k) else null
+            val k = key ?: runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull().also { key = it }
+            val r = if (k != null) ModuleRepository.list(appContext, k) else null
             if (r?.ok == true) {
                 modules = r.modules.associateBy { it.id }
             } else {
@@ -144,7 +145,7 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
                                             busyId = component.id
                                             modules = modules + (installed.id to installed.copy(enabled = enable))
                                             Thread {
-                                                val r = ModuleRepository.setEnabled(context, k, installed.id, enable)
+                                                val r = ModuleRepository.setEnabled(appContext, k, installed.id, enable)
                                                 message = r.message
                                                 busyId = null
                                                 if (!r.ok) AppLog.error("Builtin", r.message)
@@ -178,9 +179,9 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
                                         busyId = component.id
                                         message = "正在安装 ${component.name}…"
                                         Thread {
-                                            val k = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
+                                            val k = runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull()
                                             val outcome = if (k == null) null else runCatching {
-                                                BuiltinComponents.install(context, k, component)
+                                                BuiltinComponents.install(appContext, k, component)
                                             }.getOrNull()
                                             message = outcome?.let { (if (it.ok) "成功：" else "失败：") + it.message }
                                                 ?: "安装失败：自动认证不可用"

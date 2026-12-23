@@ -54,6 +54,7 @@ fun SettingsPager(
     onOpenBuiltinComponents: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     var cleanMsg by remember { mutableStateOf<String?>(null) }
     var patchDirBytes by remember { mutableStateOf(0L) }
     var showUndeployConfirm by remember { mutableStateOf(false) }
@@ -65,7 +66,7 @@ fun SettingsPager(
     LaunchedEffect(isCurrentPage) {
         if (!isCurrentPage) return@LaunchedEffect
         Thread {
-            patchDirBytes = dirSize(java.io.File(context.cacheDir, "patch"))
+            patchDirBytes = dirSize(java.io.File(appContext.cacheDir, "patch"))
         }.start()
     }
 
@@ -81,13 +82,13 @@ fun SettingsPager(
             undeploying = true
             undeployResult = "卸载中…"
             Thread {
-                val k = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
+                val k = runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull()
                 if (k == null) {
                     undeployResult = "卸载失败：自动认证不可用"
                     undeploying = false
                     return@Thread
                 }
-                val r = ApdClient.undeployApd(context, k, keepModules = true)
+                val r = ApdClient.undeployApd(appContext, k, keepModules = true)
                 undeployResult = buildString {
                     append("exit=").append(r.exitCode).append("（").append(r.describe()).append("）")
                     if (r.stdout.isNotBlank()) append("\n").append(r.stdout.trim())
@@ -168,8 +169,8 @@ fun SettingsPager(
                                 }
                                 Thread {
                                     val dirs = listOf(
-                                        java.io.File(context.cacheDir, "patch"),
-                                        java.io.File(context.cacheDir, "link-patch"),
+                                        java.io.File(appContext.cacheDir, "patch"),
+                                        java.io.File(appContext.cacheDir, "link-patch"),
                                     )
                                     val freed = dirs.sumOf { dirSize(it) }
                                     dirs.forEach { it.deleteRecursively() }

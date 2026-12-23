@@ -21,6 +21,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 @Composable
 fun RebootMenuButton(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val options = remember(context) { Reboot.options(context) }
 
     var pending by remember { mutableStateOf<Reboot.Option?>(null) }
@@ -55,7 +56,7 @@ fun RebootMenuButton(modifier: Modifier = Modifier) {
             if (option != null && !busy) {
                 busy = true
                 Thread({
-                    val key = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
+                    val key = runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull()
                     val outcome = if (key == null) {
                         Reboot.Outcome(
                             ok = false,
@@ -63,7 +64,7 @@ fun RebootMenuButton(modifier: Modifier = Modifier) {
                             attempts = emptyList(),
                         )
                     } else {
-                        runCatching { Reboot.reboot(context, key, option.reason) }.getOrElse { e ->
+                        runCatching { Reboot.reboot(appContext, key, option.reason) }.getOrElse { e ->
                             AppLog.error("Reboot", "重启 ${option.label} 异常", e)
                             Reboot.Outcome(
                                 ok = false,
@@ -76,7 +77,7 @@ fun RebootMenuButton(modifier: Modifier = Modifier) {
                     if (!outcome.ok) {
                         val message = outcome.message
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            com.sproot.manager.ui.util.showToast(appContext, message)
                         }
                     }
                 }, "reboot").start()

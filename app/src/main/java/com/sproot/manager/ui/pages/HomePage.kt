@@ -91,6 +91,7 @@ fun HomePager(
     onOpenAbout: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
@@ -102,7 +103,7 @@ fun HomePager(
         if (!refreshing) {
             refreshing = true
             Thread({
-                val loaded = HomeSnapshot.load(context)
+                val loaded = HomeSnapshot.load(appContext)
                 snapshot = loaded
                 refreshing = false
             }, "home-refresh").start()
@@ -187,11 +188,11 @@ data class HomeSnapshot(
 ) {
     companion object {
         fun load(context: android.content.Context): HomeSnapshot {
-            val engine = runCatching { PatchEngine.status(context) }.getOrNull()
+            val engine = runCatching { PatchEngine.status(appContext) }.getOrNull()
             return HomeSnapshot(
-                install = InstallState.load(context),
+                install = InstallState.load(appContext),
                 engine = engine,
-                daemon = DaemonBootstrap.load(context),
+                daemon = DaemonBootstrap.load(appContext),
                 selinux = readSelinuxStatus(),
                 seccomp = readSeccompStatus(),
                 loaded = true,
