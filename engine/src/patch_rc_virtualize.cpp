@@ -251,8 +251,9 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		Label label_ret = a->newLabel();
 		Label label_match = a->newLabel();
 		Label label_close_dev = a->newLabel();
-		Label label_free_close_orig = a->newLabel();
-		Label label_close_orig = a->newLabel();
+		Label label_abort_new = a->newLabel();
+		Label label_abort_free_orig = a->newLabel();
+		Label label_abort_orig = a->newLabel();
 
 		// ---- 数据区（blob 开头；ADR 用负偏移引用）----
 		a->embed(reinterpret_cast<const uint8_t*>(data.data()), data.size());
@@ -313,7 +314,7 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		// ---- vmalloc 缓冲 ----
 		a->mov(x0, Imm(static_cast<int64_t>(RC_VIRT_READ_MAX_BYTES)));
 		emit_safe_bl(a, blob_base, sym_vmalloc);
-		a->cbz(x0, label_close_orig);
+		a->cbz(x0, label_abort_orig);
 		a->mov(x23, x0);
 
 		// ---- 读取原 rc ----
@@ -324,11 +325,11 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		a->add(x3, sp, Imm(OFF_POS));
 		emit_safe_bl(a, blob_base, sym_kernel_read);
 		a->cmp(x0, Imm(0));
-		a->b(CondCode::kLE, label_free_close_orig);
+		a->b(CondCode::kLE, label_abort_free_orig);
 		// 安全闸：若读到上限（可能被截断）→ 放弃重定向。绝不把截断过的 rc 交给 init
 		// （截断会破坏 init 解析 → 开机失败，属于最高等级事故）。
 		a->cmp(x0, Imm(static_cast<int64_t>(RC_VIRT_READ_MAX_BYTES)));
-		a->b(CondCode::kGE, label_free_close_orig);
+		a->b(CondCode::kGE, label_abort_free_orig);
 		a->mov(x24, x0);                         // x24 = 读到的字节数
 
 		// ---- 打开/创建 /dev/user_init.rc ----
@@ -338,7 +339,7 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		emit_safe_bl(a, blob_base, sym_filp_open);
 		a->mov(x9, Imm(static_cast<uint64_t>(ERR_PTR_THRESHOLD)));
 		a->cmp(x0, x9);
-		a->b(CondCode::kCS, label_free_close_orig);
+		a->b(CondCode::kCS, label_abort_free_orig);
 		a->mov(x22, x0);                         // x22 = new file
 
 		// ---- 写「原 rc 全文」 ----
@@ -348,6 +349,8 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		a->mov(x2, x24);
 		a->add(x3, sp, Imm(OFF_POS2));
 		emit_safe_bl(a, blob_base, sym_kernel_write);
+		a->cmp(x0, x24);
+		a->b(CondCode::kNE, label_abort_new);
 
 		// ---- 追加模板 ----
 		a->mov(x0, x22);
@@ -355,16 +358,28 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		a->mov(x2, Imm(static_cast<int64_t>(tmpl.size())));
 		a->add(x3, sp, Imm(OFF_POS2));
 		emit_safe_bl(a, blob_base, sym_kernel_write);
+		a->cmp(x0, Imm(static_cast<int64_t>(tmpl.size())));
+		a->b(CondCode::kNE, label_abort_new);
 		a->b(label_close_dev);
 
-		// ---- 清理：关闭 new / vfree / 关闭 orig ----
+		// ---- 失败清理：绝不改写用户 path ----
+		a->bind(label_abort_new);
+		a->mov(x0, x22);
+		emit_safe_bl(a, blob_base, sym_filp_close);
+		a->bind(label_abort_free_orig);
+		a->mov(x0, x23);
+		emit_safe_bl(a, blob_base, sym_vfree);
+		a->bind(label_abort_orig);
+		a->mov(x0, x21);
+		emit_safe_bl(a, blob_base, sym_filp_close);
+		a->b(label_ret);
+
+		// ---- 成功清理：关闭 new / vfree / 关闭 orig ----
 		a->bind(label_close_dev);
 		a->mov(x0, x22);
 		emit_safe_bl(a, blob_base, sym_filp_close);
-		a->bind(label_free_close_orig);
 		a->mov(x0, x23);
 		emit_safe_bl(a, blob_base, sym_vfree);
-		a->bind(label_close_orig);
 		a->mov(x0, x21);
 		emit_safe_bl(a, blob_base, sym_filp_close);
 

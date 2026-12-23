@@ -102,10 +102,10 @@ bool read_info(const std::vector<char>& buf, Info& info) {
     } else if (k_avail >= 2 && static_cast<uint8_t>(k[0]) == 0x4d && static_cast<uint8_t>(k[1]) == 0x5a) {
         // ARM64 Image header 以 "MZ"（code0 = b <...>）开头
         info.compression = Compression::Raw;
-    } else {
-        // 其余一律按 raw 处理（不同 SoC 的 Image 头可能不同，但 SK 引擎只需要
-        // 完整 Image 字节；压缩才必须解压）
+    } else if (k_avail >= 0x3c && rd_u32_le(k + 0x38) == 0x644d5241u) {
         info.compression = Compression::Raw;
+    } else {
+        info.compression = Compression::Unknown;
     }
 
     // AVB footer（大端 64B）
@@ -153,7 +153,12 @@ bool repack(const std::vector<char>& orig, const Info& info,
     if (strip_avb && info.avb_footer) {
         // 清零 [original_image_size, EOF)：去 AVBf footer、内嵌 vbmeta 与分区填充
         uint64_t keep = info.original_image_size;
-        if (keep == 0 || keep > out.size()) keep = out.size() - kAvbFooterSize;
+        if (keep == 0) keep = out.size() - kAvbFooterSize;
+        const uint64_t min_keep = static_cast<uint64_t>(info.kernel_offset) + info.kernel_size;
+        if (keep < min_keep || keep > out.size() - kAvbFooterSize) {
+            err = "AVB footer original_image_size out of range";
+            return false;
+        }
         out.resize(static_cast<size_t>(keep));
         // 同时清掉末尾 64B（resize 已截断，若 original_image_size 不含 padding 亦安全）
     }

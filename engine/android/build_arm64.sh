@@ -26,6 +26,10 @@ MODE="${1:-exec}"
 #   "executable's TLS segment is underaligned ... needs to be at least 64 for ARM64 Bionic"
 # API>=29 才输出 p_align=0x40（已实测，见 NEW-DOC-02 §3.2）。
 API="${ANDROID_API:-29}"
+if ! [[ "$API" =~ ^[0-9]+$ ]] || (( 10#$API < 29 )); then
+  echo "ERROR: ANDROID_API must be an integer >= 29 (got '$API'); API<29 sysroot produces underaligned PT_TLS that aborts on arm64 Android" >&2
+  exit 1
+fi
 JOBS="${JOBS:-$(nproc)}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(cd "$HERE/../src" && pwd)"

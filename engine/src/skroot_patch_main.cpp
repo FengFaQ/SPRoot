@@ -2069,7 +2069,32 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
 
     opt.report_path = opt.out_path + ".report.json";
     if (opt.workdir.empty()) opt.workdir = opt.out_path + ".work";
-    if (!opt.json_sink.empty()) g_ndjson.open(opt.json_sink, std::ios::binary | std::ios::trunc);
+    auto norm_path = [](const std::string& p) {
+        std::error_code ec;
+        auto q = fs::weakly_canonical(fs::path(p), ec);
+        return ec ? fs::absolute(fs::path(p), ec).lexically_normal() : q;
+    };
+    if (!opt.out_path.empty() && !opt.in_path.empty() && norm_path(opt.out_path) == norm_path(opt.in_path)) {
+        J e; e.set("error", "E101: --out must not be the same file as --in");
+        emit_result(E_USAGE, std::move(e));
+        return E_USAGE;
+    }
+    if (!opt.json_sink.empty()) {
+        const auto sink = norm_path(opt.json_sink);
+        if (sink == norm_path(opt.in_path) || sink == norm_path(opt.out_path) || sink == norm_path(opt.report_path)) {
+            J e; e.set("error", "E101: --json sink must differ from --in/--out/report paths");
+            emit_result(E_USAGE, std::move(e));
+            return E_USAGE;
+        }
+    }
+    if (!opt.json_sink.empty()) {
+        g_ndjson.open(opt.json_sink, std::ios::binary | std::ios::trunc);
+        if (!g_ndjson.is_open()) {
+            J e; e.set("error", "E240: cannot open --json sink: " + opt.json_sink);
+            emit_result(E_WRITE, std::move(e));
+            return E_WRITE;
+        }
+    }
 
     EngineState st;
     // manager-UID 模式不再生成随机密钥；使用与部署目录兼容的公开 token（48 入参 = 47 token + 填充位），
@@ -2087,6 +2112,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     std::vector<patch_bytes_data> vec_patch;
     PatchKernelResult pr{};
     bool out_written = false;
+    bool out_preexisted = false;
 
     // 统一失败出口：删 --out、写 report、emit result、ROOT_KEY 兜底行
     auto fail = [&](int code, const char* err, const std::string& detail) -> int {
@@ -2094,7 +2120,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         fail_err = err; fail_detail = detail;
         st.errors.push_back(std::string(err) + (detail.empty() ? "" : " | " + detail));
         {   // 失败不落盘铁律（C1 §3）：只删除本次已写出的 --out；绝不动调用方事先存在的同名文件
-            if (out_written) {
+            if (out_written && !out_preexisted) {
                 std::error_code ec; fs::remove(opt.out_path, ec);
             }
         }
@@ -2362,6 +2388,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         std::string content(patched.data(), patched.size());
         st.output_size = patched.size();
         st.output_sha256 = spr::sha256_hex(patched);
+        out_preexisted = fs::exists(opt.out_path);
         if (!write_file_atomic(opt.out_path, content, werr))
             return fail(E_WRITE, "E240: output write failed", werr);
         out_written = true;
