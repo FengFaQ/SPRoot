@@ -935,7 +935,8 @@ pub fn run(json: bool) -> Result<()> {
     if json {
         let payload = serde_json::json!({
             "ok": critical_ok,
-            "stage": stage,
+            "stage": summary,
+            "deployment": stage,
             "summary": summary,
             "checks": checks,
         });
@@ -1304,4 +1305,3 @@ mod tests {
         }
     }
 }
-

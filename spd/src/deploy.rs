@@ -42,8 +42,6 @@ pub struct DeployState {
 pub fn deploy(source: Option<PathBuf>) -> Result<()> {
     ensure!(supercall::is_root(), "deploy requires root (escalation failed)");
 
-    begin_deploy_marker();
-
     let key_source = std::env::var("SPROOT_KEY_SOURCE").ok().map(PathBuf::from);
     let key = match key_source.as_deref() {
         Some(path) => secret::read_key_file(path).context("key file missing or unreadable")?,
@@ -60,6 +58,8 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("/")),
     };
+
+    begin_deploy_marker();
 
     info!("[deploy] step 1/10: directories");
     ensure_layout()?;
@@ -104,11 +104,10 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
     crate::daemon::ensure_socket_name()?;
 
     info!("[deploy] step 9/10: state");
-    write_state(&hidden_file, &source_dir)?;
-    clear_deploy_marker();
-
     info!("[deploy] step 10/10: smoke checks");
     smoke_check()?;
+    write_state(&hidden_file, &source_dir)?;
+    clear_deploy_marker();
 
     println!("deploy: ok");
     Ok(())
@@ -1853,4 +1852,3 @@ mod tests {
             Path::new("/data/adb/sproot/state.json.tmp")
         );
     }
-

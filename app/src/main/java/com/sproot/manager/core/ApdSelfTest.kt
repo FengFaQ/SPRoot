@@ -122,7 +122,11 @@ object ApdSelfTest {
     private fun interpret(result: ApdClient.Result, viaRootExec: Boolean): Result {
         val stdout = result.stdout
         val fields = MiniJson.objectOf(stdout)
-        val stage = fields["stage"] ?: when {
+        val rawStage = fields["stage"]
+        val stage = when {
+            rawStage == "deployed" || rawStage == "undeployed" ->
+                fields["summary"]?.takeIf { it.isNotBlank() } ?: rawStage
+            rawStage != null -> rawStage
             result.timedOut -> "timeout"
             result.exitCode == ApdClient.EXIT_NOT_FOUND -> "no_ap_binary"
             result.exitCode == ApdClient.EXIT_ESCALATION && viaRootExec -> "escalation_failed"

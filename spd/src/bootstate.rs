@@ -38,6 +38,9 @@ pub fn post_fs_data_start() -> u32 {
 
 pub fn boot_completed() {
     let _ = fs::remove_file(defs::SPROOT_BOOT_COUNT_FILE);
+    if fs::remove_file(defs::SPROOT_SAFEMODE_FILE).is_ok() {
+        info!("[bootstate] boot completed, automatic safe-mode marker cleared (module disable flags kept)");
+    }
     info!("[bootstate] boot completed, counter cleared");
 }
 
@@ -62,4 +65,3 @@ mod tests {
         assert!(BOOT_COUNT_THRESHOLD >= 2);
     }
 }
-

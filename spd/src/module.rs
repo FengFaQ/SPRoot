@@ -958,6 +958,7 @@ struct LiveState {
     dir: std::path::PathBuf,
     had_disable: bool,
     had_remove: bool,
+    had_update: bool,
     module_prop: Option<Vec<u8>>,
 }
 
@@ -967,6 +968,7 @@ impl LiveState {
             dir: dir.to_path_buf(),
             had_disable: dir.join("disable").exists(),
             had_remove: dir.join("remove").exists(),
+            had_update: dir.join("update").exists(),
             module_prop: fs::read(dir.join("module.prop")).ok(),
         }
     }
@@ -984,6 +986,7 @@ impl LiveState {
         };
         flag("disable", self.had_disable);
         flag("remove", self.had_remove);
+        flag("update", self.had_update);
         let prop = self.dir.join("module.prop");
         match &self.module_prop {
             Some(bytes) => {

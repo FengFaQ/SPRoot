@@ -252,12 +252,17 @@ set_perm() {
 }
 
 set_perm_recursive() {
-  find "$1" -type d 2>/dev/null | while read dir; do
-    set_perm "$dir" "$2" "$3" "$4" "$6"
-  done
-  find "$1" \( -type f -o -type l \) 2>/dev/null | while read file; do
-    set_perm "$file" "$2" "$3" "$5" "$6"
-  done
+  local _rc=0 _list="$TMPDIR/.sproot_perm_$$"
+  find "$1" -type d 2>/dev/null > "$_list"
+  while IFS= read -r _p; do
+    set_perm "$_p" "$2" "$3" "$4" "$6" || _rc=1
+  done < "$_list"
+  find "$1" \( -type f -o -type l \) 2>/dev/null > "$_list"
+  while IFS= read -r _p; do
+    set_perm "$_p" "$2" "$3" "$5" "$6" || _rc=1
+  done < "$_list"
+  rm -f "$_list"
+  return "$_rc"
 }
 
 mktouch() {
@@ -354,11 +359,11 @@ install_module() {
     unzip -oj "$ZIPFILE" module.prop install.sh uninstall.sh 'common/*' -d $TMPDIR >&2
 
     # Load install script
-    . $TMPDIR/install.sh
+    . "$TMPDIR/install.sh" || abort "! Failed to load legacy install.sh"
 
     # Callbacks
-    print_modname
-    on_install
+    print_modname || abort "! print_modname failed"
+    on_install || abort "! on_install failed"
 
     [ -f $TMPDIR/uninstall.sh ] && cp -af $TMPDIR/uninstall.sh $MODPATH/uninstall.sh
     $SKIPMOUNT && touch $MODPATH/skip_mount
@@ -368,7 +373,7 @@ install_module() {
     $LATESTARTSERVICE && cp -af $TMPDIR/service.sh $MODPATH/service.sh
 
     ui_print "- Setting permissions"
-    set_permissions
+    set_permissions || abort "! set_permissions failed"
   else
     print_title "$MODNAME" "by $MODAUTH"
     print_title "Powered by APatch"
@@ -380,15 +385,15 @@ install_module() {
       unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >&2 || abort "! Failed to extract module files"
 
       # Default permissions
-      set_perm_recursive "$MODPATH" 0 0 0755 0644
-      set_perm_recursive "$MODPATH/system/bin" 0 2000 0755 0755
-      set_perm_recursive "$MODPATH/system/xbin" 0 2000 0755 0755
-      set_perm_recursive "$MODPATH/system/system_ext/bin" 0 2000 0755 0755
-      set_perm_recursive "$MODPATH/system/vendor" 0 2000 0755 0755 u:object_r:vendor_file:s0
+      set_perm_recursive "$MODPATH" 0 0 0755 0644 || abort "! Failed to set module permissions"
+      set_perm_recursive "$MODPATH/system/bin" 0 2000 0755 0755 || abort "! Failed to set bin permissions"
+      set_perm_recursive "$MODPATH/system/xbin" 0 2000 0755 0755 || abort "! Failed to set xbin permissions"
+      set_perm_recursive "$MODPATH/system/system_ext/bin" 0 2000 0755 0755 || abort "! Failed to set system_ext permissions"
+      set_perm_recursive "$MODPATH/system/vendor" 0 2000 0755 0755 u:object_r:vendor_file:s0 || abort "! Failed to set vendor permissions"
     fi
 
     # Load customization script
-    [ -f $MODPATH/customize.sh ] && . $MODPATH/customize.sh
+    [ -f "$MODPATH/customize.sh" ] && { . "$MODPATH/customize.sh" || abort "! customize.sh failed"; }
   fi
 
   # Handle replace folders
@@ -409,8 +414,6 @@ install_module() {
 
   if $BOOTMODE; then
     mktouch "$NVBASE/modules/$MODID/update"
-    rm -rf "$NVBASE/modules/$MODID/remove" 2>/dev/null
-    rm -rf "$NVBASE/modules/$MODID/disable" 2>/dev/null
     cp -af "$MODPATH/module.prop" "$NVBASE/modules/$MODID/module.prop"
   fi
 
