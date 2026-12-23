@@ -313,7 +313,8 @@ pub fn on_post_data_fs(superkey: Option<&str>) -> Result<()> {
         warn!("load sepolicy.rule failed");
     }
 
-    if let Err(e) = metamodule::exec_mount_script(module_dir) {
+    let mount_timeout = budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS);
+    if let Err(e) = metamodule::exec_mount_script_bounded(module_dir, mount_timeout) {
         warn!("execute metamodule mount failed: {e}");
     }
 
@@ -466,7 +467,8 @@ fn run_stage_budgeted(
         }
         return;
     }
-    if let Err(e) = metamodule::exec_stage_script(stage, block) {
+    let meta_timeout = budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS);
+    if let Err(e) = metamodule::exec_stage_script_bounded(stage, block, meta_timeout) {
         warn!("Failed to exec metamodule {stage} script: {e}");
     }
     let mut exhausted = false;

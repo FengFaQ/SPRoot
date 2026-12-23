@@ -703,6 +703,7 @@ pub fn prune_modules() -> Result<()> {
 }
 
 pub fn prune_modules_bounded(deadline: Option<std::time::Instant>) -> Result<()> {
+    cleanup_old_trash_dirs();
     foreach_module(ModuleType::All, |module| {
         fs::remove_file(module.join(defs::UPDATE_FILE_NAME)).ok();
         if !module.join(defs::REMOVE_FILE_NAME).exists() {
@@ -722,7 +723,16 @@ pub fn prune_modules_bounded(deadline: Option<std::time::Instant>) -> Result<()>
             if let Err(e) = metamodule::remove_symlink() {
                 warn!("Failed to remove metamodule symlink: {e}");
             }
-        } else if let Err(e) = metamodule::exec_metauninstall_script(module_id) {
+        } else if let Err(e) = {
+            let meta_timeout = deadline.map(|d| {
+                d.saturating_duration_since(std::time::Instant::now())
+                    .min(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS))
+            });
+            metamodule::exec_metauninstall_script_bounded(
+                module_id,
+                meta_timeout.filter(|t| !t.is_zero()),
+            )
+        } {
             warn!("Failed to exec metamodule uninstall for {module_id}: {e}",);
         }
 
@@ -760,6 +770,35 @@ pub fn prune_modules_bounded(deadline: Option<std::time::Instant>) -> Result<()>
     }
 
     Ok(())
+}
+
+fn is_old_trash_name(name: &str) -> bool {
+    let Some(idx) = name.rfind(".old-") else { return false };
+    let suffix = &name[idx + ".old-".len()..];
+    let mut parts = suffix.split('-');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), None)
+            if !a.is_empty() && !b.is_empty() && a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit())
+    )
+}
+
+fn cleanup_old_trash_dirs() {
+    let Ok(entries) = fs::read_dir(defs::MODULE_DIR) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_old_trash_name(&name) {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Err(e) = remove_dir_all(&path) {
+                    warn!("cannot remove old module trash {}: {e}", path.display());
+                } else {
+                    info!("removed leftover module trash {name}");
+                }
+            }
+        }
+    }
 }
 
 fn _install_module_inner(zip: &str, quiet: bool) -> Result<()> {

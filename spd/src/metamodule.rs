@@ -13,12 +13,11 @@ use log::{info, warn};
 use crate::{assets, defs, module::ModuleType::All};
 
 trait WaitBounded {
-    fn wait_bounded(&mut self) -> Result<std::process::ExitStatus>;
+    fn wait_bounded(&mut self, timeout: Duration) -> Result<std::process::ExitStatus>;
 }
 
 impl WaitBounded for std::process::Child {
-    fn wait_bounded(&mut self) -> Result<std::process::ExitStatus> {
-        let timeout = Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS);
+    fn wait_bounded(&mut self, timeout: Duration) -> Result<std::process::ExitStatus> {
         match crate::utils::wait_timeout(self, timeout)? {
             Some(status) => Ok(status),
             None => Err(anyhow!(
@@ -208,8 +207,16 @@ fn check_metamodule_script(script_name: &str) -> Option<PathBuf> {
 }
 
 pub fn exec_metauninstall_script(module_id: &str) -> Result<()> {
+    exec_metauninstall_script_bounded(module_id, Some(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS)))
+}
+
+pub fn exec_metauninstall_script_bounded(module_id: &str, timeout: Option<Duration>) -> Result<()> {
     let Some(metauninstall_path) = check_metamodule_script(defs::METAMODULE_METAUNINSTALL_SCRIPT)
     else {
+        return Ok(());
+    };
+    let Some(timeout) = timeout else {
+        warn!("boot budget exhausted, skipping metamodule metauninstall.sh for {module_id}");
         return Ok(());
     };
 
@@ -224,7 +231,7 @@ pub fn exec_metauninstall_script(module_id: &str) -> Result<()> {
         .env("MODULE_ID", module_id)
         .process_group(0)
         .spawn()?
-        .wait_bounded()?;
+        .wait_bounded(timeout)?;
 
     ensure!(
         result.success(),
@@ -237,7 +244,15 @@ pub fn exec_metauninstall_script(module_id: &str) -> Result<()> {
 }
 
 pub fn exec_mount_script(module_dir: &str) -> Result<()> {
+    exec_mount_script_bounded(module_dir, Some(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS)))
+}
+
+pub fn exec_mount_script_bounded(module_dir: &str, timeout: Option<Duration>) -> Result<()> {
     let Some(mount_script) = check_metamodule_script(defs::METAMODULE_MOUNT_SCRIPT) else {
+        return Ok(());
+    };
+    let Some(timeout) = timeout else {
+        warn!("boot budget exhausted, skipping metamodule mount script");
         return Ok(());
     };
 
@@ -251,7 +266,7 @@ pub fn exec_mount_script(module_dir: &str) -> Result<()> {
         .env("MODULE_DIR", module_dir)
         .process_group(0)
         .spawn()?
-        .wait_bounded()?;
+        .wait_bounded(timeout)?;
 
     ensure!(
         result.success(),
@@ -264,12 +279,20 @@ pub fn exec_mount_script(module_dir: &str) -> Result<()> {
 }
 
 pub fn exec_stage_script(stage: &str, block: bool) -> Result<()> {
+    exec_stage_script_bounded(stage, block, Some(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS)))
+}
+
+pub fn exec_stage_script_bounded(stage: &str, block: bool, timeout: Option<Duration>) -> Result<()> {
     let Some(script_path) = check_metamodule_script(&format!("{stage}.sh")) else {
+        return Ok(());
+    };
+    let Some(timeout) = timeout else {
+        warn!("boot budget exhausted, skipping metamodule {stage}.sh");
         return Ok(());
     };
 
     info!("Executing metamodule {stage}.sh");
-    crate::module::exec_script(&script_path, block)?;
+    crate::module::exec_script_bounded(&script_path, block, block.then_some(timeout))?;
     info!("Metamodule {stage}.sh executed successfully");
     Ok(())
 }
