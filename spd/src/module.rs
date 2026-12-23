@@ -209,6 +209,7 @@ pub fn handle_updated_modules() -> Result<()> {
             }
             match std::fs::rename(updated_module, &module_dir) {
                 Ok(()) => {
+                    let _ = std::fs::remove_file(module_dir.join(STAGED_COMPLETE_MARKER));
                     if let Some(trash) = old_trash
                         && let Err(e) = remove_dir_all(&trash)
                     {

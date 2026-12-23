@@ -373,7 +373,7 @@ install_module() {
     print_title "$MODNAME" "by $MODAUTH"
     print_title "Powered by APatch"
 
-    unzip -o "$ZIPFILE" customize.sh -d "$MODPATH" >&2
+    unzip -o "$ZIPFILE" customize.sh -d "$MODPATH" >&2 || abort "! Failed to extract customize.sh"
 
     if ! grep -q '^SKIPUNZIP=1$' $MODPATH/customize.sh 2>/dev/null; then
       ui_print "- Extracting module files"
