@@ -106,3 +106,11 @@
 - 压缩识别：仅当 kernel 段偏移 0x38 具有 arm64 Image 魔数 `ARM\x64` 才认作 Raw；gzip/lz4 之外的其余格式一律 Unknown 并拒绝。`verify_artifact.sh` 的 T-12 合成内核补上该魔数，保持 strict 判定与自检一致。
 - 两阶段发布：新增 `stage_file` / `commit_staged`；输出与报告先各自写完整临时文件并关闭校验，再依次原子 rename 报告、输出。报告阶段失败时只清理临时文件，不再删除或覆盖调用方原有输出文件。
 - `v2-stable` → `217ec7b`（`run43-1072`）。
+
+
+## 第六轮启动预算与 Lua 超时（提交 1074–1075）
+
+- post-mount 阶段改用带预算执行：common scripts 与模块脚本使用 `exec_common_scripts_bounded` / `exec_stage_script_bounded`，预算耗尽跳过剩余项并计数；不再以每脚本 60s 无预算顺序执行。
+- `prune_modules_bounded(deadline)`：待卸载模块的 `uninstall.sh` 使用剩余预算（最多 60s），预算耗尽则跳过并 warn；`prune_modules()` 保持兼容。
+- Lua：`run_lua_bounded` 使用 mlua hook 每 10000 条指令检查截止时间，超时返回 Lua runtime error；`wait=false` 时放到后台线程异步执行；post-fs-data 与 post-mount 的 Lua 超时取自剩余预算，daemon 的 service 阶段不再阻塞主线程。`exec_stage_lua` 默认 60s 超时。
+- `v2-stable` → `d259f57`（`run44-1075`）。
