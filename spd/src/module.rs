@@ -61,7 +61,7 @@ const INSTALL_MODULE_SCRIPT: &str = concatcp!(
     "\n",
     "install_module",
     "\n",
-    "exit 0",
+    "exit $?",
     "\n"
 );
 
@@ -173,6 +173,16 @@ pub fn handle_updated_modules() -> Result<()> {
     let modules_root = Path::new(MODULE_DIR);
     foreach_module(ModuleType::Updated, |updated_module| {
         if !updated_module.is_dir() {
+            return Ok(());
+        }
+
+        let staged_uninstall = updated_module.join(defs::REMOVE_FILE_NAME).exists();
+        if !staged_uninstall && !updated_module.join(STAGED_COMPLETE_MARKER).exists() {
+            warn!(
+                "removing incomplete staged module {} (no completion marker)",
+                updated_module.display()
+            );
+            let _ = remove_dir_all(&updated_module);
             return Ok(());
         }
 
@@ -745,8 +755,8 @@ fn _install_module_inner(zip: &str, quiet: bool) -> Result<()> {
     match result {
         Ok(module_id) => Ok(()),
         Err(e) => {
-            if let Some(module_id) = staged_module_id(zip) {
-                let staged_dir = Path::new(defs::MODULE_UPDATE_DIR).join(&module_id);
+            if let Some(staged) = STAGED_EXTRACTED.with(|c| c.take()) {
+                let staged_dir = Path::new(&staged);
                 if staged_dir.exists() {
                     if let Err(cleanup_err) = remove_dir_all(&staged_dir) {
                         warn!(
@@ -762,9 +772,11 @@ fn _install_module_inner(zip: &str, quiet: bool) -> Result<()> {
                         );
                     }
                 }
-                let live_dir = Path::new(defs::MODULE_DIR).join(&module_id);
-                if live_dir.is_dir() && is_dir_empty(&live_dir) {
-                    let _ = fs::remove_dir(&live_dir);
+                if let Some(name) = staged_dir.file_name() {
+                    let live_dir = Path::new(defs::MODULE_DIR).join(name);
+                    if live_dir.is_dir() && is_dir_empty(&live_dir) {
+                        let _ = fs::remove_dir(&live_dir);
+                    }
                 }
             }
             Err(e)
@@ -772,10 +784,17 @@ fn _install_module_inner(zip: &str, quiet: bool) -> Result<()> {
     }
 }
 
+thread_local! {
+    static STAGED_EXTRACTED: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
+const STAGED_COMPLETE_MARKER: &str = ".sproot_staged";
+
 fn is_dir_empty(dir: &Path) -> bool {
     fs::read_dir(dir).map(|mut entries| entries.next().is_none()).unwrap_or(false)
 }
 
+#[allow(dead_code)]
 fn staged_module_id(zip: &str) -> Option<String> {
     let zip_path = PathBuf::from_str(zip).ok()?;
     let zip_path = zip_path.canonicalize().ok()?;
@@ -902,17 +921,20 @@ fn install_module_staged(zip: &str, quiet: bool) -> Result<String> {
     let mut archive = zip::ZipArchive::new(file)?;
     revalidate_archive_for_extraction(&mut archive).map_err(|e| anyhow!("{e}"))?;
     archive.extract(&_module_update_dir)?;
+    STAGED_EXTRACTED.with(|c| c.set(Some(_module_update_dir.clone())));
 
     say(quiet, "- Running module installer");
     let live = LiveState::capture(Path::new(&module_dir));
     let installed = (|| -> Result<()> {
         exec_install_script(zip, is_metamodule, &module_id, quiet)?;
 
-        let module_system_dir = PathBuf::from(module_dir.clone()).join("system");
-        if module_system_dir.exists() {
-            #[cfg(unix)]
-            fs::set_permissions(&module_system_dir, fs::Permissions::from_mode(0o755))?;
-            restorecon::restore_syscon(&module_system_dir)?;
+        for base in [&_module_update_dir, &module_dir] {
+            let module_system_dir = PathBuf::from(base).join("system");
+            if module_system_dir.exists() {
+                #[cfg(unix)]
+                fs::set_permissions(&module_system_dir, fs::Permissions::from_mode(0o755))?;
+                restorecon::restore_syscon(&module_system_dir)?;
+            }
         }
 
         if is_metamodule {
@@ -920,6 +942,7 @@ fn install_module_staged(zip: &str, quiet: bool) -> Result<String> {
             metamodule::ensure_symlink(&module_dir)?;
         }
 
+        fs::write(Path::new(&_module_update_dir).join(STAGED_COMPLETE_MARKER), b"")?;
         mark_update()?;
         Ok(())
     })();
@@ -2071,6 +2094,24 @@ mod tests {
                 && body.contains("live.restore()"),
             "the live module flags and module.prop must be captured before the installer runs \
              and restored when any later step fails"
+        );
+    }
+
+    #[test]
+    fn installer_uses_rust_validated_module_id() {
+        let src = include_str!("../assets/installer.sh");
+        let id_line = src
+            .lines()
+            .position(|l| l.starts_with("MODID="))
+            .expect("installer must set MODID");
+        let line = src.lines().nth(id_line).unwrap();
+        assert_eq!(
+            line, "  MODID=\"$AP_MODULE\"",
+            "MODID must come from the Rust-validated AP_MODULE, never from module.prop alone"
+        );
+        assert!(
+            src.contains("unzip -o \"$ZIPFILE\" -x 'META-INF/*' -d \"$MODPATH\" >&2 || abort"),
+            "a failed extraction must abort the install"
         );
     }
 

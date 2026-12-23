@@ -244,32 +244,33 @@ api_level_arch_detect() {
 #################
 
 set_perm() {
-  chown $2:$3 $1 || return 1
-  chmod $4 $1 || return 1
+  chown "$2:$3" "$1" || return 1
+  chmod "$4" "$1" || return 1
   local CON=$5
-  [ -z $CON ] && CON=u:object_r:system_file:s0
-  chcon $CON $1 || return 1
+  [ -z "$CON" ] && CON=u:object_r:system_file:s0
+  chcon "$CON" "$1" || return 1
 }
 
 set_perm_recursive() {
-  find $1 -type d 2>/dev/null | while read dir; do
-    set_perm $dir $2 $3 $4 $6
+  find "$1" -type d 2>/dev/null | while read dir; do
+    set_perm "$dir" "$2" "$3" "$4" "$6"
   done
-  find $1 -type f -o -type l 2>/dev/null | while read file; do
-    set_perm $file $2 $3 $5 $6
+  find "$1" \( -type f -o -type l \) 2>/dev/null | while read file; do
+    set_perm "$file" "$2" "$3" "$5" "$6"
   done
 }
 
 mktouch() {
   mkdir -p ${1%/*} 2>/dev/null
-  [ -z $2 ] && touch $1 || echo $2 > $1
-  chmod 644 $1
+  [ -z "$2" ] && touch "$1" || echo "$2" > "$1"
+  chmod 644 "$1"
+  return 0
 }
 
 mark_remove() {
   mkdir -p ${1%/*} 2>/dev/null
-  mknod $1 c 0 0
-  chmod 644 $1
+  mknod "$1" c 0 0
+  chmod 644 "$1"
 }
 
 mark_replace() {
@@ -330,20 +331,24 @@ install_module() {
   fi
 
   # Extract prop file
-  unzip -o "$ZIPFILE" module.prop -d $TMPDIR >&2
+  unzip -o "$ZIPFILE" module.prop -d "$TMPDIR" >&2
   [ ! -f $TMPDIR/module.prop ] && abort "! Unable to extract zip file!"
 
   local MODDIRNAME=modules
   $BOOTMODE && MODDIRNAME=modules_update
   local MODULEROOT=$NVBASE/$MODDIRNAME
-  MODID=`grep_prop id $TMPDIR/module.prop`
+  MODID="$AP_MODULE"
+  [ -z "$MODID" ] && MODID=`grep_prop id $TMPDIR/module.prop`
+  case "$MODID" in
+    ''|*[!a-zA-Z0-9._-]*|[!a-zA-Z]*) abort "! Invalid module id: $MODID";;
+  esac
   MODNAME=`grep_prop name $TMPDIR/module.prop`
   MODAUTH=`grep_prop author $TMPDIR/module.prop`
   MODPATH=$MODULEROOT/$MODID
 
   # Create mod paths
-  rm -rf $MODPATH
-  mkdir -p $MODPATH
+  rm -rf "$MODPATH"
+  mkdir -p "$MODPATH"
 
   if is_legacy_script; then
     unzip -oj "$ZIPFILE" module.prop install.sh uninstall.sh 'common/*' -d $TMPDIR >&2
@@ -368,18 +373,18 @@ install_module() {
     print_title "$MODNAME" "by $MODAUTH"
     print_title "Powered by APatch"
 
-    unzip -o "$ZIPFILE" customize.sh -d $MODPATH >&2
+    unzip -o "$ZIPFILE" customize.sh -d "$MODPATH" >&2
 
     if ! grep -q '^SKIPUNZIP=1$' $MODPATH/customize.sh 2>/dev/null; then
       ui_print "- Extracting module files"
-      unzip -o "$ZIPFILE" -x 'META-INF/*' -d $MODPATH >&2
+      unzip -o "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" >&2 || abort "! Failed to extract module files"
 
       # Default permissions
-      set_perm_recursive $MODPATH 0 0 0755 0644
-      set_perm_recursive $MODPATH/system/bin 0 2000 0755 0755
-      set_perm_recursive $MODPATH/system/xbin 0 2000 0755 0755
-      set_perm_recursive $MODPATH/system/system_ext/bin 0 2000 0755 0755
-      set_perm_recursive $MODPATH/system/vendor 0 2000 0755 0755 u:object_r:vendor_file:s0
+      set_perm_recursive "$MODPATH" 0 0 0755 0644
+      set_perm_recursive "$MODPATH/system/bin" 0 2000 0755 0755
+      set_perm_recursive "$MODPATH/system/xbin" 0 2000 0755 0755
+      set_perm_recursive "$MODPATH/system/system_ext/bin" 0 2000 0755 0755
+      set_perm_recursive "$MODPATH/system/vendor" 0 2000 0755 0755 u:object_r:vendor_file:s0
     fi
 
     # Load customization script
@@ -403,10 +408,10 @@ install_module() {
   handle_partition product
 
   if $BOOTMODE; then
-    mktouch $NVBASE/modules/$MODID/update
-    rm -rf $NVBASE/modules/$MODID/remove 2>/dev/null
-    rm -rf $NVBASE/modules/$MODID/disable 2>/dev/null
-    cp -af $MODPATH/module.prop $NVBASE/modules/$MODID/module.prop
+    mktouch "$NVBASE/modules/$MODID/update"
+    rm -rf "$NVBASE/modules/$MODID/remove" 2>/dev/null
+    rm -rf "$NVBASE/modules/$MODID/disable" 2>/dev/null
+    cp -af "$MODPATH/module.prop" "$NVBASE/modules/$MODID/module.prop"
   fi
 
   # Remove stuff that doesn't belong to modules and clean up any empty directories

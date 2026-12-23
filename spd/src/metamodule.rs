@@ -177,7 +177,7 @@ pub fn get_install_script(
                 info!("Using metainstall.sh from metamodule");
                 let metamodule_content = std::fs::read_to_string(&metainstall_path)
                     .with_context(|| "Failed to read metamodule metainstall.sh")?;
-                format!("{installer_content}\n{metamodule_content}\nexit 0\n")
+                format!("{installer_content}\n{metamodule_content}\nexit $?\n")
             } else {
                 info!("Metamodule exists but has no metainstall.sh, using default installer");
                 install_module_script.to_string()
