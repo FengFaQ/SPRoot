@@ -97,3 +97,12 @@
 - 未修：bootimg 对其它未知压缩仍按 Raw 处理（合成 T-12 样本无 ARM64 magic，严格判断会破坏既有自检）；引擎畸形版本串 stoi 异常与符号偏移范围校验尚未改。
 
 `v2-stable` → `20ce1cb`（`run42-1068`，含 `read_request` 2 秒总时限 `1067`）。
+
+
+## 第五轮引擎边缘修复（提交 1070–1072）
+
+- 版本解析：`KernelVersionParser::parse_version` 改为逐字符解析，拒绝空段、非数字、超长/溢出，不再抛 `std::stoi` 异常；非法版本比较返回 false。
+- 符号范围：`KernelSymbolParser` / `KernelSymbolProxy` 的 `check_convert_b_insn` 对文件过小、偏移越界、`B` 跳转目标为负或超出缓冲返回 0；`KernelSymbolFinder::parse_region` 入口校验偏移在缓冲内且至少 4 字节可读，找不到尾声返回空区域。
+- 压缩识别：仅当 kernel 段偏移 0x38 具有 arm64 Image 魔数 `ARM\x64` 才认作 Raw；gzip/lz4 之外的其余格式一律 Unknown 并拒绝。`verify_artifact.sh` 的 T-12 合成内核补上该魔数，保持 strict 判定与自检一致。
+- 两阶段发布：新增 `stage_file` / `commit_staged`；输出与报告先各自写完整临时文件并关闭校验，再依次原子 rename 报告、输出。报告阶段失败时只清理临时文件，不再删除或覆盖调用方原有输出文件。
+- `v2-stable` → `217ec7b`（`run43-1072`）。
