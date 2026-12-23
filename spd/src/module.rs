@@ -724,14 +724,15 @@ pub fn prune_modules_bounded(deadline: Option<std::time::Instant>) -> Result<()>
                 warn!("Failed to remove metamodule symlink: {e}");
             }
         } else if let Err(e) = {
-            let meta_timeout = deadline.map(|d| {
-                d.saturating_duration_since(std::time::Instant::now())
-                    .min(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS))
-            });
-            metamodule::exec_metauninstall_script_bounded(
-                module_id,
-                meta_timeout.filter(|t| !t.is_zero()),
-            )
+            let meta_timeout = match deadline {
+                Some(d) => Some(
+                    d.saturating_duration_since(std::time::Instant::now())
+                        .min(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS)),
+                )
+                .filter(|t| !t.is_zero()),
+                None => Some(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS)),
+            };
+            metamodule::exec_metauninstall_script_bounded(module_id, meta_timeout)
         } {
             warn!("Failed to exec metamodule uninstall for {module_id}: {e}",);
         }

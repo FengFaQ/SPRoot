@@ -85,7 +85,7 @@ object DaemonBootstrap {
                 markInstalled(context, probe)
                 return save(context, Result(State.RUNNING, "AP 守护已在运行", probe.stage, now))
             }
-            "undeployed", "no_ap_binary" -> {
+            "undeployed", "no_ap_binary", "needs_repair" -> {
                 val autoKey = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
                     ?: return save(context, Result(State.FAILED, "自动认证初始化失败", probe.stage, now))
                 val sourceDir = context.applicationInfo.nativeLibraryDir
