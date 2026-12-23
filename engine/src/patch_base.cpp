@@ -152,7 +152,6 @@ int PatchBase::count_mrs_sp_el0() {
 		uint32_t insn = *(uint32_t*)&m_file_buf[x];
 		if (aarch64_insn_is_mrs_sp_el0(insn)) cnt++;
 	}
-	inited = true;
 	return cnt;
 }
 
