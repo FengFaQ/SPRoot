@@ -538,12 +538,13 @@ static J build_report(const EngineOptions& opt, const EngineState& st, const std
     J key_spec;
     key_spec.set("charset", "A-Za-z0-9")
             .set("length", 48)            // CLI 输入长度（^[A-Za-z0-9]{48}$）
-            .set("stored_len", 47)        // 内核内嵌的可见字符数
-            .set("bytes", 48)             // 内核内嵌总字节数 = 47 字符 + NUL
-            .set("last_byte_is_nul", true)
+            .set("stored_len", opt.manager_uid != 0 ? 16 : 47)
+            .set("bytes", 48)
+            .set("last_byte_is_nul", opt.manager_uid == 0)
             .set("input_len", static_cast<int>(root_key.size()))
-            .set("abi", "47+nul")         // P0：与 Skroot-Next 的 48 字节无 NUL ABI 不兼容
-            .set("source", opt.key_from_user ? "user" : "gen");
+            .set("abi", opt.manager_uid != 0 ? "token16+nul+uid@32" : "47+nul")
+            .set("manager_uid", static_cast<int>(opt.manager_uid))
+            .set("source", opt.key_from_user ? "user" : (opt.manager_uid != 0 ? "manager_uid" : "gen"));
     // rc 虚拟化结果（--launcher rc；off 时 mode=off/enabled=false）。caves/symbols 供真机排障。
     // reason 经 launcher_reason_effective 归一：enabled=false 时**绝不写空串**（防"静默跳过"）。
     J launcher;
@@ -2277,7 +2278,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     //    详见 embed_key_bytes()：48 字符 CLI 密钥只写前 47 字符 + NUL（48 字节），
     //    第 48 字符丢弃；用户态提权串必须用同一 47 字符（CALL v1.1 E1）。
     size_t key_blob_first = vec_patch.size();
-    emit_progress("embed_key", 80, "input=48 stored=47+NUL(48B)");
+    emit_progress("embed_key", 80, opt.manager_uid != 0 ? "stored=token16+nul+uid@32(48B)" : "input=48 stored=47+NUL(48B)");
     {
         std::string embed;
         if (opt.manager_uid != 0) {
@@ -2298,7 +2299,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
             return fail(E_INTERNAL, "E250: auth block does not fit inside the image",
                          "root_key_start + 48 exceeds the kernel image size");
         }
-        st.groups.push_back({ "embed_key", "root_key(47+NUL)", pr.root_key_start, key_blob_first, vec_patch.size() });
+        st.groups.push_back({ "embed_key", opt.manager_uid != 0 ? "auth_block(token+uid32)" : "root_key(47+NUL)", pr.root_key_start, key_blob_first, vec_patch.size() });
     }
 
     // 9) 应用补丁并写输出（临时文件 + rename）

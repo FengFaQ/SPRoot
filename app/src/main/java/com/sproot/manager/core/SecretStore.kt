@@ -23,6 +23,8 @@ class SecretStore private constructor() {
                 instance ?: SecretStore().also { instance = it }
             }
 
+        fun managerUidFingerprint(uid: Int): String = fingerprintOf("uid:$uid")
+
         fun isValidKey(key: String): Boolean =
             key.length == KEY_LENGTH && key.all { (it in 'A'..'Z') || (it in 'a'..'z') || (it in '0'..'9') }
 

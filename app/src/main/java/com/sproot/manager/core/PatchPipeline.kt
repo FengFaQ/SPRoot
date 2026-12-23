@@ -819,7 +819,7 @@ object PatchPipeline {
                     "rc_target=${state.value.rcTarget}；rc_source=${state.value.rcSource}；rc_reason=${state.value.rcReason}；" +
                     "products=" + artifacts.joinToString(",") { "${it.label}:${it.sha256.take(12)}@${it.bytes}" },
                 artifacts = artifacts,
-                keyFingerprint = SecretStore.fingerprintOf(rootKey),
+                keyFingerprint = SecretStore.managerUidFingerprint(android.os.Process.myUid()),
             )
             AppLog.info(
                 TAG,

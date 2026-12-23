@@ -12,8 +12,7 @@ object KeyMatch {
     }
 
     fun currentFingerprint(context: Context): String? =
-        runCatching { SecretStore.get(context).readRootKey() }.getOrNull()
-            ?.let { SecretStore.fingerprintOf(it) }
+        runCatching { SecretStore.managerUidFingerprint(android.os.Process.myUid()) }.getOrNull()
 
     fun patchedFingerprint(context: Context): String? =
         InstallState.load(context).keyFingerprint
