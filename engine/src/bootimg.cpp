@@ -102,10 +102,14 @@ bool read_info(const std::vector<char>& buf, Info& info) {
     } else if (k_avail >= 2 && static_cast<uint8_t>(k[0]) == 0x4d && static_cast<uint8_t>(k[1]) == 0x5a) {
         // ARM64 Image header 以 "MZ"（code0 = b <...>）开头
         info.compression = Compression::Raw;
-    } else if (k_avail >= 0x3c && rd_u32_le(k + 0x38) == 0x644d5241u) {
-        info.compression = Compression::Raw;
-    } else {
+    } else if (k_avail >= 4 && rd_u32_le(k) == 0xfd2fb528u) {
         info.compression = Compression::Unknown;
+    } else if (k_avail >= 6 && static_cast<uint8_t>(k[0]) == 0xfd && static_cast<uint8_t>(k[1]) == 0x37 &&
+               static_cast<uint8_t>(k[2]) == 0x7a && static_cast<uint8_t>(k[3]) == 0x58 &&
+               static_cast<uint8_t>(k[4]) == 0x5a && static_cast<uint8_t>(k[5]) == 0x00) {
+        info.compression = Compression::Unknown;
+    } else {
+        info.compression = Compression::Raw;
     }
 
     // AVB footer（大端 64B）
