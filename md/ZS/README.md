@@ -81,3 +81,19 @@
 - metamodule 的 metainstall 退出码改为 `exit $?` 正确回传。
 - 工作流 YAML 注释清理（214 行），原文备份 `md/ZS/comments-yml.md`；清理后全部 workflow 实测运行成功。
 - `v2-stable` → `079f77e`（`run38-1059`）。
+
+
+## 第四轮逐行审查（脚本/引擎边缘路径，提交 1061–1065）
+
+- 管理器启动自检契约：`apd selftest --json` 顶层 `stage` 实际输出的是部署态（deployed/undeployed），就绪态在 `summary`，导致 DaemonBootstrap 永远识别不到 `daemon_ready`。Rust 改为 `stage=summary` 并附 `deployment`；Kotlin 同时兼容旧输出。
+- 安装器：更新已禁用模块时不再提前删除 live 的 disable/remove 标志；legacy install.sh/callbacks/set_permissions/customize.sh 失败与权限设置失败均 abort；`set_perm_recursive` 不再在管道子 shell 中吞错误。
+- 安装失败回滚补充恢复 live 的 `update` 标志。
+- 安全模式：开机完成时自动清除 `SPROOT_SAFEMODE_FILE`（由自动 bootloop 保护写入的标记），模块 disable 标志保留供用户手动启用。
+- deploy：在读取/校验 key 与 source 后才写 incomplete 标记；smoke_check 移到写 state/清标记之前。
+- 认证 socket：`read_request` 增加 2 秒总时限，防止慢速逐字节发送长期占用连接。
+- 引擎 rc 虚拟化：vmalloc/读取/打开/写入失败路径不再落入“改写用户 path 为未创建或半成品 /dev/user_init.rc”的代码；只有两次 kernel_write 返回值都完整才改写。
+- 引擎：拒绝 `--in == --out`；`--json` sink 与 in/out/report 冲突或无法打开时显式失败；已存在输出文件在 report 写入失败时不再被删除。
+- bootimg：识别 zstd/xz 为未知压缩并拒绝；AVB footer 的 original_image_size 必须覆盖 kernel 且不超过文件（去 footer），否则 repack 失败；arm64 构建脚本强制 ANDROID_API 为 >=29 的整数。
+- 未修：bootimg 对其它未知压缩仍按 Raw 处理（合成 T-12 样本无 ARM64 magic，严格判断会破坏既有自检）；引擎畸形版本串 stoi 异常与符号偏移范围校验尚未改。
+
+`v2-stable` → `4a871c8`（`run41-1065`）。
