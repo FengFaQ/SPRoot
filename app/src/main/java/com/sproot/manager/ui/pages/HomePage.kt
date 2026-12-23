@@ -188,11 +188,11 @@ data class HomeSnapshot(
 ) {
     companion object {
         fun load(context: android.content.Context): HomeSnapshot {
-            val engine = runCatching { PatchEngine.status(appContext) }.getOrNull()
+            val engine = runCatching { PatchEngine.status(context) }.getOrNull()
             return HomeSnapshot(
-                install = InstallState.load(appContext),
+                install = InstallState.load(context),
                 engine = engine,
-                daemon = DaemonBootstrap.load(appContext),
+                daemon = DaemonBootstrap.load(context),
                 selinux = readSelinuxStatus(),
                 seccomp = readSeccompStatus(),
                 loaded = true,
