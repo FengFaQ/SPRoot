@@ -2100,13 +2100,13 @@ mod tests {
     #[test]
     fn installer_uses_rust_validated_module_id() {
         let src = include_str!("../assets/installer.sh");
-        let id_line = src
+        let line = src
             .lines()
-            .position(|l| l.starts_with("MODID="))
+            .find(|l| l.contains("MODID=") && !l.contains("grep_prop"))
             .expect("installer must set MODID");
-        let line = src.lines().nth(id_line).unwrap();
         assert_eq!(
-            line, "  MODID=\"$AP_MODULE\"",
+            line.trim(),
+            "MODID=\"$AP_MODULE\"",
             "MODID must come from the Rust-validated AP_MODULE, never from module.prop alone"
         );
         assert!(

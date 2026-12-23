@@ -63,6 +63,6 @@
 - 引擎：符号尾声找不到时不再跳到地址 0；按镜像缓冲区识别内核特性缓存；RET/RETAA 混用不再 `_exit` 杀死宿主；删除仓库里 22 个过期的目标文件与 x86-64 旧引擎二进制。
 - spd：模块安装失败时恢复 live 目录的 disable/remove 标志与 module.prop；守护输出线程改用 poll + 停止标志，客户端派生进程占着管道时不再无限占线程。
 - CI：本轮 commit 的 artifact 也必须来自成功的 run；`apksigner` 退出码不再被管道吞掉；附件上传失败会使发布失败；手动发布只取 main 分支；`version:commit` 改为与 lock 对账；`spd/assets/**` 纳入 APK 触发路径；列表检查不再受 SIGPIPE 误红。
-- 工具：`tools/gh.py push` 停用经 gh-proxy.org 的回退——该回退会把 GitHub 令牌发给第三方代理。此前经代理的推送已暴露过该令牌，建议在 GitHub 上撤销并重新生成。`kt_missing_imports.py` 现在能发现“调用了别的包的顶层函数却没 import”。
+- 工具：`tools/gh.py push` 保留经 gh-proxy.org 的推送回退。该回退会把 GitHub 令牌发给这个第三方代理；人类已知晓并明确同意继续使用。`kt_missing_imports.py` 现在能发现“调用了别的包的顶层函数却没 import”。
 
 `v2-stable` → `7429d3c`（`run30-1049`），首次包含修正后的内核认证块。
