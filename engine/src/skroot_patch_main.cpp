@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -1432,6 +1433,33 @@ static int self_test_doexecve_contract() {
         g_patch_fatal_reason.clear();
     }
 
+    {
+        std::vector<char> buf = make_base_buf();
+        place_func(buf, 0x1000, 0x100, PACIASP, RET);
+        KernelSymbolOffset sym = mk_sym(0x1000, 0x400, 0x1000, 0x400);
+        PatchBase base(buf, 4, {});
+        PatchDoExecve pe(base, sym);
+        std::vector<patch_bytes_data> gated, ungated;
+        SymbolRegion region{ 0x200, 0x300 };
+        pe.patch_do_execve(region, 0x838, 0x900, gated, 0x1234, 4);
+        pe.patch_do_execve(region, 0x838, 0x900, ungated, 0, 4);
+        std::string hex;
+        for (const auto& item : gated) hex += item.str_bytes;
+        const size_t at = hex.find("5350524f4f544175746f417574684d6100");
+        const std::string uid = at == std::string::npos ? "" : hex.substr(at + 64, 8);
+        check("dx_manager_uid_block_token", at != std::string::npos,
+              "manager-UID blob must embed the public trigger string");
+        check("dx_manager_uid_block_uid_le", uid == "34120000",
+              "manager_uid 0x1234 must be stored little-endian at blob offset 32, got " + uid);
+        size_t gated_bytes = 0, ungated_bytes = 0;
+        for (const auto& item : gated) gated_bytes += item.str_bytes.size();
+        for (const auto& item : ungated) ungated_bytes += item.str_bytes.size();
+        check("dx_manager_uid_gate_present", gated_bytes > ungated_bytes,
+              "manager_uid != 0 must emit the uid compare gate");
+        check("dx_manager_uid_gate_absent_for_key_mode", ungated_bytes > 0,
+              "manager_uid == 0 must keep the legacy key comparison path");
+    }
+
     std::cout << "DXRESULT " << (failures == 0 ? "PASS" : "FAIL")
               << " " << std::to_string(total - failures) << "/" << std::to_string(total) << " cases\n";
     return failures == 0 ? OK : 1;
@@ -1555,7 +1583,17 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         if (a == "--in") { opt.in_path = need("--in"); have_in = true; }
         else if (a == "--out") { opt.out_path = need("--out"); have_out = true; }
         else if (a == "--key") { opt.key = need("--key"); opt.key_from_user = true; have_key = true; }
-        else if (a == "--manager-uid") { opt.manager_uid = static_cast<uint32_t>(std::strtoul(need("--manager-uid"), nullptr, 10)); }
+        else if (a == "--manager-uid") {
+            const char* raw = need("--manager-uid");
+            char* end = nullptr;
+            errno = 0;
+            long long parsed = std::strtoll(raw, &end, 10);
+            if (errno != 0 || end == raw || *end != '\0' || parsed <= 0 || parsed > 2147483647LL) {
+                std::cerr << "E101: --manager-uid must be an integer in (0, 2147483647], got '" << raw << "'\n";
+                return E_USAGE;
+            }
+            opt.manager_uid = static_cast<uint32_t>(parsed);
+        }
         else if (a == "--key-abi") { opt.key_abi = need("--key-abi"); }
         else if (a == "--dump-symbols") { opt.dump_symbols = true; }
         else if (a == "--assume-kernel-version") { opt.assume_kernel_version = need("--assume-kernel-version"); }
@@ -1988,6 +2026,11 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
             return E_USAGE;
         }
     }
+    if (opt.manager_uid != 0 && opt.key_from_user) {
+        J e; e.set("error", "E101: --key and --manager-uid are mutually exclusive");
+        emit_result(E_USAGE, std::move(e));
+        return E_USAGE;
+    }
     if (opt.key_from_user && !valid_key(opt.key)) {
         J e; e.set("error", "E101: --key must match ^[A-Za-z0-9]{48}$");
         emit_result(E_USAGE, std::move(e));
@@ -2240,14 +2283,21 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         if (opt.manager_uid != 0) {
             // 新机制：公开触发串 + 内嵌 manager UID；内核校验调用者 uid 后提权。
             embed.assign(48, '\0');
-            const char token[] = "sproot-manager-auth";
+            const char token[] = "SPROOTAutoAuthMa";
             std::memcpy(embed.data(), token, sizeof(token));
             std::memcpy(embed.data() + 32, &opt.manager_uid, sizeof(opt.manager_uid));
+            if (root_key.compare(0, 16, token) != 0) {
+                return fail(E_INTERNAL, "E250: auth token prefix mismatch",
+                            "hidden_dir_prefix must equal the first 16 bytes of the embedded auth block");
+            }
         } else if (!embed_key_bytes(root_key, embed)) {
             return fail(E_INTERNAL, "E250: key ABI derivation failed",
                         "root_key shorter than 47 chars (valid_key should have rejected it)");
         }
-        patch_data(st.file_buf, pr.root_key_start, (void*)embed.data(), embed.size(), vec_patch);
+        if (patch_data(st.file_buf, pr.root_key_start, (void*)embed.data(), embed.size(), vec_patch) == 0) {
+            return fail(E_INTERNAL, "E250: auth block does not fit inside the image",
+                         "root_key_start + 48 exceeds the kernel image size");
+        }
         st.groups.push_back({ "embed_key", "root_key(47+NUL)", pr.root_key_start, key_blob_first, vec_patch.size() });
     }
 

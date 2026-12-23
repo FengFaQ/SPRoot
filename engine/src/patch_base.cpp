@@ -1,5 +1,6 @@
 #include "patch_base.h"
 #include "3rdparty/find_mrs_register.h"
+#include <algorithm>
 
 #include <cstdlib>
 
@@ -64,7 +65,10 @@ bool PatchBase::is_CURRENT_FROM_SP_EL0_THREAD_INFO() {
 
 	static bool last_result = false;
 	static bool inited = false;
-	if (inited) return last_result;
+	static const void* owner = nullptr;
+	if (inited && owner == m_file_buf.data()) return last_result;
+	owner = m_file_buf.data();
+	inited = true;
 
 	int thread_info_size_cnt = 0;
 	size_t max_size = m_file_buf.size() - 4;
@@ -140,8 +144,10 @@ std::vector<uint8_t> PatchBase::assemble_aarch64(std::function<void(asmjit::a64:
 
 int PatchBase::count_mrs_sp_el0() {
 	static int cnt = 0;
-	static bool inited = false;
-	if (inited) return cnt;
+	static const void* owner = nullptr;
+	if (owner == m_file_buf.data()) return cnt;
+	owner = m_file_buf.data();
+	cnt = 0;
 	for (auto x = 0; x < m_file_buf.size() - 4; x += 4) {
 		uint32_t insn = *(uint32_t*)&m_file_buf[x];
 		if (aarch64_insn_is_mrs_sp_el0(insn)) cnt++;
@@ -164,7 +170,8 @@ std::vector<size_t> PatchBase::find_all_aarch64_ret_offsets(size_t offset, size_
 		if (mode.empty()) mode = cur;
 		else if (mode != cur) {
 			printf("Error: RET / RETAA / RETAB cannot appear together in the same range.\n");
-			_exit(EXIT_FAILURE);
+			v_ret_addr.clear();
+			return v_ret_addr;
 		}
 		v_ret_addr.push_back(i);
 	}
@@ -173,6 +180,7 @@ std::vector<size_t> PatchBase::find_all_aarch64_ret_offsets(size_t offset, size_
 
 uint32_t PatchBase::find_func_epilogue_offset(uint32_t func_start_off, uint32_t func_size) {
 	constexpr uint32_t kInsnSize = sizeof(uint32_t);
+	if (func_start_off + kInsnSize > m_file_buf.size()) return 0;
 	uint32_t entry_insn = 0;
 	std::memcpy(&entry_insn, m_file_buf.data() + func_start_off, sizeof(entry_insn));
 	std::vector<std::vector<uint8_t>> vec_epilogue;
@@ -189,7 +197,7 @@ uint32_t PatchBase::find_func_epilogue_offset(uint32_t func_start_off, uint32_t 
 	} else {
 		vec_epilogue.emplace_back(assemble_aarch64([](asmjit::a64::Assembler* a) { a->ret(x30); }));
 	}
-	const uint32_t func_end_off = func_start_off + func_size;
+	const uint32_t func_end_off = func_start_off + std::min<size_t>(func_size, m_file_buf.size() - func_start_off);
 	for (const auto& epilogue : vec_epilogue) {
 		if (epilogue.empty() || epilogue.size() > func_size || epilogue.size() % kInsnSize != 0) continue;
 		uint32_t pos = func_end_off - static_cast<uint32_t>(epilogue.size());

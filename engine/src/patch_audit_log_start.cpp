@@ -15,6 +15,7 @@ PatchAuditLogStart::PatchAuditLogStart(const PatchBase& patch_base, const Symbol
 PatchAuditLogStart::~PatchAuditLogStart() {}
 
 size_t PatchAuditLogStart::patch_audit_log_start(const SymbolRegion& hook_func_start_region, size_t current_avc_check_bl_func, std::vector<patch_bytes_data>& vec_out_patch_bytes_data) {
+	if (m_audit_log_start_epilogue == 0) return 0;
 	size_t hook_func_start_addr = hook_func_start_region.offset;
 	if (hook_func_start_addr == 0) return 0;
 	std::cout << "Start hooking addr:  " << std::hex << hook_func_start_addr << std::endl << std::endl;

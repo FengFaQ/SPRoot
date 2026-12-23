@@ -160,6 +160,7 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 		a->b(CondCode::kNE, label_end);
 		a->cbnz(w15, label_cycle_name);
 		emit_get_current(a, x12);
+		if (manager_uid != 0) {
 		// UID gate BEFORE any credential rewrite: compare current cred->uid with embedded UID.
 		a->ldr(x14, ptr(x12, task_struct_cred_offset));
 		a->ldr(w15, ptr(x14, cred_uid_offset));
@@ -169,6 +170,7 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 		a->ldr(w14, ptr(x13, 32));
 		a->cmp(w15, w14);
 		a->b(CondCode::kNE, label_end);
+		}
 		a->ldr(x14, ptr(x12, task_struct_cred_offset));
 		a->add(x14, x14, Imm(cred_result.atomic_usage_size));
 		a->str(xzr, ptr(x14).post(8));

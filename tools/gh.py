@@ -87,7 +87,7 @@ def cmd_push(args) -> int:
 
     urls = [args.url or PUSH_URL]
     if args.url is None and not args.no_fallback:
-        urls.append(PUSH_URL_FALLBACK)
+        print("提示：已停用经 gh-proxy.org 的推送回退（该回退会把 GitHub 令牌发给第三方代理）；只直连 github.com")
 
     if args.dry_run:
         for u in urls:
@@ -367,9 +367,9 @@ def main() -> int:
 
     p = sub.add_parser("push")
     p.add_argument("--branch", default="main")
-    p.add_argument("--url", default=None, help="自定义远端地址（默认 github.com，失败回退 gh-proxy）")
+    p.add_argument("--url", default=None, help="自定义远端地址（默认直连 github.com；不再回退第三方代理）")
     p.add_argument("--no-fallback", action="store_true", help="只试直连，不回退代理")
-    p.add_argument("--retries", type=int, default=4)
+    p.add_argument("--retries", type=int, default=6)
     p.add_argument("--delay", type=int, default=8, help="轮次间等待秒数")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_push)
@@ -406,4 +406,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

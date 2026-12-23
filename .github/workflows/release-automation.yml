@@ -72,7 +72,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             # 手动触发不依赖事件携带的 commit（可能是任意 commit）：直接找最近一次
             # 成功的 APK 构建，后续收集/打 tag/发布全部用这同一个 SHA。
-            SHA=$(gh api "/repos/$REPO/actions/workflows/sproot-build.yml/runs?status=success&per_page=1" \
+            SHA=$(gh api "/repos/$REPO/actions/workflows/sproot-build.yml/runs?status=success&branch=main&per_page=1" \
               --jq '.workflow_runs[0].head_sha')
             test -n "$SHA" || { echo "::error::找不到任何成功的 APK 构建"; exit 1; }
             echo "兜底目标（最近成功 APK 构建）: $SHA"
@@ -108,6 +108,15 @@ jobs:
             # ① 严格匹配本轮 commit
             id=$(gh api "/repos/$REPO/actions/artifacts?name=$name&per_page=100" 2>/dev/null \
               | python3 -c 'import json,sys;d=json.load(sys.stdin);c=[a for a in d.get("artifacts",[]) if (a.get("workflow_run") or {}).get("head_sha")==sys.argv[1] and not a.get("expired")];c.sort(key=lambda a:a["id"]);print(c[-1]["id"] if c else "")' "$SHA" || true)
+            if [ -n "${id:-}" ]; then
+              local run_id rc
+              run_id=$(gh api "/repos/$REPO/actions/artifacts/$id" --jq '.workflow_run.id' 2>/dev/null || true)
+              rc=$(gh api "/repos/$REPO/actions/runs/$run_id" --jq '.conclusion' 2>/dev/null || true)
+              if [ "$rc" != "success" ]; then
+                echo "::notice::本轮 commit 的 artifact '$name' 来自未成功的 run $run_id（$rc），不复用"
+                id=""
+              fi
+            fi
             # ② 兜底：最近 7 天内最新同名（无论哪个 commit 产出——它是该
             #    workflow 最近一次成功构建的产物，paths 过滤没跑就是"没变化"）
             if [ -z "${id:-}" ] && [ "$req" = "no" ]; then
@@ -255,7 +264,7 @@ jobs:
               --notes-file "$OUT/CHANGELOG-pre-${SHORT}.md"
           fi
           # 传附件
-          find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" {} --clobber \;
+          find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" --clobber {} +
           echo "OK pre-release $TAG"
 
       - name: Move rolling stable (v2-stable) to this build
@@ -310,7 +319,7 @@ jobs:
               --latest \
               --notes-file /tmp/stable-notes.md
           fi
-          find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" {} --clobber \;
+          find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" --clobber {} +
           echo "OK stable $TAG → pre-$SHORT"
 
       - name: Summary

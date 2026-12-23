@@ -14,6 +14,7 @@ PatchCompatFilldir::PatchCompatFilldir(const PatchBase& patch_base, const Symbol
 PatchCompatFilldir::~PatchCompatFilldir() {}
 
 size_t PatchCompatFilldir::patch_compat_filldir_root_key_guide(size_t root_key_mem_addr, const SymbolRegion& hook_func_start_region, std::vector<patch_bytes_data>& vec_out_patch_bytes_data) {
+	if (m_compat_filldir_epilogue == 0) return 0;
 	size_t hook_func_start_addr = hook_func_start_region.offset;
 	if (hook_func_start_addr == 0) return 0;
 	std::cout << "Start hooking addr:  " << std::hex << hook_func_start_addr << std::endl << std::endl;
@@ -39,6 +40,7 @@ size_t PatchCompatFilldir::patch_compat_filldir_root_key_guide(size_t root_key_m
 }
 
 size_t PatchCompatFilldir::patch_compat_filldir_core(const SymbolRegion& hook_func_start_region, std::vector<patch_bytes_data>& vec_out_patch_bytes_data) {
+	if (m_compat_filldir_epilogue == 0) return 0;
 	size_t hook_func_start_addr = hook_func_start_region.offset;
 	if (hook_func_start_addr == 0) return 0;
 	std::cout << "Start hooking addr:  " << std::hex << hook_func_start_addr << std::endl << std::endl;

@@ -15,6 +15,7 @@ on:
       # rc 自启模板从 apd/assets 现拷（apd/assets/init.sproot.rc），
       # 不纳入触发路径会导致模板更新后 APK 不重建、静默发出旧模板。
       - 'apd/assets/**'
+      - 'spd/assets/**'
       - '.github/workflows/sproot-build.yml'
       # 门禁脚本本身改动必须触发重跑（见 apd.yml 同款说明）
       - 'quality/static/check_rc_template.py'
@@ -245,10 +246,11 @@ jobs:
             -PversionNameOverride="${VERSION_NAME}" -PversionCodeOverride="${VERSION_CODE}"
       - name: Verify APK signature
         run: |
-          set -e
+          set -euo pipefail
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
-          "$BT/apksigner" verify --print-certs "$APK" | head -20
+          "$BT/apksigner" verify --print-certs "$APK" > /tmp/apk-signature.txt
+          head -20 /tmp/apk-signature.txt
 
       - name: Inspect APK native libs (info only)
         if: always()
@@ -261,10 +263,11 @@ jobs:
           set -euo pipefail
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "APK=$APK"
-          unzip -l "$APK" | grep -E "lib/arm64-v8a" || true
+          unzip -Z1 "$APK" > /tmp/apk-entries.txt
+          grep -E "lib/arm64-v8a" /tmp/apk-entries.txt || true
           MISSING=0
           for lib in libskrootpatch.so libmagiskboot.so libapd.so libbusybox.so; do
-            if unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib"; then
+            if grep -qx "lib/arm64-v8a/$lib" /tmp/apk-entries.txt; then
               unzip -p "$APK" "lib/arm64-v8a/$lib" > "/tmp/$lib"
               MACHINE=$(od -An -tu2 -j18 -N2 "/tmp/$lib" | tr -d ' ')
               SIZE=$(stat -c %s "/tmp/$lib")
@@ -345,10 +348,7 @@ jobs:
           [ -f "$GATE" ] || { echo "::error::缺 $GATE（APK 载荷门禁不可缺）"; exit 1; }
           python3 "$GATE" --self-test
           # 版本一致性：用本次构建的 apd-version.txt 作为期望 commit 来源
-          EXPECT=""
-          if [ -f app/src/main/assets/apd-version.txt ]; then
-            EXPECT=$(grep -E '^commit=' app/src/main/assets/apd-version.txt | cut -d= -f2- || true)
-          fi
+          EXPECT=$(python3 -c "import json;print(json.load(open('app/native.lock.json'))['apd']['commit'])")
           if [ -n "$EXPECT" ]; then
             python3 "$GATE" "$APK" --expect-commit "$EXPECT" --lock app/native.lock.json \
               --builtin app/builtin-components.json | tee /tmp/apk-payload.log
