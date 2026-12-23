@@ -153,6 +153,26 @@ static bool write_file_atomic(const std::string& path, const std::string& conten
     return true;
 }
 
+static bool stage_file(const std::string& path, const std::string& content, std::string& tmp, std::string& err) {
+    static std::atomic<unsigned long long> seq{0};
+    tmp = path + ".tmp." + std::to_string(static_cast<long long>(::getpid())) + "." + std::to_string(seq.fetch_add(1));
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) { err = "cannot create " + tmp; tmp.clear(); return false; }
+    f.write(content.data(), static_cast<std::streamsize>(content.size()));
+    f.flush();
+    if (!f.good()) { f.close(); fs::remove(tmp); err = "write failed " + tmp; tmp.clear(); return false; }
+    f.close();
+    if (f.fail()) { fs::remove(tmp); err = "close failed " + tmp; tmp.clear(); return false; }
+    return true;
+}
+
+static bool commit_staged(const std::string& tmp, const std::string& path, std::string& err) {
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) { fs::remove(tmp); err = ec.message(); return false; }
+    return true;
+}
+
 
 // ---------------------------------------------------------------- workdir 所有权
 // 契约（SPROOT-DOC-C1 §3 补充 + NEW-DOC-02 §8.1）：
@@ -2113,6 +2133,7 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     PatchKernelResult pr{};
     bool out_written = false;
     bool out_preexisted = false;
+    std::string staged_out_tmp;
 
     // 统一失败出口：删 --out、写 report、emit result、ROOT_KEY 兜底行
     auto fail = [&](int code, const char* err, const std::string& detail) -> int {
@@ -2120,6 +2141,10 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         fail_err = err; fail_detail = detail;
         st.errors.push_back(std::string(err) + (detail.empty() ? "" : " | " + detail));
         {   // 失败不落盘铁律（C1 §3）：只删除本次已写出的 --out；绝不动调用方事先存在的同名文件
+            if (!staged_out_tmp.empty()) {
+                std::error_code ec; fs::remove(staged_out_tmp, ec);
+                staged_out_tmp.clear();
+            }
             if (out_written && !out_preexisted) {
                 std::error_code ec; fs::remove(opt.out_path, ec);
             }
@@ -2389,9 +2414,8 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         st.output_size = patched.size();
         st.output_sha256 = spr::sha256_hex(patched);
         out_preexisted = fs::exists(opt.out_path);
-        if (!write_file_atomic(opt.out_path, content, werr))
+        if (!stage_file(opt.out_path, content, staged_out_tmp, werr))
             return fail(E_WRITE, "E240: output write failed", werr);
-        out_written = true;
     }
 
     // 10) 成功：report + stdout 兜底行 + result 事件
@@ -2399,8 +2423,14 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
     {
         J rep = build_report(opt, st, root_key);
         std::string rerr;
-        if (!write_file_atomic(opt.report_path, rep.dump(2), rerr))
+        std::string staged_report_tmp;
+        if (!stage_file(opt.report_path, rep.dump(2), staged_report_tmp, rerr))
             return fail(E_WRITE, "E240: report write failed", rerr);
+        if (!commit_staged(staged_report_tmp, opt.report_path, rerr))
+            return fail(E_WRITE, "E240: report write failed", rerr);
+        if (!commit_staged(staged_out_tmp, opt.out_path, rerr))
+            return fail(E_WRITE, "E240: output write failed", rerr);
+        out_written = true;
         // ENG-8（V-18 口径统一）：NDJSON result 事件**不再携带明文 root_key**——
         // 事件流（--json）常被客户端归档/上传，明文密钥等于外发。密钥权威源仍是
         // report.json 顶层 root_key（自带 contains_secret 标记）+ stdout 末行兜底，

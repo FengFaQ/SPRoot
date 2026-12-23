@@ -50,11 +50,11 @@ SymbolRegion KernelSymbolFinder::parse_region(uint64_t offset) {
 	using namespace a64_find_end_func_offset;
 
 	SymbolRegion result;
+	if (offset == 0 || offset > m_file_buf.size() || m_file_buf.size() - offset < sizeof(uint32_t)) return {};
 	result.offset = offset;
-	if (!result.valid()) return result;
 
 	size_t candidate_offset = 0;
-	if (!find_end_func_offset(m_file_buf, offset, candidate_offset)) return result;
+	if (!find_end_func_offset(m_file_buf, offset, candidate_offset)) return {};
 
 	uint64_t candidate_size = candidate_offset + 4;
 	uint64_t kallsyms_size = m_symbol_proxy.kallsyms_symbol_size(offset);

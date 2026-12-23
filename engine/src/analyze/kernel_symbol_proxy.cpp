@@ -136,13 +136,14 @@ bool KernelSymbolProxy::try_init_lookup(IKallsymsLookup& lookup) {
 }
 
 uint64_t KernelSymbolProxy::check_convert_b_insn(uint64_t symbol_offset) {
-	if (symbol_offset > m_file_buf.size() - sizeof(uint32_t)) {
-		return symbol_offset;
-	}
+	const uint64_t total = m_file_buf.size();
+	if (total < sizeof(uint32_t) || symbol_offset == 0 || symbol_offset > total - sizeof(uint32_t)) return 0;
 	uint32_t cmd = *(uint32_t*)&m_file_buf[symbol_offset];
-	if (!symbol_offset || !aarch64_insn_is_b(cmd)) {
+	if (!aarch64_insn_is_b(cmd)) {
 		return symbol_offset;
 	}
 	int32_t jump_offset = bbl_displacement(cmd);
-	return symbol_offset + jump_offset;
+	int64_t target = static_cast<int64_t>(symbol_offset) + static_cast<int64_t>(jump_offset);
+	if (target <= 0 || static_cast<uint64_t>(target) > total - sizeof(uint32_t)) return 0;
+	return static_cast<uint64_t>(target);
 }

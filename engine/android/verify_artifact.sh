@@ -99,7 +99,9 @@ if [[ -n "$QEMU" && -f "$EXEC" ]] && command -v python3 >/dev/null; then
 import struct, sys, os
 d = sys.argv[1]
 PS = 4096
-kernel = bytes((i * 37 + 11) & 0xFF for i in range(65536))   # 确定性伪随机 kernel payload
+   kbuf = bytearray((i * 37 + 11) & 0xFF for i in range(65536))   # 确定性伪随机 kernel payload
+   kbuf[0x38:0x3c] = b'ARM\x64'                                 # 真实 arm64 Image 头魔数（偏移 0x38）
+   kernel = bytes(kbuf)
 hdr = bytearray(PS)
 hdr[0:8] = b'ANDROID!'
 struct.pack_into('<I', hdr, 8, len(kernel))

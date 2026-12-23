@@ -1,4 +1,4 @@
-﻿#include "kernel_version_parser.h"
+#include "kernel_version_parser.h"
 #include <sstream>
 #include <cstring>
 
@@ -80,11 +80,22 @@ std::string KernelVersionParser::find_kernel_tag() const {
 // Helper function to split the version string and convert to integers
 std::vector<int> KernelVersionParser::parse_version(const std::string& version) const {
 	std::vector<int> parts;
-	std::stringstream ss(version);
-	std::string part;
-
-	while (getline(ss, part, '.')) {
-		parts.push_back(std::stoi(part));
+	if (version.empty() || version.size() > 64) return {};
+	size_t start = 0;
+	while (start <= version.size()) {
+		size_t dot = version.find('.', start);
+		size_t end = dot == std::string::npos ? version.size() : dot;
+		if (end == start || parts.size() >= 8) return {};
+		long long value = 0;
+		for (size_t i = start; i < end; ++i) {
+			char c = version[i];
+			if (c < '0' || c > '9') return {};
+			value = value * 10 + (c - '0');
+			if (value > 2147483647LL) return {};
+		}
+		parts.push_back(static_cast<int>(value));
+		if (dot == std::string::npos) break;
+		start = dot + 1;
 	}
 	// Ensure we always have at least three parts (fill missing parts with zero)
 	while (parts.size() < 3) {
@@ -98,6 +109,7 @@ std::vector<int> KernelVersionParser::parse_version(const std::string& version) 
 bool KernelVersionParser::is_version_less(const std::string& v1, const std::string& v2) const {
 	auto parts1 = parse_version(v1);
 	auto parts2 = parse_version(v2);
+	if (parts1.empty() || parts2.empty()) return false;
 
 	// Compare major, minor, and patch versions
 	for (int i = 0; i < 3; ++i) {
