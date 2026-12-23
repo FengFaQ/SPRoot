@@ -101,8 +101,29 @@ def local_declarations(src: str) -> set[str]:
     return names
 
 
+TOP_FUN_RE = re.compile(r"^(?:@\w+(?:\([^)]*\))?\s+)*(?:fun\s+)([a-z]\w*)\s*\(", re.MULTILINE)
+
+
+def unique_project_funs(files: list[Path], pkg_decls: dict[str, set[str]]) -> dict[str, str]:
+    owners: dict[str, set[str]] = {}
+    counts: dict[str, int] = {}
+    for f in files:
+        src = K.read_text(f)
+        m = PKG_RE.search(src)
+        pkg = m.group(1) if m else ""
+        for name in TOP_FUN_RE.findall(src):
+            owners.setdefault(name, set()).add(pkg)
+        for name in re.findall(r"\bfun\s+(\w+)\s*[(<]", src):
+            counts[name] = counts.get(name, 0) + 1
+    return {
+        name: next(iter(pkgs))
+        for name, pkgs in owners.items()
+        if len(pkgs) == 1 and counts.get(name, 0) == 1
+    }
+
+
 def check_file(f: Path, pkg_decls: dict[str, set[str]], global_names: set[str],
-               verbose: bool) -> list[str]:
+               verbose: bool, project_funs: dict[str, str] | None = None) -> list[str]:
     src = K.read_text(f)
     m = PKG_RE.search(src)
     pkg = m.group(1) if m else ""
@@ -125,6 +146,11 @@ def check_file(f: Path, pkg_decls: dict[str, set[str]], global_names: set[str],
             continue
         line = src[: src.find(name, max(0, start))].count("\n") + 1 if verbose else 0
         bad.append(f"{K.rel(f)}: 未解析引用 `{name}`（缺 import 或拼写错误）")
+    for name, owner_pkg in (project_funs or {}).items():
+        if owner_pkg == pkg or name in own or name in imported or wildcard:
+            continue
+        if re.search(r"(?<![.\w])" + re.escape(name) + r"\s*\(", body):
+            bad.append(f"{K.rel(f)}: 调用了未导入的顶层函数 `{name}`（声明于包 {owner_pkg}）")
     return bad
 
 
@@ -138,14 +164,14 @@ def main() -> int:
     files = K.kotlin_files(root)
     all_files = K.kotlin_files()
     pkg_decls, global_names = collect_context(all_files)
+    project_funs = unique_project_funs(all_files, pkg_decls)
 
     bad: list[str] = []
     for f in files:
-        bad.extend(check_file(f, pkg_decls, global_names, args.verbose))
+        bad.extend(check_file(f, pkg_decls, global_names, args.verbose, project_funs))
     print(f"扫描 {len(files)} 个文件，已知外部符号 {len(global_names)} 个")
     return K.report("可疑未解析引用", bad)
 
 
 if __name__ == "__main__":
     sys.exit(main())
-
