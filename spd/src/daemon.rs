@@ -648,9 +648,13 @@ fn read_request(stream: &mut UnixStream) -> Result<String> {
     stream
         .set_read_timeout(Some(Duration::from_millis(750)))
         .ok();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(anyhow::anyhow!("request header deadline exceeded"));
+        }
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
