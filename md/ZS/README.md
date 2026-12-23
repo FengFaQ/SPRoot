@@ -123,3 +123,10 @@
 - `prune_modules_bounded` 的 metamodule 卸载脚本也受 deadline 约束。
 - 旧版本残留：`prune_modules` 开头清理 `modules/` 下符合 `<name>.old-<pid>-<nanos>` 的垃圾目录，删除失败仅 warn。
 - `v2-stable` → `40ecdbd`（`run45-1078`）。
+
+
+## 回归检查（提交 1080–1081）
+
+- 修复上一轮引入的回归：`prune_modules()` 无 deadline 调用时 metamodule 卸载脚本被误跳过；现无 deadline 时默认 60s，有 deadline 时取剩余预算。
+- `DaemonBootstrap.ensure` 的自动修复分支加入 `needs_repair`（此前遗漏，自检判定需修复时不会自动 redeploy）。
+- `v2-stable` → `65fdd1f`（`run47-1081`），spd 锁定 run `51321716987`。
