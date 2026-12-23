@@ -693,7 +693,7 @@ where
     })
 }
 
-const DRAIN_OUTPUT_CAP: usize = 1 << 20;
+const DRAIN_OUTPUT_CAP: usize = 16 << 20;
 
 fn drain_result(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> String {
     let Some(handle) = handle else {
