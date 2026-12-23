@@ -88,6 +88,7 @@ import com.sproot.manager.ui.util.horizontalOnly
 import com.sproot.manager.ui.util.overScrollTopAppBar
 import com.sproot.manager.ui.util.rememberBlurBackdrop
 import com.sproot.manager.ui.util.rememberTopBarOverlap
+import com.sproot.manager.ui.util.showToast
 import com.sproot.manager.ui.util.shouldShowSplitPane
 import com.sproot.manager.ui.util.verticalOnly
 import com.sproot.manager.ui.util.withContentPadding
@@ -1309,9 +1310,9 @@ private fun decisionLabel(decision: String): String = when (decision) {
 }
 
 
-@Composable
 private val MAIN_HANDLER = android.os.Handler(android.os.Looper.getMainLooper())
 
+@Composable
 private fun TopNotice(message: String, error: Boolean = false) {
     WarningCard(
         message = message,
