@@ -93,6 +93,7 @@ import com.sproot.manager.ui.util.overScrollTopAppBar
 import com.sproot.manager.ui.util.rememberBlurBackdrop
 import com.sproot.manager.ui.util.rememberTopBarOverlap
 import com.sproot.manager.ui.util.shouldShowSplitPane
+import com.sproot.manager.ui.util.showToast
 import com.sproot.manager.ui.util.verticalOnly
 import com.sproot.manager.ui.util.withContentPadding
 import kotlin.math.roundToInt
@@ -141,14 +142,15 @@ fun ModulePager(
     isCurrentPage: Boolean = true,
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
 
     var key by remember { mutableStateOf<String?>(null) }
     var apdReady by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         Thread {
-            val loadedKey = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
-            val ready = runCatching { ApdClient.status(context).ok }.getOrDefault(false)
+            val loadedKey = runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull()
+            val ready = runCatching { ApdClient.status(appContext).ok }.getOrDefault(false)
             key = loadedKey
             apdReady = ready
             probed = true
@@ -175,6 +177,7 @@ fun ModulePager(
     var actionLogText by remember { mutableStateOf("") }
     var actionLogRunning by remember { mutableStateOf(false) }
     var actionLogFailed by remember { mutableStateOf(false) }
+    var togglingId by remember { mutableStateOf<String?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -186,16 +189,20 @@ fun ModulePager(
         if (loading) return
         loading = true
         Thread {
-            val r = ModuleRepository.list(context, k)
+            val r = ModuleRepository.list(appContext, k)
             result = r
             loading = false
-            if (!r.ok) AppLog.error("Modules", "模块列表失败：${r.message}")
+            if (!r.ok) {
+                AppLog.error("Modules", "模块列表失败：${r.message}")
+                if (refreshTick > 0) showToast(appContext, "模块列表加载失败：${r.message}")
+            }
         }.start()
     }
 
     fun installFromUri(uri: Uri) {
         val k = key ?: run {
-            installError = "Root 密钥不可用：请到「设置 → Root 密钥」重新生成"
+            installError = "管理器自动认证初始化失败：请重新打开管理器后重试"
+            showToast(appContext, installError ?: "")
             return
         }
         installing = true
@@ -203,9 +210,9 @@ fun ModulePager(
         installError = null
         Thread {
             runCatching {
-                val name = queryDisplayName(context, uri) ?: "module.zip"
-                val target = java.io.File(context.cacheDir, "module-upload-${System.currentTimeMillis()}.zip")
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                val name = queryDisplayName(appContext, uri) ?: "module.zip"
+                val target = java.io.File(appContext.cacheDir, "module-upload-${System.currentTimeMillis()}.zip")
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
                     target.outputStream().use { out -> input.copyTo(out) }
                 } ?: throw IllegalStateException("无法读取所选文件")
                 zipName = name
@@ -214,10 +221,11 @@ fun ModulePager(
                     target.delete()
                     installError = "校验失败：$error"
                     installing = false
+                    showToast(appContext, installError ?: "")
                     return@Thread
                 }
                 AppLog.info("Modules", "已选择模块包：$name（${Capabilities.formatBytes(target.length())}）")
-                val r = ModuleRepository.install(context, k, target)
+                val r = ModuleRepository.install(appContext, k, target)
                 installRaw = "exit=${r.exitCode}：${r.message}\n" +
                     (r.rawStdout.takeIf { it.isNotBlank() }?.let { "[stdout]\n$it" } ?: "") +
                     (r.rawStderr.takeIf { it.isNotBlank() }?.let { "\n[stderr]\n$it" } ?: "")
@@ -227,9 +235,11 @@ fun ModulePager(
                     refresh()
                 } else {
                     installError = r.message
+                    showToast(appContext, "模块安装失败：${r.message}")
                 }
             }.onFailure {
                 installError = "安装异常：${it.javaClass.simpleName}: ${it.message}"
+                showToast(appContext, installError ?: "")
                 AppLog.error("Modules", "安装模块失败", it)
             }
             installing = false
@@ -267,9 +277,10 @@ fun ModulePager(
     fun undoUninstallModule(module: ModuleInfo) {
         val k = key ?: return
         Thread {
-            val r = ModuleRepository.undoUninstall(context, k, module.id)
+            val r = ModuleRepository.undoUninstall(appContext, k, module.id)
             actionFailed = !r.ok
             actionMsg = if (r.ok) "已撤销卸载「${module.name}」" else "撤销卸载失败：${r.message}"
+            if (!r.ok) showToast(appContext, actionMsg ?: "")
             if (r.ok) refresh() else AppLog.error("Modules", r.message)
         }.start()
     }
@@ -282,7 +293,7 @@ fun ModulePager(
         actionLogFailed = false
         actionLogRunning = true
         Thread {
-            val r = runCatching { ModuleRepository.runAction(context, k, module.id) }
+            val r = runCatching { ModuleRepository.runAction(appContext, k, module.id) }
             actionLogText = r.fold(
                 onSuccess = { result ->
                     buildActionOutputText(
@@ -313,6 +324,7 @@ fun ModulePager(
 
     val logTitle = actionLogTitle
     if (logTitle != null) {
+        BackHandler(enabled = isCurrentPage && !actionLogRunning) { actionLogTitle = null }
         ModuleActionLogPager(
             title = logTitle,
             text = actionLogText,
@@ -326,20 +338,24 @@ fun ModulePager(
 
     val detail = detailModule
     if (detail != null) {
-        BackHandler(enabled = true) { detailModule = null }
+        BackHandler(enabled = isCurrentPage) { detailModule = null }
         ModuleDetailPager(
             module = detail,
-            enabled = apdReady && key != null && !loading && !installing,
+            enabled = apdReady && key != null && !loading && !installing && togglingId == null,
             onBack = { detailModule = null },
             onToggle = { enable ->
                 val k = key ?: return@ModuleDetailPager
+                togglingId = detail.id
                 Thread {
-                    val r = ModuleRepository.setEnabled(context, k, detail.id, enable)
+                    val r = ModuleRepository.setEnabled(appContext, k, detail.id, enable)
+                    togglingId = null
                     if (r.ok) {
                         refresh()
-                        detailModule = detail.copy(enabled = enable)
+                        detailModule = detailModule?.takeIf { it.id == detail.id }?.copy(enabled = enable)
                     } else {
                         AppLog.error("Modules", r.message)
+                        showToast(appContext, "切换模块状态失败：${r.message}")
+                        refresh()
                     }
                 }.start()
             },
@@ -366,7 +382,7 @@ fun ModulePager(
                 val k = key
                 if (target != null && k != null) {
                     Thread {
-                        val r = ModuleRepository.uninstall(context, k, target.id)
+                        val r = ModuleRepository.uninstall(appContext, k, target.id)
                         if (r.ok) {
                             detailModule = null
                             refresh()
@@ -399,9 +415,17 @@ fun ModulePager(
 
     fun toggleModule(module: ModuleInfo, enable: Boolean) {
         val k = key ?: return
+        if (togglingId != null) return
+        togglingId = module.id
         Thread {
-            val r = ModuleRepository.setEnabled(context, k, module.id, enable)
-            if (r.ok) refresh() else AppLog.error("Modules", r.message)
+            val r = ModuleRepository.setEnabled(appContext, k, module.id, enable)
+            togglingId = null
+            if (r.ok) {
+                refresh()
+            } else {
+                AppLog.error("Modules", r.message)
+                showToast(appContext, "切换模块状态失败：${r.message}")
+            }
         }.start()
     }
 
@@ -557,7 +581,7 @@ fun ModulePager(
                                 val currentModuleState = rememberUpdatedState(module)
                                 ModuleItem(
                                     module = module,
-                                    enabled = apdReady && key != null && !loading && !installing,
+                                    enabled = apdReady && key != null && !loading && !installing && togglingId == null,
                                     onToggle = { enable ->
                                         if (enable != module.enabled) {
                                             toggleModule(currentModuleState.value, enable)
@@ -598,7 +622,7 @@ fun ModulePager(
                         val currentModuleState = rememberUpdatedState(module)
                         ModuleItem(
                             module = module,
-                            enabled = apdReady && key != null && !loading && !installing,
+                            enabled = apdReady && key != null && !loading && !installing && togglingId == null,
                             onToggle = { enable ->
                                 if (enable != module.enabled) {
                                     toggleModule(currentModuleState.value, enable)

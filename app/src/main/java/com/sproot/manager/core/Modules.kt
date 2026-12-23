@@ -89,7 +89,7 @@ object ModuleRepository {
                 ApdClient.EXIT_ESCALATION ->
                     "提权被内核拒绝（125）。\n" +
                         (runCatching { KeyMatch.escalationExplanation(context) }
-                            .getOrElse { "当前密钥与内核不匹配：请重新修补镜像并刷入（用当前密钥），或导出日志反馈。" })
+                            .getOrElse { "内核未接受管理器提权：请用当前安装的管理器重新修补镜像并刷入（管理器卸载重装后需重新修补），或导出日志反馈。" })
                 ApdClient.EXIT_NOT_EXECUTABLE -> "AP 不可执行（126），需重新部署"
                 ApdClient.EXIT_NOT_FOUND -> "AP 不存在（127），需先部署"
                 ApdClient.EXIT_FAIL -> "apd 业务失败（1）：${result.stderr.take(400).ifBlank { "无 stderr" }}"

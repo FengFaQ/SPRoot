@@ -112,7 +112,7 @@ object AuthRepository {
 
     fun list(context: Context, superKey: String?): ListResult {
         if (superKey.isNullOrBlank()) {
-            return ListResult(false, "Root 密钥不可用：请到「设置 → Root 密钥」重新生成后重试", emptyList())
+            return ListResult(false, "管理器自动认证初始化失败：请重新打开管理器后重试", emptyList())
         }
         val result = exec(context, superKey, listOf("auth", "list", "--json"), 60)
         if (!result.ok) {
@@ -175,7 +175,7 @@ object AuthRepository {
             return AuthOpResult(false, false, "严格白名单只支持「允许」或「拒绝」")
         }
         if (superKey.isNullOrBlank()) {
-            return AuthOpResult(false, false, "Root 密钥不可用：请到设置页重新生成")
+            return AuthOpResult(false, false, "管理器自动认证初始化失败：请重新打开管理器后重试")
         }
         val result = exec(
             context,
@@ -188,7 +188,7 @@ object AuthRepository {
 
     fun revoke(context: Context, superKey: String?, uid: Int): AuthOpResult {
         if (superKey.isNullOrBlank()) {
-            return AuthOpResult(false, false, "Root 密钥不可用：请到设置页重新生成")
+            return AuthOpResult(false, false, "管理器自动认证初始化失败：请重新打开管理器后重试")
         }
         val result = exec(context, superKey, listOf("auth", "revoke", "--uid", uid.toString(), "--json"), 60)
         return opResult(context, result, AuthState.DENY)
@@ -196,7 +196,7 @@ object AuthRepository {
 
     fun setExclude(context: Context, superKey: String?, uid: Int, exclude: Boolean): AuthOpResult {
         if (superKey.isNullOrBlank()) {
-            return AuthOpResult(false, false, "Root 密钥不可用：请到设置页重新生成")
+            return AuthOpResult(false, false, "管理器自动认证初始化失败：请重新打开管理器后重试")
         }
         val result = exec(
             context,
@@ -240,7 +240,7 @@ object AuthRepository {
 
     fun log(context: Context, superKey: String?, limit: Int = 100): LogResult {
         if (superKey.isNullOrBlank()) {
-            return LogResult(false, "Root 密钥不可用：请到设置页重新生成", emptyList())
+            return LogResult(false, "管理器自动认证初始化失败：请重新打开管理器后重试", emptyList())
         }
         val result = exec(context, superKey, listOf("auth", "log", "--json", "--limit", limit.toString()), 60)
         if (!result.ok) {
@@ -286,7 +286,7 @@ object AuthRepository {
         result.exitCode == ApdClient.EXIT_ESCALATION ->
             "提权被内核拒绝（125）。\n" +
                 (runCatching { KeyMatch.escalationExplanation(context) }
-                    .getOrElse { "当前密钥与内核不匹配：请重新修补镜像并刷入（用当前密钥），或导出日志反馈。" })
+                    .getOrElse { "内核未接受管理器提权：请用当前安装的管理器重新修补镜像并刷入（管理器卸载重装后需重新修补），或导出日志反馈。" })
         result.exitCode == ApdClient.EXIT_USAGE ->
             "apd auth 参数与客户端不一致（2，契约不匹配，请上报 apd-dev）：${result.stderr.take(300)}"
         result.exitCode == ApdClient.EXIT_NOT_EXECUTABLE || result.exitCode == ApdClient.EXIT_NOT_FOUND ->

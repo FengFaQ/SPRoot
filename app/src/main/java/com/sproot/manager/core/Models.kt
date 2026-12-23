@@ -98,7 +98,7 @@ object EnginePhase {
         "locate_init_cred" -> "定位 init_cred"
         "patch_cfi_huawei" -> "修补 CFI / 华为分支"
         "patch_hooks" -> "写入 hook 跳板"
-        "embed_key" -> "内嵌 Root 密钥（47 字符 + NUL）"
+        "embed_key" -> "内嵌管理器认证块（触发串 + UID）"
         "write_output" -> "写出修补后内核"
         "done" -> "完成"
         else -> phase

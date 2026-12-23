@@ -37,7 +37,7 @@ object ApdClient {
             exitCode == EXIT_FAIL -> "AP 业务失败（1）"
             exitCode == EXIT_USAGE -> "AP 用法错误（2）——调用参数有问题，属 bug"
             exitCode == EXIT_TIMEOUT -> "AP 内部超时（124）"
-            exitCode == EXIT_ESCALATION -> "密钥无效或需重新修补（125，提权被内核静默拒绝；请勿自动重试）"
+            exitCode == EXIT_ESCALATION -> "管理器提权被拒绝或需重新修补（125，内核静默拒绝；请勿自动重试）"
             exitCode == EXIT_NOT_EXECUTABLE -> "目标命令不可执行（126），需重新部署 AP"
             exitCode == EXIT_NOT_FOUND -> "目标命令不存在（127），需重新部署 AP"
             else -> "未知退出码（$exitCode）"
@@ -100,9 +100,18 @@ object ApdClient {
 
                 AppLog.info(TAG, "root-exec: ${argv.joinToString(" ")}")
 
-                val process = ProcessBuilder(argv)
-                    .redirectErrorStream(false)
-                    .start()
+                val process = runCatching {
+                    ProcessBuilder(argv).redirectErrorStream(false).start()
+                }.getOrElse {
+                    AppLog.error(TAG, "root-exec 无法启动 apd：${it.message}")
+                    return@withLockCompat Result(
+                        exitCode = EXIT_NOT_EXECUTABLE,
+                        stdout = "",
+                        stderr = it.message ?: it.javaClass.simpleName,
+                        timedOut = false,
+                        argv = argv,
+                    )
+                }
                 val stdout = StringBuffer()
                 val stderr = StringBuffer()
                 val reader = Thread {
@@ -144,6 +153,8 @@ object ApdClient {
                 }
                 runCatching { reader.join(2000) }
                 runCatching { errReader.join(2000) }
+                runCatching { process.inputStream.close() }
+                runCatching { process.errorStream.close() }
                 val exit = if (finished) runCatching { process.exitValue() }.getOrDefault(EXIT_FAIL)
                 else EXIT_TIMEOUT
                 if (exit != EXIT_OK) {
@@ -329,7 +340,7 @@ object ApdClient {
 
     private fun writeKeyFile(context: Context, superKey: String): File {
         require(SecretStore.isValidKey(superKey)) {
-            "密钥必须是 47 字符 [A-Za-z0-9]（内核 ABI 47+NUL），实际长度=${superKey.length}"
+            "认证参数必须是 47 字符 [A-Za-z0-9]，实际长度=${superKey.length}"
         }
         val dir = File(context.filesDir, "exec-keys").apply { mkdirs() }
         val file = File(dir, "key-${System.nanoTime()}.tmp")

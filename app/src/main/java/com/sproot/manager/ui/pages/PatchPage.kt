@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +75,8 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.window.WindowDialog
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
@@ -95,6 +98,7 @@ fun PatchPager(
     onBack: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val state = PatchPipeline.uiState.value
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
@@ -108,11 +112,102 @@ fun PatchPager(
     var directRequested by remember { mutableStateOf(false) }
     var directInstalling by remember { mutableStateOf(false) }
     var directMsg by remember { mutableStateOf<String?>(null) }
+    var showLinkDialog by remember { mutableStateOf(false) }
+    var linkUrl by rememberSaveable { mutableStateOf("") }
+
+    fun startLinkDownload(url: String) {
+        if (url.isEmpty()) return
+        if (!LINK_DOWNLOAD_BUSY.compareAndSet(false, true)) {
+            linkStatus = "已有链接下载正在进行，请稍候"
+            return
+        }
+        linkBusy = true
+        linkStatus = "正在下载…"
+        Thread {
+            val result = runCatching {
+                val parsed = java.net.URI(url).toURL()
+                require(parsed.protocol == "https" || parsed.protocol == "http") { "仅支持 http/https" }
+                val conn = parsed.openConnection()
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 60_000
+                val dir = java.io.File(appContext.cacheDir, "link-patch").apply { mkdirs() }
+                val name = (parsed.path.substringAfterLast('/').ifBlank { "boot.img" }).replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val part = java.io.File(dir, "$name.${System.nanoTime()}.part")
+                val file = java.io.File(dir, name)
+                try {
+                    conn.getInputStream().use { inputStream ->
+                        part.outputStream().use { out ->
+                            val buf = ByteArray(1 shl 16)
+                            var total = 0L
+                            while (true) {
+                                val n = inputStream.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                require(total <= 512L * 1024 * 1024) { "文件超过 512MB 上限" }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    if (file.exists()) file.delete()
+                    require(part.renameTo(file)) { "下载临时文件重命名失败" }
+                } catch (t: Throwable) {
+                    part.delete()
+                    throw t
+                }
+                PatchPipeline.selectInput(Uri.fromFile(file), name)
+                name
+            }
+            result.onSuccess {
+                linkStatus = "已下载并选择：$it"
+                AppLog.info("PatchUI", "链接修补下载完成：$it")
+            }.onFailure {
+                linkStatus = "下载失败：${it.message ?: it.javaClass.simpleName}"
+                AppLog.error("PatchUI", "链接修补下载失败", it)
+            }
+            linkBusy = false
+            LINK_DOWNLOAD_BUSY.set(false)
+        }.start()
+    }
+
+    WindowDialog(
+        show = showLinkDialog,
+        title = "链接修补",
+        summary = "输入 boot.img 的直接下载链接（仅 http/https）",
+        onDismissRequest = { showLinkDialog = false },
+        content = {
+            Column {
+                TextField(
+                    value = linkUrl,
+                    onValueChange = { linkUrl = it },
+                    singleLine = true,
+                    label = "https://…/boot.img",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                    TextButton(
+                        text = "取消",
+                        onClick = { showLinkDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "下载并选择",
+                        onClick = {
+                            showLinkDialog = false
+                            startLinkDownload(linkUrl.trim())
+                        },
+                        enabled = linkUrl.isNotBlank() && !linkBusy,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        },
+    )
 
     LaunchedEffect(Unit) {
         Thread {
-            val k = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull() ?: return@Thread
-            rootAvailable = DirectInstaller.hasRoot(context, k)
+            val k = runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull() ?: return@Thread
+            rootAvailable = DirectInstaller.hasRoot(appContext, k)
         }.start()
     }
     LaunchedEffect(state.stage, directRequested) {
@@ -122,11 +217,11 @@ fun PatchPager(
             directMsg = "正在写入 boot 分区…"
             val path = state.outputInternalPath
             Thread {
-                val k = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
+                val k = runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull()
                 val out = if (k == null || path == null) {
                     DirectInstaller.Outcome(false, "自动认证不可用或产物路径缺失")
                 } else {
-                    DirectInstaller.install(context, k, path)
+                    DirectInstaller.install(appContext, k, path)
                 }
                 directMsg = out.message
                 directInstalling = false
@@ -242,65 +337,7 @@ fun PatchPager(
                                 }
                             },
                             onLinkPatch = {
-                                val input = android.widget.EditText(context).apply {
-                                    hint = "https://…/boot.img"
-                                    inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
-                                }
-                                android.app.AlertDialog.Builder(context)
-                                    .setTitle("链接修补")
-                                    .setMessage("输入 boot.img / init_boot.img 的直接下载链接（仅 https/http）")
-                                    .setView(input)
-                                    .setNegativeButton("取消", null)
-                                    .setPositiveButton("下载并选择") { _, _ ->
-                                        val url = input.text.toString().trim()
-                                        if (url.isEmpty() || linkBusy) return@setPositiveButton
-                                        linkBusy = true
-                                        linkStatus = "正在下载…"
-                                        Thread {
-                                            val result = runCatching {
-                                                val parsed = java.net.URI(url).toURL()
-                                                require(parsed.protocol == "https" || parsed.protocol == "http") { "仅支持 http/https" }
-                                                val conn = parsed.openConnection()
-                                                conn.connectTimeout = 15_000
-                                                conn.readTimeout = 60_000
-                                                val dir = java.io.File(context.cacheDir, "link-patch").apply { mkdirs() }
-                                                val name = (parsed.path.substringAfterLast('/').ifBlank { "boot.img" }).replace(Regex("[^A-Za-z0-9._-]"), "_")
-                                                val part = java.io.File(dir, "$name.part")
-                                                val file = java.io.File(dir, name)
-                                                conn.getInputStream().use { inputStream ->
-                                                    part.outputStream().use { out ->
-                                                        val buf = ByteArray(1 shl 16)
-                                                        var total = 0L
-                                                        while (true) {
-                                                            val n = inputStream.read(buf)
-                                                            if (n <= 0) break
-                                                            total += n
-                                                            require(total <= 512L * 1024 * 1024) { "文件超过 512MB 上限" }
-                                                            out.write(buf, 0, n)
-                                                        }
-                                                    }
-                                                }
-                                                if (file.exists()) file.delete()
-                                                require(part.renameTo(file)) { "下载临时文件重命名失败" }
-                                                PatchPipeline.selectInput(Uri.fromFile(file), name)
-                                                name
-                                            }
-                                            result.onSuccess {
-                                                linkStatus = "已下载并选择：$it"
-                                                AppLog.info("PatchUI", "链接修补下载完成：$it")
-                                            }.onFailure {
-                                                runCatching {
-                                                    java.io.File(context.cacheDir, "link-patch").listFiles()
-                                                        ?.filter { it.name.endsWith(".part") }
-                                                        ?.forEach { it.delete() }
-                                                }
-                                                linkStatus = "下载失败：${it.message ?: it.javaClass.simpleName}"
-                                                AppLog.error("PatchUI", "链接修补下载失败", it)
-                                            }
-                                            linkBusy = false
-                                        }.start()
-                                    }
-                                    .show()
+                                showLinkDialog = true
                             },
                             onReset = { showResetConfirm = true },
                         )
@@ -563,7 +600,7 @@ private fun SuccessCard(
                 color = colorScheme.onSurface,
             )
             Spacer(Modifier.height(4.dp))
-            KeyValueRow("boot.img", state.outputPath!!, monospace = true)
+            state.outputPath?.let { KeyValueRow("boot.img", it, monospace = true) }
             KeyValueRow("size", Capabilities.formatBytes(state.outputBytes), monospace = true)
             KeyValueRow("sha256", state.outputSha256 ?: "—", monospace = true)
             KeyValueRow(
@@ -649,6 +686,8 @@ private fun LogExportLine() {
             },
     )
 }
+
+private val LINK_DOWNLOAD_BUSY = java.util.concurrent.atomic.AtomicBoolean(false)
 
 private fun queryDisplayName(context: Context, uri: Uri): String? {
     return runCatching {

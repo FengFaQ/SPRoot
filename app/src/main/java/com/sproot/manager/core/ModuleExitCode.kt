@@ -31,7 +31,7 @@ object ModuleExitCode {
         E_UNPACK_IO -> "解包/IO 失败（121，含 booting 门禁）" to "确认设备已完整启动后重试；若刚刷机请等待系统就绪"
         E_STATE_WRITE -> "state 写入失败（122）" to "AP 状态文件不可写：到「设置 → AP 部署」重新部署，或检查 /data 权限"
         E_TIMEOUT -> "操作超时（124）" to "大模块可能较慢：确认空间后重试；持续超时上报日志"
-        E_ESCALATION -> "密钥无效或被内核静默拒绝（125）" to "重新「修补 → 刷入」；本 App 不自动重试"
+        E_ESCALATION -> "管理器提权被内核静默拒绝（125）" to "重新「修补 → 刷入」；本 App 不自动重试"
         E_NOT_EXECUTABLE -> "AP 不可执行（126）" to "「设置 → AP 部署」重新部署"
         E_NOT_DEPLOYED -> "AP 不存在（127）" to "先完成 AP 部署"
         else -> null

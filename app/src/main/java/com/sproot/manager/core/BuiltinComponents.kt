@@ -128,8 +128,8 @@ object BuiltinComponents {
             return Outcome(
                 ok = false,
                 component = component,
-                message = "Root 密钥不可用：请到「设置 → Root 密钥」重新生成",
-                steps = listOf("未开始：缺少 Root 密钥"),
+                message = "管理器自动认证初始化失败：请重新打开管理器后重试",
+                steps = listOf("未开始：管理器认证初始化失败"),
             )
         }
         val (zip, stageError) = stage(context, component)

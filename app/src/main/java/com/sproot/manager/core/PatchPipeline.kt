@@ -151,9 +151,9 @@ object PatchPipeline {
         try {
             val key = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrElse {
                 finishFailure(
-                    title = "无法取得 Root 密钥",
-                    detail = "读写本地加密密钥失败：${it.javaClass.simpleName}: ${it.message}\n" +
-                        "请到「设置 → Root 密钥」重新生成后再试。",
+                    title = "无法初始化管理器认证",
+                    detail = "管理器自动认证初始化失败：${it.javaClass.simpleName}: ${it.message}\n" +
+                        "请重新打开管理器后再试。",
                     code = null,
                 )
                 return
@@ -1164,14 +1164,19 @@ object PatchPipeline {
                         runCatching {
                             RandomAccessFile(file, "r").use { raf ->
                                 raf.seek(position)
-                                while (true) {
-                                    val line = raf.readLine() ?: break
+                                val available = raf.length() - position
+                                if (available <= 0L || available > Int.MAX_VALUE) return@use
+                                val bytes = ByteArray(available.toInt())
+                                raf.readFully(bytes)
+                                val complete = bytes.lastIndexOf('\n'.code.toByte())
+                                if (complete < 0) return@use
+                                position += complete + 1
+                                String(bytes, 0, complete, Charsets.UTF_8).lineSequence().forEach { line ->
                                     if (line.isNotBlank()) {
                                         lastLine = line
                                         onEvent(line)
                                     }
                                 }
-                                position = raf.filePointer
                             }
                         }.onFailure { AppLog.warn("Progress", "读取进度失败：${it.message}") }
                     }

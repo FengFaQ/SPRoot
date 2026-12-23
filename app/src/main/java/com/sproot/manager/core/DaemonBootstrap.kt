@@ -127,7 +127,7 @@ object DaemonBootstrap {
             .getOrNull()
             ?: runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
         if (key == null) {
-            return save(context, Result(State.FAILED, "无可用 root 密钥：请到设置页重新生成", probe.stage, now))
+            return save(context, Result(State.FAILED, "管理器自动认证初始化失败：请重新打开管理器后重试", probe.stage, now))
         }
 
         val keyFile = writeKeyFile(context, key)

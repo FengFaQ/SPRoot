@@ -55,7 +55,8 @@ object Exporter {
             resolver.openOutputStream(uri)?.use { out ->
                 source.inputStream().use { input -> input.copyTo(out) }
             } ?: throw IllegalStateException("无法打开 MediaStore 输出流：$uri")
-            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            val published = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            check(published > 0) { "MediaStore 未能发布产物（IS_PENDING=0 更新 0 行）" }
             val path = "${Environment.DIRECTORY_DOWNLOADS}/$SUB_DIR/$displayName"
             AppLog.info("Export", "产物已导出到 $path")
             return Exported(path, uri.toString(), source.length())

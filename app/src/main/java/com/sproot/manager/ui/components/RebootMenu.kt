@@ -59,7 +59,7 @@ fun RebootMenuButton(modifier: Modifier = Modifier) {
                     val outcome = if (key == null) {
                         Reboot.Outcome(
                             ok = false,
-                            message = "Root 密钥不可用：请到「设置 → Root 密钥」重新生成",
+                            message = "管理器自动认证初始化失败：请重新打开管理器后重试",
                             attempts = emptyList(),
                         )
                     } else {

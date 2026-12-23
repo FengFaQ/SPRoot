@@ -29,9 +29,9 @@ object ModuleFailureHints {
 
         when (exitCode) {
             ApdClient.EXIT_ESCALATION -> hints += Hint(
-                cause = "当前密钥被内核拒绝（exit=125）",
+                cause = "内核拒绝了管理器提权（exit=125）",
                 action = keyHint
-                    ?: "该密钥与当前内核不匹配：请重新走一次「修补 → 刷入」，或到设置页确认密钥；本 App 不会自动重试",
+                    ?: "当前管理器未被刷入的内核认可（常见于卸载重装后 UID 变化）：请重新走一次「修补 → 刷入」；本 App 不会自动重试",
                 basis = "exit=125" + if (keyHint != null) "（KeyMatch 三方对账）" else "",
             )
             ApdClient.EXIT_NOT_EXECUTABLE -> hints += Hint(

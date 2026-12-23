@@ -134,14 +134,15 @@ fun AuthPager(
     isCurrentPage: Boolean = true,
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
 
     var key by remember { mutableStateOf<String?>(null) }
     var apdReady by remember { mutableStateOf(false) }
     var probed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         Thread {
-            val loadedKey = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
-            val ready = runCatching { ApdClient.status(context).ok }.getOrDefault(false)
+            val loadedKey = runCatching { SecretStore.get(appContext).getOrCreateRootKey() }.getOrNull()
+            val ready = runCatching { ApdClient.status(appContext).ok }.getOrDefault(false)
             key = loadedKey
             apdReady = ready
             probed = true
@@ -177,7 +178,7 @@ fun AuthPager(
         loading = true
         Thread {
             val r = runCatching {
-                AuthRepository.unifiedList(context, key, includeSystemApps = latestShowSystemApps.value)
+                AuthRepository.unifiedList(appContext, key, includeSystemApps = latestShowSystemApps.value)
             }.getOrElse {
                 AuthRepository.UnifiedResult(
                     ok = false,
@@ -223,14 +224,15 @@ fun AuthPager(
         Thread {
             try {
                 val r = if (allow) {
-                    AuthRepository.setState(context, key, uid, AuthState.ALLOW)
+                    AuthRepository.setState(appContext, key, uid, AuthState.ALLOW)
                 } else {
-                    AuthRepository.revoke(context, key, uid)
+                    AuthRepository.revoke(appContext, key, uid)
                 }
                 actionMsg = r.message
+                if (!r.ok) showToast(appContext, r.message)
                 if (r.ok) applyState(uid, target) else load()
             } finally {
-                busyUids = busyUids - uid
+                MAIN_HANDLER.post { busyUids = busyUids - uid }
             }
         }.start()
     }
@@ -248,8 +250,9 @@ fun AuthPager(
         detail = detail?.takeIf { it.uid == uid }?.copy(exclude = exclude) ?: detail
         Thread {
             try {
-                val r = AuthRepository.setExclude(context, key, uid, exclude)
+                val r = AuthRepository.setExclude(appContext, key, uid, exclude)
                 actionMsg = r.message
+                if (!r.ok) showToast(appContext, r.message)
                 if (r.ok) {
                     snapshot = snapshot?.let { current ->
                         current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(exclude = exclude) else it })
@@ -259,20 +262,20 @@ fun AuthPager(
                     load()
                 }
             } finally {
-                busyUids = busyUids - uid
+                MAIN_HANDLER.post { busyUids = busyUids - uid }
             }
         }.start()
     }
 
     if (showLog) {
-        BackHandler(enabled = true) { showLog = false }
+        BackHandler(enabled = isCurrentPage) { showLog = false }
         AuthLogPager(superKey = key, onBack = { showLog = false })
         return
     }
 
     val currentDetail = detail
     if (currentDetail != null) {
-        BackHandler(enabled = true) { detail = null }
+        BackHandler(enabled = isCurrentPage) { detail = null }
         AuthDetailPager(
             app = currentDetail,
             busy = currentDetail.uid in busyUids,
@@ -1307,6 +1310,8 @@ private fun decisionLabel(decision: String): String = when (decision) {
 
 
 @Composable
+private val MAIN_HANDLER = android.os.Handler(android.os.Looper.getMainLooper())
+
 private fun TopNotice(message: String, error: Boolean = false) {
     WarningCard(
         message = message,

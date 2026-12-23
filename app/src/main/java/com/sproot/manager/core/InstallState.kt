@@ -95,6 +95,7 @@ object InstallState {
         AppLog.info(TAG, "状态 → ${snapshot.status.label}（${snapshot.note ?: "无备注"}）")
     }
 
+    @Synchronized
     fun markPatching(context: Context, keyFingerprint: String? = null) {
         val fp = keyFingerprint ?: load(context).keyFingerprint
         save(
@@ -108,6 +109,7 @@ object InstallState {
         )
     }
 
+    @Synchronized
     fun markPatchedPendingFlash(
         context: Context,
         artifactDisplayPath: String,
@@ -138,6 +140,7 @@ object InstallState {
         )
     }
 
+    @Synchronized
     fun markActiveDetected(context: Context, evidence: String) {
         save(
             context,
@@ -149,6 +152,7 @@ object InstallState {
         )
     }
 
+    @Synchronized
     fun markExportFailed(context: Context, reason: String) {
         save(
             context,
@@ -160,6 +164,7 @@ object InstallState {
         )
     }
 
+    @Synchronized
     fun reconcileStalePatching(context: Context, staleThresholdMs: Long = 30 * 60 * 1000L): Boolean {
         val snap = load(context)
         if (snap.status != Status.PATCHING || snap.updatedAt <= 0L) return false
@@ -176,6 +181,7 @@ object InstallState {
         return true
     }
 
+    @Synchronized
     fun markError(context: Context, reason: String) {
         save(
             context,
