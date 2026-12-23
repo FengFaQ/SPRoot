@@ -699,6 +699,10 @@ pub fn load_system_prop() -> Result<()> {
 }
 
 pub fn prune_modules() -> Result<()> {
+    prune_modules_bounded(None)
+}
+
+pub fn prune_modules_bounded(deadline: Option<std::time::Instant>) -> Result<()> {
     foreach_module(ModuleType::All, |module| {
         fs::remove_file(module.join(defs::UPDATE_FILE_NAME)).ok();
         if !module.join(defs::REMOVE_FILE_NAME).exists() {
@@ -723,10 +727,17 @@ pub fn prune_modules() -> Result<()> {
         }
 
         let uninstaller = module.join("uninstall.sh");
-        if uninstaller.exists()
-            && let Err(e) = exec_script(uninstaller, true)
-        {
-            warn!("Failed to exec uninstaller: {e}");
+        if uninstaller.exists() {
+            let budget_left = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+            if budget_left == Some(Duration::ZERO) {
+                warn!("boot budget exhausted, skipping uninstall.sh for {module_id}");
+            } else if let Err(e) = exec_script_bounded(
+                uninstaller,
+                true,
+                budget_left.map(|left| left.min(Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS))),
+            ) {
+                warn!("Failed to exec uninstaller: {e}");
+            }
         }
 
         if let Err(e) = module_config::clear_module_configs(module_id) {

@@ -299,7 +299,8 @@ pub fn on_post_data_fs(superkey: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    if let Err(e) = module::prune_modules() {
+    let prune_deadline = std::time::Instant::now() + budget.remaining();
+    if let Err(e) = module::prune_modules_bounded(Some(prune_deadline)) {
         warn!("prune modules failed: {}", e);
     }
 
@@ -341,7 +342,7 @@ pub fn on_post_data_fs(superkey: Option<&str>) -> Result<()> {
     let _ = fs::remove_file(module_update_flag);
 
     if budget.has_budget() {
-        run_stage("post-mount", superkey, true);
+        run_stage_budgeted("post-mount", superkey, true, &budget, &mut skipped_by_budget);
     } else {
         warn!("[post-fs-data] budget exhausted, skipping post-mount stage");
     }
@@ -443,6 +444,79 @@ fn run_stage(stage: &str, superkey: Option<&str>, block: bool) {
     }
     if let Err(e) = lua::exec_stage_lua(stage, block, superkey.unwrap_or("")) {
         warn!("Failed to exec {stage} lua: {e}");
+    }
+}
+
+fn run_stage_budgeted(
+    stage: &str,
+    superkey: Option<&str>,
+    block: bool,
+    budget: &StageBudget,
+    skipped: &mut usize,
+) {
+    utils::umask(0);
+    if utils::has_magisk() {
+        warn!("Magisk detected, skip {stage}");
+        return;
+    }
+    if utils::is_safe_mode(superkey) {
+        warn!("safe mode, skip {stage} scripts");
+        if let Err(e) = module::disable_all_modules() {
+            warn!("disable all modules failed: {}", e);
+        }
+        return;
+    }
+    if let Err(e) = metamodule::exec_stage_script(stage, block) {
+        warn!("Failed to exec metamodule {stage} script: {e}");
+    }
+    let mut exhausted = false;
+    let mut skipped_here = 0usize;
+    let r = module::exec_common_scripts_bounded(&format!("{stage}.d"), block, |_| {
+        if exhausted {
+            skipped_here += 1;
+            return module::ScriptBudget::Skip;
+        }
+        match budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS) {
+            Some(t) => module::ScriptBudget::Timeout(t),
+            None => {
+                exhausted = true;
+                skipped_here += 1;
+                module::ScriptBudget::Skip
+            }
+        }
+    });
+    if let Err(e) = r {
+        warn!("Failed to exec common {stage} scripts: {e}");
+    }
+    let r = module::exec_stage_script_bounded(stage, block, |_| {
+        if exhausted {
+            skipped_here += 1;
+            return module::ScriptBudget::Skip;
+        }
+        match budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS) {
+            Some(t) => module::ScriptBudget::Timeout(t),
+            None => {
+                exhausted = true;
+                skipped_here += 1;
+                module::ScriptBudget::Skip
+            }
+        }
+    });
+    if let Err(e) = r {
+        warn!("Failed to exec {stage} scripts: {e}");
+    }
+    let lua_timeout = budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS);
+    if let Some(t) = lua_timeout {
+        if let Err(e) = lua::exec_stage_lua_bounded(stage, block, superkey.unwrap_or(""), Some(t)) {
+            warn!("Failed to exec {stage} lua: {e}");
+        }
+    } else {
+        skipped_here += 1;
+        warn!("budget exhausted before {stage} lua");
+    }
+    if exhausted || lua_timeout.is_none() {
+        *skipped += skipped_here;
+        warn!("[post-fs-data] budget exhausted inside {stage}: skipped module(s) — boot proceeds");
     }
 }
 

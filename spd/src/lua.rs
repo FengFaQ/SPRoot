@@ -121,8 +121,61 @@ pub fn exec_stage_lua(stage: &str, wait: bool, superkey: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run_lua(id: &str, function: &str, on_each_module: bool, _wait: bool) -> mlua::Result<()> {
+pub fn exec_stage_lua_bounded(
+    stage: &str,
+    wait: bool,
+    superkey: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<()> {
+    let stage_safe = stage.replace('-', "_");
+    run_lua_bounded(superkey, &stage_safe, true, wait, timeout).map_err(|e| anyhow::anyhow!("{}", e))?;
+    Ok(())
+}
+
+pub fn run_lua(id: &str, function: &str, on_each_module: bool, wait: bool) -> mlua::Result<()> {
+    run_lua_bounded(id, function, on_each_module, wait, Some(std::time::Duration::from_secs(crate::defs::SCRIPT_TIMEOUT_SECS)))
+}
+
+fn run_lua_bounded(
+    id: &str,
+    function: &str,
+    on_each_module: bool,
+    wait: bool,
+    timeout: Option<std::time::Duration>,
+) -> mlua::Result<()> {
+    if !wait {
+        let id = id.to_string();
+        let function = function.to_string();
+        std::thread::spawn(move || {
+            if let Err(e) = run_lua_now(&id, &function, on_each_module, timeout) {
+                warn!("async lua stage `{}` failed: {}", function, e);
+            }
+        });
+        return Ok(());
+    }
+    run_lua_now(id, function, on_each_module, timeout)
+}
+
+fn run_lua_now(
+    id: &str,
+    function: &str,
+    on_each_module: bool,
+    timeout: Option<std::time::Duration>,
+) -> mlua::Result<()> {
     let lua = unsafe { Lua::unsafe_new() };
+    if let Some(limit) = timeout {
+        let deadline = std::time::Instant::now() + limit;
+        lua.set_hook(
+            mlua::HookTriggers::new().every_nth_instruction(10_000),
+            move |_lua, _debug| {
+                if std::time::Instant::now() >= deadline {
+                    Err(mlua::Error::runtime("lua stage timed out"))
+                } else {
+                    Ok(mlua::VmState::Continue)
+                }
+            },
+        );
+    }
 
     let func = install_module_lua(&lua)?;
     lua.globals().set("install_module", func)?;
