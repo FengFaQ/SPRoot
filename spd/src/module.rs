@@ -863,9 +863,9 @@ fn install_module_staged(zip: &str, quiet: bool) -> Result<String> {
     let modules_dir = Path::new(defs::MODULE_DIR);
     let modules_update_dir = Path::new(defs::MODULE_UPDATE_DIR);
     if !Path::new(modules_dir).exists() {
-        fs::create_dir(modules_dir).expect("Failed to create modules folder");
+        fs::create_dir(modules_dir).context("Failed to create modules folder")?;
         let permissions = fs::Permissions::from_mode(0o700);
-        fs::set_permissions(modules_dir, permissions).expect("Failed to set permissions");
+        fs::set_permissions(modules_dir, permissions).context("Failed to set permissions")?;
     }
     ensure_dir_exists(modules_update_dir).with_context(|| "Failed to create modules_update dir")?;
 
@@ -894,9 +894,9 @@ fn install_module_staged(zip: &str, quiet: bool) -> Result<String> {
     let _module_update_dir = format!("{}{}", modules_update_dir.display(), module_id);
     info!("module dir: {}", module_dir);
     if !Path::new(&module_dir.clone()).exists() {
-        fs::create_dir(module_dir.clone()).expect("Failed to create module folder");
+        fs::create_dir(module_dir.clone()).context("Failed to create module folder")?;
         let permissions = fs::Permissions::from_mode(0o700);
-        fs::set_permissions(module_dir.clone(), permissions).expect("Failed to set permissions");
+        fs::set_permissions(module_dir.clone(), permissions).context("Failed to set permissions")?;
     }
     let file = fs::File::open(zip)?;
     let mut archive = zip::ZipArchive::new(file)?;
@@ -1321,6 +1321,7 @@ pub fn _uninstall_module(id: &str, update_dir: &str) -> Result<()> {
     Ok(())
 }
 pub fn uninstall_module(id: &str) -> Result<()> {
+    crate::module_config::validate_module_id(id)?;
     _uninstall_module(id, defs::MODULE_DIR)?;
     mark_update()?;
     Ok(())
@@ -1362,6 +1363,7 @@ pub fn _undo_uninstall_module(id: &str, update_dir: &str) -> Result<()> {
     Ok(())
 }
 pub fn undo_uninstall_module(id: &str) -> Result<()> {
+    crate::module_config::validate_module_id(id)?;
     _undo_uninstall_module(id, defs::MODULE_DIR)?;
     mark_update()?;
     Ok(())
@@ -1389,6 +1391,7 @@ pub fn read_module_prop(module_path: &Path) -> Result<HashMap<String, String>> {
 }
 
 pub fn run_action(id: &str) -> Result<()> {
+    crate::module_config::validate_module_id(id)?;
     let action_script_path = format!("/data/adb/modules/{}/action.sh", id);
     if Path::new(&action_script_path).exists() {
         run_script_mode(
@@ -1434,6 +1437,7 @@ pub fn _enable_module(id: &str, update_dir: &Path) -> Result<()> {
 }
 
 pub fn enable_module(id: &str) -> Result<()> {
+    crate::module_config::validate_module_id(id)?;
     let update_dir = Path::new(defs::MODULE_DIR);
     _enable_module(id, update_dir)?;
     Ok(())
@@ -1449,6 +1453,7 @@ pub fn _disable_module(id: &str, update_dir: &Path) -> Result<()> {
 }
 
 pub fn disable_module(id: &str) -> Result<()> {
+    crate::module_config::validate_module_id(id)?;
     let module_dir = Path::new(defs::MODULE_DIR);
     _disable_module(id, module_dir)?;
 
@@ -2453,4 +2458,3 @@ mod tests {
              non-empty (upgrade) one is preserved"
         );
     }
-

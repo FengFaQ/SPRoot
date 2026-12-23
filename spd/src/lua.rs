@@ -36,8 +36,11 @@ pub fn load_all_lua_modules(lua: &Lua) -> LuaResult<()> {
             return Ok(());
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.join("disable").exists() || path.join("remove").exists() {
+                        continue;
+                    }
                 let id = path.file_name().unwrap().to_string_lossy().to_string();
                 let package: Table = lua.globals().get("package")?;
                 let old_cpath: String = package.get("cpath")?;
@@ -146,4 +149,3 @@ pub fn run_lua(id: &str, function: &str, on_each_module: bool, _wait: bool) -> m
 
     Ok(())
 }
-

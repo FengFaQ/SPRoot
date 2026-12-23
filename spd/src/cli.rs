@@ -479,7 +479,8 @@ pub fn run() -> Result<()> {
                             anyhow::anyhow!(
                                 "This command must be run in the context of a module or passed --internal <name>"
                             )
-                        })?,
+                        })
+                        .and_then(|id| module_config::validate_module_id(&id).map(|_| id))?,
                     };
 
                     match command {
@@ -628,7 +629,9 @@ fn run_root_exec(
                 crate::selinux::setcon_raw(con)?;
             }
             if let Some(target_uid) = uid
-                && (libc::setgid(target_uid) != 0 || libc::setuid(target_uid) != 0)
+                && (libc::setgroups(0, std::ptr::null()) != 0
+                    || libc::setgid(target_uid) != 0
+                    || libc::setuid(target_uid) != 0)
             {
                 return Err(std::io::Error::last_os_error());
             }

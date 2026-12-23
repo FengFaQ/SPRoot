@@ -678,10 +678,35 @@ where
 {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
         let mut stream = stream;
-        let _ = stream.read_to_end(&mut buf);
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let room = DRAIN_OUTPUT_CAP.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+        }
         buf
     })
+}
+
+const DRAIN_OUTPUT_CAP: usize = 1 << 20;
+
+fn drain_result(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> String {
+    let Some(handle) = handle else {
+        return String::new();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(handle.join().unwrap_or_default());
+    });
+    match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+        Err(_) => String::new(),
+    }
 }
 
 fn run_su(su: &Path, cmd: &str, uid: u32) -> Result<(String, String, i32)> {
@@ -709,14 +734,8 @@ fn run_su(su: &Path, cmd: &str, uid: u32) -> Result<(String, String, i32)> {
             124
         }
     };
-    let stdout = stdout_thread
-        .and_then(|h| h.join().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-        .unwrap_or_default();
-    let stderr = stderr_thread
-        .and_then(|h| h.join().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-        .unwrap_or_default();
+    let stdout = drain_result(stdout_thread);
+    let stderr = drain_result(stderr_thread);
     Ok((stdout, stderr, code))
 }
 
@@ -735,6 +754,7 @@ fn respond(
         "exit": code,
         "decision": decision,
     });
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     stream
         .write_all(format!("{payload}\n").as_bytes())
         .context("write response")?;
@@ -1144,4 +1164,3 @@ mod tests {
         assert!(UidPermit::try_acquire(uid).is_some(), "drop must release slot");
     }
 }
-

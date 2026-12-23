@@ -1,14 +1,33 @@
 
 use std::{
     collections::HashMap,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, ensure, anyhow};
 use log::{info, warn};
 
 use crate::{assets, defs, module::ModuleType::All};
+
+trait WaitBounded {
+    fn wait_bounded(&mut self) -> Result<std::process::ExitStatus>;
+}
+
+impl WaitBounded for std::process::Child {
+    fn wait_bounded(&mut self) -> Result<std::process::ExitStatus> {
+        let timeout = Duration::from_secs(defs::SCRIPT_TIMEOUT_SECS);
+        match crate::utils::wait_timeout(self, timeout)? {
+            Some(status) => Ok(status),
+            None => Err(anyhow!(
+                "metamodule script timed out after {}s",
+                timeout.as_secs()
+            )),
+        }
+    }
+}
 
 pub fn is_metamodule(props: &HashMap<String, String>) -> bool {
     props.get("metamodule").is_some_and(|s| {
@@ -203,7 +222,9 @@ pub fn exec_metauninstall_script(module_id: &str) -> Result<()> {
             get_metamodule_id().as_deref(),
         ))
         .env("MODULE_ID", module_id)
-        .status()?;
+        .process_group(0)
+        .spawn()?
+        .wait_bounded()?;
 
     ensure!(
         result.success(),
@@ -228,7 +249,9 @@ pub fn exec_mount_script(module_dir: &str) -> Result<()> {
             get_metamodule_id().as_deref(),
         ))
         .env("MODULE_DIR", module_dir)
-        .status()?;
+        .process_group(0)
+        .spawn()?
+        .wait_bounded()?;
 
     ensure!(
         result.success(),
@@ -250,4 +273,3 @@ pub fn exec_stage_script(stage: &str, block: bool) -> Result<()> {
     info!("Metamodule {stage}.sh executed successfully");
     Ok(())
 }
-

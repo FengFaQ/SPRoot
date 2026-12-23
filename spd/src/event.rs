@@ -1,5 +1,5 @@
 use crate::sepolicy::get_policy_main;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use libc::SIGPWR;
 use log::{info, warn};
 use notify::{
@@ -171,10 +171,10 @@ pub fn on_post_data_fs(superkey: Option<&str>) -> Result<()> {
     }
 
     if !Path::new(defs::APATCH_LOG_FOLDER).exists() {
-        fs::create_dir(defs::APATCH_LOG_FOLDER).expect("Failed to create log folder");
+        fs::create_dir(defs::APATCH_LOG_FOLDER).context("Failed to create log folder")?;
         let permissions = fs::Permissions::from_mode(0o700);
         fs::set_permissions(defs::APATCH_LOG_FOLDER, permissions)
-            .expect("Failed to set permissions");
+            .context("Failed to set permissions")?;
     }
     let command_string = format!(
         "rm -rf {}*.old.log; for file in {}*; do mv \"$file\" \"$file.old.log\"; done",
@@ -624,4 +624,3 @@ mod tests {
         );
     }
 }
-
