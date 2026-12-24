@@ -1,4 +1,3 @@
-use crate::module::*;
 use crate::utils::*;
 use anyhow::Result;
 use log::{info, warn};
@@ -56,11 +55,6 @@ pub fn load_all_lua_modules(lua: &Lua) -> LuaResult<()> {
                         continue;
                     }
                 let id = path.file_name().unwrap().to_string_lossy().to_string();
-                let package: Table = lua.globals().get("package")?;
-                let old_cpath: String = package.get("cpath")?;
-                let new_cpath = format!("{}/?.so;{}", path.to_string_lossy(), old_cpath);
-                package.set("cpath", new_cpath)?;
-
                 let lua_file = path.join(format!("{}.lua", id));
 
                 if lua_file.exists() {
