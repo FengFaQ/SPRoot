@@ -169,3 +169,10 @@
 - Lua 沙箱：移除 `dofile/loadfile`、`os.execute/exit/remove/rename/tmpname`、`io.popen/tmpfile`、`package.loadlib`，降低模块逃逸与阻塞风险（协程绕过 hook 仍未彻底解决）。
 - 授权记账：所有请求按 uid 每自然秒最多记录一次，允许请求也不再每次触发全表 fsync 保存；审计日志同样降频。
 - `v2-stable` → `f7a1c40`（`run54-1102`）。
+
+
+## 第十三轮修复（提交 1104–1105）
+
+- DeployState 新增 `hidden_dir`（旧 state 缺失时由旧 key 文件推导）；重新部署成功后清理旧隐藏 su 目录，避免换 key 后残留旧 root 可执行副本。
+- undeploy：同时按 state.hidden_dir 与当前 key 推导删除隐藏目录；所有删除改为返回成功/失败并汇总，任一关键路径删除失败时返回错误而非打印 `undeploy: ok`。
+- `v2-stable` → `1b29282`（`run55-1105`）。
