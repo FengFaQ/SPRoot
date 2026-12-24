@@ -298,3 +298,9 @@
 
 - 引擎报告：all_patch_sites[] 与 hooks[].patches[] 每项新增 superseded_by_later 布尔（后续 patch 写区间与其重叠即 true），顶层新增 superseded_patch_count；报告不再把被覆盖的写入冒充最终生效字节（原字段保留兼容，未改变既有计数/角色语义）。
 - `v2-stable` → `e54d2cd`（`run69-1156`）。
+
+
+## 第三十四轮修复（提交 1158–1159）
+
+- Lua 阶段不再绑定 install_module 原生回调（删除绑定及 install_module_lua 包装），避免模块在阶段脚本中同步执行可能长时间阻塞的模块安装；安装仍通过 apd module install CLI 完成。保留 info/warn/setConfig/getConfig。
+- `v2-stable` → `537d955`（`run70-1159`）。
