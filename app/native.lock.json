@@ -20,15 +20,15 @@
   "apd": {
     "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
     "artifact": "apd-aarch64-latest",
-    "run_id": 51562530483,
+    "run_id": 51567566066,
     "file": "libapd-arm64.so",
     "target": "libapd.so",
-    "sha256": "c28a3c046b419cc7d4cfb80a91bfe42185afc5cf0849af5eac854d674ba60b36",
-    "size": 2247472,
-    "commit": "48aa914948495de38162a6342d682e067fba80af",
-    "version": "48aa914",
+    "sha256": "0dac08cc3fb0906738d7fff45b9a29a67d9cc0039389bcb47e204d0aa984e1b1",
+    "size": 2247488,
+    "commit": "1bd069a73e43038f38c0a689ef4231528b7c1f02",
+    "version": "1bd069a",
     "extra_assets": {
-      "apd-version.txt": "1656f9f8b2c27175dc2426d60e07b7aa0d37b73b37dc0c62b921d50523e8d9b7",
+      "apd-version.txt": "28e6550e15f35d4675f7b3d0e5ed6e12416905dfbf7ea10ebdafd62c76dc61e1",
       "apd-capabilities.txt": "8e63fe526e4e2046345dbe91cfde5844ad4e16dfe0eddebe0e414b3cb54c384d"
     }
   },
