@@ -217,3 +217,9 @@
 - engine.yml 的 NDK r27c 下载后校验 Google 官方 repository2-3.xml 给出的 SHA1 `090e8083a715fdb1a3e402d0763c388abb03fb4e`（size 663,987,688）。
 - qemu 静态回落二进制改为 `curl -f`、下载失败或 SHA-256 不符直接失败（不再 `|| true` 掩盖）；SHA-256 `dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f`（size 10,402,960）由本次从发布地址下载核对。
 - engine workflow `51532057023` 在 NDK 校验通过后完整成功；仅 workflow 改动不触发 APK，最新 stable 仍为 `af80a94`。
+
+
+## 第二十轮修复（提交 1121）
+
+- engine/android/build_arm64.sh 的 build_exec/build_jni 每次构建前删除并重建各自 obj-a<API> 目录，避免改了头文件仍复用旧 .o、或删除源文件后旧对象仍被 JNI 的 find *.o 链接进产物。engine workflow `51559397147` 实际验证成功。
+- 最新 stable 仍为 af80a94（仅构建脚本变化未升级版本）。
