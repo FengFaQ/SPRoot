@@ -310,3 +310,9 @@
 
 - 引擎隐藏自检新增 CFI 适用性断言：默认 applicable 时 expected=14；cfi_bypass_applicable=false 时 total 必须减为 13。engine workflow `51576679629` 实际通过。
 - `v2-stable` → `0f1c3a8`（`run71-1162`）。
+
+
+## 第三十六轮修复（提交 1164–1165）
+
+- Lua 模块加载器不再把各模块目录追加进 package.cpath（loadlib 已移除），并删除不再使用的 module::* 导入；进一步减少原生库搜索面。
+- `v2-stable` → `d63e811`（`run72-1165`）。
