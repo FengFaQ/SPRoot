@@ -275,19 +275,13 @@ jobs:
             echo ""
             echo "> ⚠️ 引擎含 SKRoot 上游代码（见 LICENSES.md），分发请遵循其标注。"
           } > /tmp/stable-notes.md
-          # 移动 tag 到本 commit（强制）
-          git tag -f "$TAG" "${{ steps.meta.outputs.sha }}"
-          git push origin "refs/tags/$TAG" --force
-          # release 存在则改指向，否则创建
+          OLD_ASSETS=""
           if gh release view "$TAG" >/dev/null 2>&1; then
+            OLD_ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
             gh release edit "$TAG" \
               --title "SPRoot 正式版（滚动最新）— pre-$SHORT" \
               --notes-file /tmp/stable-notes.md \
               --latest
-            # 清旧附件、传新附件
-            for old in $(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null); do
-              gh release delete-asset "$TAG" "$old" --yes 2>/dev/null || true
-            done
           else
             gh release create "$TAG" \
               --target "${{ steps.meta.outputs.sha }}" \
@@ -295,7 +289,22 @@ jobs:
               --latest \
               --notes-file /tmp/stable-notes.md
           fi
+          # 先上传并核验新附件，再清理旧附件与移动 tag；任一步失败时 tag 不会提前指向未完成产物。
           find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" --clobber {} +
+          PRESENT=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          for f in "$OUT"/*; do
+            base=$(basename "$f")
+            case "$base" in CHANGELOG*) continue;; esac
+            printf '%s\n' "$PRESENT" | grep -Fxq "$base" || { echo "::error::stable 附件上传不完整：缺少 $base；不移动 tag"; exit 1; }
+          done
+          for old in $OLD_ASSETS; do
+            if [ ! -e "$OUT/$old" ]; then
+              gh release delete-asset "$TAG" "$old" --yes || { echo "::error::删除旧附件 $old 失败"; exit 1; }
+            fi
+          done
+          # 所有附件就绪后才移动 tag（强制）
+          git tag -f "$TAG" "${{ steps.meta.outputs.sha }}"
+          git push origin "refs/tags/$TAG" --force
           echo "OK stable $TAG → pre-$SHORT"
 
       - name: Summary
