@@ -147,3 +147,12 @@
 - JNI `NativeEngine_patch` 增加 C++ 异常边界，异常返回 250，不让异常越过 JNI 导致宿主进程终止。
 - `v2-stable` → `988ec37`（`run51-1091`）。
 - 待处理：Lua 协程/阻塞调用绕过超时、已有 deny 行请求写放大、daemon --detach 重入报失败、旧隐藏 su 残留、签名 keystore 仍入库、外部 action 未钉 SHA。
+
+
+## 第十轮审查修复（提交 1093–1094）
+
+- `daemon --detach` 重入：已有实例持锁时向就绪管道写 `A`，父进程将 `Some(A)` 视为成功；不可用/非 root 写 `E` 不再被误当已启动。
+- 授权请求限流：所有非 Allow 请求按 uid 每自然秒最多记账一次（涵盖已有 deny 行的应用），超限直接返回，不再反复写授权表与审计日志。
+- bootimg：仅接受 v3/v4 头，校验 ramdisk 与 v4 boot signature 不越界；strip-avb 保留区间必须覆盖 kernel、ramdisk 与 signature。
+- JNI `NativeEngine_patch` 加 C++ 异常边界返回 250。
+- `v2-stable` → `7ac455a`（`run52-1094`）。
