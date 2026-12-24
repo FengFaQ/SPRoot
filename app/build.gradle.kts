@@ -22,7 +22,7 @@ val keystoreProps = Properties().apply {
 }
 
 fun signingValue(props: Properties, key: String, env: String): String? =
-    props.getProperty(key)?.takeIf { it.isNotBlank() } ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+    System.getenv(env)?.takeIf { it.isNotBlank() } ?: props.getProperty(key)?.takeIf { it.isNotBlank() }
 
 val signingStoreFile: File? = signingValue(keystoreProps, "storeFile", "SPROOT_KEYSTORE")?.let { path ->
     val candidate = File(path)
@@ -39,6 +39,9 @@ val signingKeyAlias = signingValue(keystoreProps, "keyAlias", "SPROOT_KEY_ALIAS"
 val signingKeyPassword = signingValue(keystoreProps, "keyPassword", "SPROOT_KEY_PASSWORD")
 val hasSigningKey = signingStoreFile?.isFile == true && !signingStorePassword.isNullOrBlank() &&
     !signingKeyAlias.isNullOrBlank() && !signingKeyPassword.isNullOrBlank()
+if (!hasSigningKey && gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+    throw org.gradle.api.GradleException("release build requires a signing key (set SPROOT_KEYSTORE* env or keystore/keystore.properties); refusing to produce an unsigned release")
+}
 
 android {
     namespace = "com.sproot.manager"
