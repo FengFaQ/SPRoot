@@ -330,6 +330,10 @@ pub fn run_detached(superkey: Option<SecretKey>) -> Result<()> {
         info!("[daemon] detached child pid={pid} reported ready");
         return Ok(());
     }
+    if ready == Some(b'A') {
+        info!("[daemon] another instance is already running; detached start treated as success");
+        return Ok(());
+    }
     warn!(
         "[daemon] detached child pid={pid} not ready within {}s (read={ready:?}); killing session",
         defs::DAEMON_START_TIMEOUT_SECS
@@ -352,16 +356,25 @@ pub fn run(superkey: Option<SecretKey>) -> Result<()> {
 
 fn run_with_ready(superkey: Option<SecretKey>, mut ready_fd: Option<RawFd>) -> Result<()> {
     if !supercall::is_root() {
+        if let Some(fd) = ready_fd {
+            let _ = unsafe { libc::write(fd, b"E".as_ptr() as *const libc::c_void, 1) };
+        }
         info!("[daemon] not root yet (key missing or rejected), exiting silently");
         return Ok(());
     }
     let _instance_lock = match acquire_instance_lock() {
         LockOutcome::Acquired(lock) => lock,
         LockOutcome::AlreadyRunning => {
+            if let Some(fd) = ready_fd {
+                let _ = unsafe { libc::write(fd, b"A".as_ptr() as *const libc::c_void, 1) };
+            }
             info!("[daemon] another instance holds the lock, exiting (AlreadyRunning)");
             return Ok(());
         }
         LockOutcome::Unavailable(why) => {
+            if let Some(fd) = ready_fd {
+                let _ = unsafe { libc::write(fd, b"E".as_ptr() as *const libc::c_void, 1) };
+            }
             error!("[daemon] cannot acquire the instance lock ({why}) — daemon will NOT start");
             return Ok(());
         }

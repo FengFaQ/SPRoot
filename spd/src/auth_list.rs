@@ -588,6 +588,18 @@ pub fn authorize(request_uid: Option<i32>) -> Decision {
 pub fn record_request(uid: i32, decision: Decision, cmd: Option<&str>) {
     let package = package_for_uid(uid);
     let ts = now_secs();
+    if decision != Decision::Allow {
+        static LAST_DENY_BY_UID: std::sync::Mutex<Option<std::collections::HashMap<i32, u64>>> =
+            std::sync::Mutex::new(None);
+        let mut guard = LAST_DENY_BY_UID.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(std::collections::HashMap::new);
+        if let Some(last) = map.get(&uid) {
+            if ts.saturating_sub(*last) < 1 {
+                return;
+            }
+        }
+        map.insert(uid, ts);
+    }
 
     if !is_protected(uid) {
         let _lock = ConfigLock::acquire();
