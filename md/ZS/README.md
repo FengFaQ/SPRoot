@@ -191,3 +191,9 @@
 - selftest 守护进程检测要求 /proc/<pid> 属主 root 且 exe 指向 /data/adb/apd；子系统快照 pid 必须匹配存活守护，非 running 状态不再算健康；auth_socket 仅在探针 EADDRINUSE 时算 ok。
 - do_execve 报告：新增 selected_base_addr，修复 PAC skip +4 后符号匹配错误；R2 自检新增 selected_addr 断言，验证 6.1+ 选 common(0x1000)、回退选 do_execve(0x2000)、5.5- 选 __do_execve_file(0x1000) 及回落 common(0x2000)，不再只查 valid()。
 - `v2-stable` → `e0bbfe0`（`run57-1111`）。
+
+
+## 第十六轮修复（提交 1113）
+
+- tools/gh.py：GitHub 凭据从 git 命令行 `-c http.extraheader=...` 改为经环境 `GIT_CONFIG_COUNT/KEY_0/VALUE_0` 注入，不再出现在进程 argv；验证通过代理推送成功。gh-proxy 仍按用户要求保留回退并转发鉴权头。
+- 最新正式版仍为 `e0bbfe0`（`run57-1111`），仅工具脚本变更不触发 APK。
