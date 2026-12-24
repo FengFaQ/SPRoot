@@ -232,6 +232,7 @@ jobs:
           # integration 拒绝（run 50735862105；改 edit 后 run 50736061640 因 release
           # 已不存在仍走 create 而同样 403）。workflow_run 自动发布不受影响；
           # 手动触发需由具备 Releases 写权限的用户凭据补发，不能依赖 GITHUB_TOKEN 创建。
+          PRE_DRAFT=0
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
               --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
@@ -241,11 +242,22 @@ jobs:
             gh release create "$TAG" \
               --target "${{ steps.meta.outputs.sha }}" \
               --title "SPRoot pre-$SHORT (${{ steps.meta.outputs.date }})" \
+              --draft \
               --prerelease \
               --notes-file "$OUT/CHANGELOG-pre-${SHORT}.md"
+            PRE_DRAFT=1
           fi
           # 传附件
           find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" --clobber {} +
+          if [ "$PRE_DRAFT" = "1" ]; then
+            PRESENT=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            for f in "$OUT"/*; do
+              base=$(basename "$f")
+              case "$base" in CHANGELOG*) continue;; esac
+              printf '%s\n' "$PRESENT" | grep -Fxq "$base" || { echo "::error::pre-release 附件不完整：缺少 $base；保持 draft 不发布"; exit 1; }
+            done
+            gh release edit "$TAG" --draft=false --prerelease
+          fi
           echo "OK pre-release $TAG"
 
       - name: Move rolling stable (v2-stable) to this build
