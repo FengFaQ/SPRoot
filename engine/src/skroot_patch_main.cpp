@@ -1777,6 +1777,12 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
             //     mutant 实测：把 breakdown 里 huawei_bypass 恒置 0 时，这组与 ① 会红。
             chk("pos_huawei_bypass_follows_hit_1", hook_groups_expected_breakdown(true, hit, false).huawei_bypass == 1);
             chk("pos_huawei_bypass_follows_hit_0", hook_groups_expected_breakdown(true, none, false).huawei_bypass == 0);
+            {
+                HookGroupsExpectedBreakdown with_cfi = hook_groups_expected_breakdown(true, none, false);
+                chk("pos_cfi_applicable_default_counts", with_cfi.total() == 14);
+                with_cfi.cfi_bypass_applicable = false;
+                chk("pos_cfi_not_applicable_decrements", with_cfi.total() == 13);
+            }
 
             // ---- 负样本：从**已生成的真实 report JSON** 里改坏，再读回来判定必须红 ----
             // 用 EngineState 真实构造一份 report，保证测的是 build_report 的产物结构。
