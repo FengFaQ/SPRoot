@@ -18,7 +18,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-publish
   cancel-in-progress: false
 
 jobs:
@@ -38,6 +38,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Resolve target commit
         id: meta
@@ -251,7 +252,15 @@ jobs:
           OUT="${{ steps.stage.outputs.staged }}"
           TAG="v2-stable"
           TARGET="${{ steps.meta.outputs.sha }}"
-          CURRENT=$(gh api "/repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null || true)
+          if ! CURRENT=$(gh api "/repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/tmp/stable-ref.err); then
+            if grep -q '404' /tmp/stable-ref.err; then
+              CURRENT=""
+            else
+              echo "::error::无法读取当前 v2-stable 引用，拒绝在状态未知时移动 stable"
+              cat /tmp/stable-ref.err
+              exit 1
+            fi
+          fi
           if [ -n "$CURRENT" ] && [ "$CURRENT" != "$TARGET" ]; then
             if ! git merge-base --is-ancestor "$CURRENT" "$TARGET"; then
               echo "::notice::跳过滚动 stable：当前 $CURRENT 不是目标 $TARGET 的祖先（防旧构建后完成导致回退）"

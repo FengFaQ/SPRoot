@@ -39,6 +39,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -46,7 +47,6 @@ import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
@@ -121,13 +121,17 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
                         val busy = busyId == component.id
                         Card(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                             Column(modifier = Modifier.padding(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "${component.name} ${component.version}",
                                             fontSize = 20.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colorScheme.onSurface,
+                                            maxLines = 1,
                                         )
                                         Text(
                                             text = if (installed != null) "已安装 · ${installed.version}" else "未安装",
@@ -135,13 +139,12 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
                                             color = if (installed?.enabled == true) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
                                         )
                                     }
-                                    SwitchPreference(
-                                        title = "",
+                                    Switch(
                                         checked = installed?.enabled == true,
                                         enabled = installed != null && busyId == null && !loading,
                                         onCheckedChange = { enable ->
-                                            val k = key ?: return@SwitchPreference
-                                            if (installed == null || busyId != null) return@SwitchPreference
+                                            val k = key ?: return@Switch
+                                            if (installed == null || busyId != null) return@Switch
                                             busyId = component.id
                                             modules = modules + (installed.id to installed.copy(enabled = enable))
                                             Thread {
@@ -152,6 +155,7 @@ fun BuiltinComponentsPager(onBack: () -> Unit = {}) {
                                                 reload()
                                             }.start()
                                         },
+                                        modifier = Modifier.padding(start = 12.dp),
                                     )
                                 }
                                 ComponentDetailRow("模块 ID", component.moduleId, mono = true)
