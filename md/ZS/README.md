@@ -265,3 +265,8 @@
 
 - daemon drain_stream 在循环顶部即检查 stop 标志，不再只在 poll 超时分支检查；客户端派生持续输出的脱组进程时，drain_result 2 秒超时后设置 stop 可让线程及时退出并关闭管道，避免线程长期残留。
 - `v2-stable` → `6820acf`（`run65-1140`）。
+
+
+## 第二十八轮修复（提交 1142）
+
+- 发布工作流 Assert 步骤增加 APK payload 复验：使用仓库内 check_apk_payload.py 对下载的 APK 核对锁定 apd commit、随包 native/许可/内置 zip/rc 模板结构，发布侧不再只检查 AArch64 位数。手动 dispatch `51569013677` 实测成功；本地亦对 stable 6820acf APK 运行 payload gate 全部 PASS（sha256 93e14e11…）。
