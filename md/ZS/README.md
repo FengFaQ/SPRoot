@@ -253,3 +253,9 @@
 
 - 引擎：HookGroupsExpectedBreakdown 新增 cfi_bypass_applicable；cfi_bypass 实际产出 0 字节（内核无 CFI 符号族）时不压入空 cfi_bypass 组，并将 expected 减 1、重算 groups_expected。报告 breakdown 增字段并更新自洽校验（缺字段的旧报告按 applicable=true 兼容）。默认值保持原 14/11 计数自检不变。
 - `v2-stable` → `ff197e2`（`run64-1135`）。
+
+
+## 第二十六轮修复（提交 1137）
+
+- 发布工作流：新建 pre-release 改为先 `--draft --prerelease` 创建，上传全部附件并逐个核验存在后才 `gh release edit --draft=false --prerelease` 公开；上传不完整时保留 draft，不公开半成品。已有 pre-release 的同 SHA 重跑仍走 edit+clobber。
+- 手动 dispatch 发布 `51567321014` 实测成功；最新 stable 仍 `ff197e2`。
