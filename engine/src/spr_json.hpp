@@ -36,7 +36,11 @@ public:
     cJSON* release() { return ptr_.release(); }
 
     J& set(const std::string& key, J v) {
-        cJSON_AddItemToObject(ptr_.get(), key.c_str(), v.release());
+        cJSON* raw = v.release();
+        if (!ptr_ || !raw || !cJSON_AddItemToObject(ptr_.get(), key.c_str(), raw)) {
+            if (raw) cJSON_Delete(raw);
+            throw std::runtime_error("json set failed: " + key);
+        }
         return *this;
     }
     J& set(const std::string& key, const std::string& v) { return set(key, J(v)); }
@@ -47,7 +51,11 @@ public:
 
     // 向数组追加（本对象必须是数组）
     J& push(J v) {
-        cJSON_AddItemToArray(ptr_.get(), v.release());
+        cJSON* raw = v.release();
+        if (!ptr_ || !raw || !cJSON_AddItemToArray(ptr_.get(), raw)) {
+            if (raw) cJSON_Delete(raw);
+            throw std::runtime_error("json push failed");
+        }
         return *this;
     }
     J& push(const std::string& v) { return push(J(v)); }
