@@ -162,6 +162,9 @@ jobs:
             machine=$(od -An -tu2 -j18 -N2 "$f" | tr -d ' \n')
             [ "$machine" = "183" ] || { echo "::error::$f 非 AArch64"; exit 1; }
           done < <(find "$WORK/apkx/lib" -type f)
+          EXPECT=$(python3 -c "import json;print(json.load(open('app/native.lock.json',encoding='utf-8'))['apd']['commit'])")
+          python3 quality/static/check_apk_payload.py "$APK" --expect-commit "$EXPECT" \
+            --lock app/native.lock.json --builtin app/builtin-components.json | tee /tmp/release-payload.log
           echo "OK: APK AArch64-only, LIC files present"
 
       - name: Stage release files
