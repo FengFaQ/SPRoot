@@ -37,6 +37,7 @@ void PatchDoExecve::init_do_execve_param(const KernelSymbolOffset& sym) {
 	auto set_execve_param = [this](const ExecveCandidate& c) {
 		if (!c.execve_sym || c.execve_sym.size == 0) return false;
 		m_doexecve_reg_param.do_execve_addr = static_cast<uint32_t>(c.execve_sym.offset);
+		m_selected_base_addr = c.execve_sym.offset;
 		m_doexecve_reg_param.do_execve_filename_reg = c.filename_reg;
 		m_doexecve_reg_param.is_single_char_ptr = c.is_single_char_ptr;
 		return true;

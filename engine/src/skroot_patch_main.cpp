@@ -1321,6 +1321,8 @@ static int self_test_doexecve_contract() {
         // 注意：PatchDoExecve 构造时 init_do_execve_param 内部 m_file_buf 是 base 的引用
         check("dx_ge61_prefers_common_over_bigger_execve", pe.valid(),
               "6.1+ 带选必须锁定 do_execveat_common（怪样本：common 小、do_execve 大）");
+        check("dx_ge61_selected_addr_is_common", pe.selected_addr() == 0x1000,
+              "6.1+ 实际选中的候选必须位于 do_execveat_common(0x1000)，而不是更大的 do_execve(0x2000)");
         if (pe.valid()) {
             // 验证选中的是 0x1000（common）而非 0x2000（大 do_execve）——
             // 通过 patch_do_execve 的落位间接验证：hook 跳转目标首指令应为原指令。
@@ -1329,6 +1331,8 @@ static int self_test_doexecve_contract() {
             PatchDoExecve pe2((PatchBase(buf, 4, {})), sym2);
             check("dx_ge61_falls_back_to_execve_when_common_absent", pe2.valid(),
                   "common 缺席时回落 size-max（兜底语义保留）");
+            check("dx_ge61_fallback_addr_is_execve", pe2.selected_addr() == 0x2000,
+                  "回落必须实际选中 do_execve(0x2000)");
         }
         // ★ bootloop 回归（2026-11-14 真机事故）：PAC skip 撤销防线。
         // 事故：R1 改动曾在 skip_pac_bti 之后再次调用 set_execve_param(best)，把
@@ -1393,12 +1397,16 @@ static int self_test_doexecve_contract() {
         PatchDoExecve pe54(base54, sym54);
         check("dx_pre55_locks_do_execve_file", pe54.valid(),
               "5.5- 带选必须锁定 __do_execve_file（即使它比 common 小）");
+        check("dx_pre55_selected_addr_is_execve_file", pe54.selected_addr() == 0x1000,
+              "5.5- 实际选中的候选必须位于 __do_execve_file(0x1000)");
         // 5.5- 且 __do_execve_file 缺席 → 回落 common
         KernelSymbolOffset sym54b{};
         sym54b.do_execveat_common = { 0x2000, 0x400 };
         PatchDoExecve pe54b((PatchBase(buf54, 4, {})), sym54b);
         check("dx_pre55_falls_back_common", pe54b.valid(),
               "5.5- 无 __do_execve_file 时回落 do_execveat_common");
+        check("dx_pre55_fallback_addr_is_common", pe54b.selected_addr() == 0x2000,
+              "5.5- 回落必须实际选中 do_execveat_common(0x2000)");
     }
 
     // ---- ③ R2② 序言白名单 ----
