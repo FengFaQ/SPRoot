@@ -122,6 +122,19 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn is_daemon_process(pid: u32) -> bool {
+    let uid_root = fs::metadata(format!("/proc/{pid}")).map(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0).unwrap_or(false);
+    if !uid_root {
+        return false;
+    }
+    let exe_ok = fs::read_link(format!("/proc/{pid}/exe"))
+        .map(|p| {
+            let s = p.to_string_lossy();
+            s == defs::DAEMON_PATH || s.starts_with(&format!("{} (deleted)", defs::DAEMON_PATH))
+        })
+        .unwrap_or(false);
+    if !exe_ok {
+        return false;
+    }
     let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
     };
@@ -730,19 +743,19 @@ pub fn run(json: bool) -> Result<()> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let sock_state = match &sock_name {
-        None => "socket name file missing/unreadable".to_string(),
+    let (sock_state, sock_ok) = match &sock_name {
+        None => ("socket name file missing/unreadable".to_string(), false),
         Some(name) => match daemon::probe_abstract_bind(name) {
-            Ok(()) => format!("@{name} bindable -> daemon NOT listening"),
+            Ok(()) => (format!("@{name} bindable -> daemon NOT listening"), !deployed),
             Err(e) if e.raw_os_error() == Some(libc::EADDRINUSE) => {
-                format!("@{name} in use -> daemon listening")
+                (format!("@{name} in use -> daemon listening"), true)
             }
-            Err(e) => format!("@{name} probe failed: {e}"),
+            Err(e) => (format!("@{name} probe failed: {e}"), false),
         },
     };
     checks.push(Check::new(
         "auth_socket",
-        sock_name.is_some() || !deployed,
+        sock_ok,
         false,
         sock_state,
     ));
@@ -825,6 +838,10 @@ pub fn run(json: bool) -> Result<()> {
                     }
                 }
                 let pid = v.get("pid").and_then(|x| x.as_u64());
+                let pid_matches = pid
+                    .and_then(|p| u32::try_from(p).ok())
+                    .map(|p| running_daemon_pid() == Some(p))
+                    .unwrap_or(false);
                 let detail = format!(
                     "{} (pid={:?}, source={})",
                     if summary.is_empty() {
@@ -835,7 +852,14 @@ pub fn run(json: bool) -> Result<()> {
                     pid,
                     defs::DAEMON_SUBSYSTEM_STATE_FILE
                 );
-                if !down.is_empty() {
+                if !pid_matches {
+                    Check::new(
+                        "daemon_subsystems",
+                        false,
+                        true,
+                        format!("{detail} — snapshot pid does not match the live daemon (stale snapshot); NOT healthy"),
+                    )
+                } else if !down.is_empty() {
                     Check::new(
                         "daemon_subsystems",
                         false,
@@ -853,7 +877,7 @@ pub fn run(json: bool) -> Result<()> {
                         "daemon_subsystems",
                         format!("unknown — {detail} carries no `subsystems` array. NOT a pass."),
                     )
-                } else {
+                } else if items.iter().all(|it| it.get("state").and_then(|x| x.as_str()) == Some("running")) {
                     Check::new(
                         "daemon_subsystems",
                         true,
@@ -866,6 +890,13 @@ pub fn run(json: bool) -> Result<()> {
                                 restarting.join(", ")
                             )
                         },
+                    )
+                } else {
+                    Check::new(
+                        "daemon_subsystems",
+                        false,
+                        true,
+                        format!("{detail} — at least one subsystem is not running"),
                     )
                 }
             }
