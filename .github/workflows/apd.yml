@@ -37,22 +37,22 @@ jobs:
         working-directory: spd
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           targets: aarch64-linux-android
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: apd
           key: apd-aarch64
 
       - name: Setup Android NDK
         id: setup-ndk
-        uses: nttld/setup-ndk@v1
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779
         with:
           ndk-version: r27c
           add-to-path: false
@@ -173,7 +173,7 @@ jobs:
           python3 "$GATE" ../dist/libapd.so | tee ../dist/apd-capabilities.txt
 
       - name: Upload artifact (commit-pinned)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: apd-aarch64-${{ github.sha }}
           path: |
@@ -188,7 +188,7 @@ jobs:
           retention-days: 90
 
       - name: Upload artifact (fixed name for app CI)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: apd-aarch64-latest
           path: |
