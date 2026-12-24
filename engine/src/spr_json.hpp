@@ -18,7 +18,7 @@ class J {
 public:
     J() : ptr_(cJSON_CreateObject()) {}
     explicit J(cJSON* take) : ptr_(take) {}
-    explicit J(const char* s) : ptr_(cJSON_CreateString(s)) {}
+    explicit J(const char* s) : ptr_(s ? cJSON_CreateString(s) : cJSON_CreateNull()) {}
     explicit J(const std::string& s) : ptr_(cJSON_CreateString(s.c_str())) {}
     explicit J(double v) : ptr_(cJSON_CreateNumber(v)) {}
     explicit J(int v) : ptr_(cJSON_CreateNumber(v)) {}
@@ -60,7 +60,7 @@ public:
         return out;
     }
 
-    bool is_null() const { return !ptr_; }
+    bool is_null() const { return !ptr_ || cJSON_IsNull(ptr_.get()); }
 
 private:
     JsonPtr ptr_;
