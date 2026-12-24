@@ -2455,11 +2455,8 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         // 引擎本身不创建 --workdir；收尾时如果目录已存在，只可能是调用方事先放好的数据
         // （包括 --in 恰好等于默认 <out>.work 的情形），绝不删除。
         if (reclaim_workdir) {
-            if (fs::exists(opt.workdir)) {
-                if (!g_quiet) std::cerr << "[engine] default workdir already existed; preserving caller data: " << opt.workdir << "\n";
-            } else {
-                std::error_code ec; fs::remove_all(opt.workdir, ec);
-            }
+            if (!fs::exists(opt.workdir)) { std::error_code ec; fs::remove_all(opt.workdir, ec); }
+            else if (!g_quiet) std::cerr << "[engine] default workdir already existed; preserving caller data: " << opt.workdir << "\n";
         } else {
             // 诊断走 stderr：C1 §2.2 约定 stdout 末行必须是 ROOT_KEY=<48字符>（客户端会签兜底口径），
             // 这条提示若写 stdout 会把末行挤掉。
