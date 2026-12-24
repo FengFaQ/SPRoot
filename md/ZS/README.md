@@ -270,3 +270,8 @@
 ## 第二十八轮修复（提交 1142）
 
 - 发布工作流 Assert 步骤增加 APK payload 复验：使用仓库内 check_apk_payload.py 对下载的 APK 核对锁定 apd commit、随包 native/许可/内置 zip/rc 模板结构，发布侧不再只检查 AArch64 位数。手动 dispatch `51569013677` 实测成功；本地亦对 stable 6820acf APK 运行 payload gate 全部 PASS（sha256 93e14e11…）。
+
+
+## 第二十九轮修复（提交 1144）
+
+- tools/gh.py：push 成功后更新 origin/<branch> 跟踪引用改用 `git rev-parse <branch>`，不再错误写为当前 HEAD（在非 main 分支执行默认 push 时不再污染跟踪引用）。
