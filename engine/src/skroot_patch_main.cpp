@@ -533,6 +533,18 @@ struct EngineState {
     bool cred_offset_consistent = false;
 };
 
+static bool patch_superseded_by_later(const EngineState& st, size_t idx) {
+    if (idx >= st.patch_addrs.size() || idx >= st.patch_lens.size()) return false;
+    const size_t a0 = st.patch_addrs[idx];
+    const size_t a1 = a0 + st.patch_lens[idx];
+    for (size_t j = idx + 1; j < st.patch_addrs.size() && j < st.patch_lens.size(); ++j) {
+        const size_t b0 = st.patch_addrs[j];
+        const size_t b1 = b0 + st.patch_lens[j];
+        if (a0 < b1 && b0 < a1) return true;
+    }
+    return false;
+}
+
 // 十六进制小写化（vec_patch 内部为大写 hex；orig_bytes 由镜像读出，统一小写便于比对）
 static std::string hex_lower(const std::string& s) {
     std::string o = s;
@@ -664,6 +676,7 @@ static J build_report(const EngineOptions& opt, const EngineState& st, const std
                           .set("len", static_cast<long long>(len))
                           // 显式角色：让审计者不必猜这处是 shellcode、入口跳转还是 bypass
                           .set("role", patch_role_name(role))
+                          .set("superseded_by_later", patch_superseded_by_later(st, i))
                           // 兼容别名：XV-2 等外部工具按 offset/addr 收集地址，一并给出
                           .set("offset", std::string(ah))
                           .set("addr", std::string(ah));
@@ -747,12 +760,18 @@ static J build_report(const EngineOptions& opt, const EngineState& st, const std
                 .set("role", patch_role_name(classify_patch(addr, len,
                           i < st.patch_hex.size() ? st.patch_hex[i] : std::string())))
                 .set("orig_bytes", hex_of(st.orig_buf, addr, len))
-                .set("new_bytes", hexu);
+                .set("new_bytes", hexu)
+                .set("superseded_by_later", patch_superseded_by_later(st, i));
                arr.push(std::move(o));
            }
            return arr;
        }())
        .set("patch_sites_count", static_cast<long long>(st.patch_addrs.size()))
+       .set("superseded_patch_count", [&st]() -> long long {
+           long long n = 0;
+           for (size_t i = 0; i < st.patch_addrs.size(); ++i) if (patch_superseded_by_later(st, i)) ++n;
+           return n;
+       }())
        .set("entry_hook_count", [&st]() -> long long {
            long long n = 0;
            for (size_t i = 0; i < st.patch_addrs.size(); ++i) {
