@@ -884,12 +884,12 @@ pub fn refresh_allow_list() {
     }
     let mut entries = loaded.entries;
     let before = entries.len();
+    let mut moved = 0usize;
 
     if let Some(packages) = package::read_system_packages() {
         let by_pkg: BTreeMap<String, i32> = packages.into_iter().collect();
         let mut pruned: BTreeMap<i32, AuthEntry> = BTreeMap::new();
         let mut dropped = 0usize;
-        let mut moved = 0usize;
         for (uid, mut entry) in entries {
             let package = entry.package.clone();
             match package.as_deref() {
@@ -924,7 +924,7 @@ pub fn refresh_allow_list() {
         warn!("[auth] packages.list unreadable/empty, skipping prune (fail-open)");
     }
 
-    if loaded.migrated || loaded.normalized_ask_rows > 0 || entries.len() != before {
+    if loaded.migrated || loaded.normalized_ask_rows > 0 || entries.len() != before || moved > 0 {
         if let Err(e) = save(&entries) {
             error!("[auth] refresh save failed: {e:#}");
             return;
@@ -1213,4 +1213,3 @@ mod tests {
         assert!(json.contains("\"state\":\"allow\""));
     }
 }
-

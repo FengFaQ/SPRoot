@@ -23,11 +23,29 @@ fn write_count(count: u32) {
 }
 
 pub fn post_fs_data_start() -> u32 {
+    const BOOT_ID_FILE: &str = "/data/adb/sproot/boot_id";
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !boot_id.is_empty()
+        && fs::read_to_string(BOOT_ID_FILE).map(|s| s.trim() == boot_id).unwrap_or(false)
+    {
+        let count = read_count();
+        info!("[bootstate] post-fs-data already recorded for this boot (count={count})");
+        return count;
+    }
     let count = read_count().saturating_add(1);
     write_count(count);
+    if !boot_id.is_empty() {
+        let _ = fs::create_dir_all(defs::SPROOT_DIR);
+        let _ = fs::write(BOOT_ID_FILE, &boot_id);
+    }
     info!("[bootstate] boot attempt #{count}");
 
-    if count >= BOOT_COUNT_THRESHOLD {
+    if count >= BOOT_COUNT_THRESHOLD
+        && crate::utils::getprop("sys.boot_completed").as_deref() != Some("1")
+    {
         warn!(
             "[bootstate] {count} consecutive boots without boot-completed; forcing safe mode"
         );

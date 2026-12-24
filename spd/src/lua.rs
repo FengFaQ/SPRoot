@@ -7,15 +7,29 @@ use std::{fs, path::Path};
 
 pub fn save_text<P: AsRef<Path>>(filename: P, content: &str) -> std::io::Result<()> {
     let _ = ensure_dir_exists("/data/adb/config");
-    let path = format!("/data/adb/config/{}", filename.as_ref().display());
+    let path = config_path(filename.as_ref())?;
     fs::write(&path, content)?;
     Ok(())
 }
 
 pub fn load_text<P: AsRef<Path>>(filename: P) -> std::io::Result<String> {
     let _ = ensure_dir_exists("/data/adb/config");
-    let path = format!("/data/adb/config/{}", filename.as_ref().display());
+    let path = config_path(filename.as_ref())?;
     fs::read_to_string(path)
+}
+
+fn config_path(filename: &Path) -> std::io::Result<std::path::PathBuf> {
+    use std::path::Component;
+    let mut comps = filename.components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(name)), None) if !name.is_empty() => {
+            Ok(std::path::Path::new("/data/adb/config").join(name))
+        }
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "config filename must be a single plain file name",
+        )),
+    }
 }
 
 pub fn load_all_lua_modules(lua: &Lua) -> LuaResult<()> {

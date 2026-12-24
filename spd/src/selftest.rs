@@ -366,7 +366,7 @@ fn short_sha(value: Option<&str>) -> String {
 pub fn run(json: bool) -> Result<()> {
     let mut checks: Vec<Check> = Vec::new();
 
-    let deployed = Path::new(defs::DAEMON_PATH).exists();
+    let deployed = Path::new(defs::DAEMON_PATH).exists() && !deploy::deploy_is_incomplete();
     let stage = if deployed { "deployed" } else { "undeployed" };
 
     let uid = unsafe { libc::getuid() };
@@ -751,9 +751,7 @@ pub fn run(json: bool) -> Result<()> {
         let binary = Path::new(defs::DAEMON_PATH).exists();
         let state_present = deploy::read_state().is_some();
         let incomplete = deploy::deploy_is_incomplete();
-        if !deployed && !binary {
-            Check::pending("deploy_consistency", "first-boot self-check")
-        } else if incomplete {
+        if incomplete {
             Check::new(
                 "deploy_consistency",
                 false,
@@ -765,6 +763,8 @@ pub fn run(json: bool) -> Result<()> {
                     defs::DEPLOY_INCOMPLETE_FILE
                 ),
             )
+        } else if !deployed && !binary {
+            Check::pending("deploy_consistency", "first-boot self-check")
         } else if binary && !state_present {
             Check::new(
                 "deploy_consistency",
@@ -923,10 +923,10 @@ pub fn run(json: bool) -> Result<()> {
     ));
 
     let critical_ok = checks.iter().filter(|c| c.critical).all(|c| c.ok);
-    let summary = if !deployed {
-        "undeployed"
-    } else if !critical_ok {
+    let summary = if !critical_ok {
         "needs_repair"
+    } else if !deployed {
+        "undeployed"
     } else if daemon_alive {
         "daemon_ready"
     } else {

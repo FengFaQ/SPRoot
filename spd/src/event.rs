@@ -331,8 +331,14 @@ pub fn on_post_data_fs(superkey: Option<&str>) -> Result<()> {
         if let Err(e) = exec_stage_budgeted("post-fs-data", &budget, &mut skipped_by_budget, true) {
             warn!("exec post-fs-data scripts failed: {}", e);
         }
-        if let Err(e) = lua::exec_stage_lua("post-fs-data", true, superkey.unwrap_or("")) {
-            warn!("Failed to exec post-fs-data lua: {}", e);
+        match budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS) {
+            Some(t) => if let Err(e) = lua::exec_stage_lua_bounded("post-fs-data", true, superkey.unwrap_or(""), Some(t)) {
+                warn!("Failed to exec post-fs-data lua: {}", e);
+            },
+            None => {
+                skipped_by_budget += 1;
+                warn!("[post-fs-data] budget exhausted before lua");
+            }
         }
         if let Err(e) = module::load_system_prop() {
             warn!("load system.prop failed: {}", e);
