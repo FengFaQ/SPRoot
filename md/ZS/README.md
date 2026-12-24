@@ -241,3 +241,9 @@
 ## 第二十三轮修复（提交 1129）
 
 - release-automation.yml：移除 job 级 GH_TOKEN，仅 Resolve target commit / Collect artifacts / Stage release files / Create-update pre-release / Move stable 这五个实际调用 gh 的步骤拥有 `GH_TOKEN: ${{ github.token }}`；其余步骤（checkout、断言、Summary 等）不再能读取写权限令牌。手动 dispatch 发布工作流 `51564036683` 实测成功。
+
+
+## 第二十四轮修复（提交 1131–1132）
+
+- engine spr_json：J(const char* = nullptr) 改为创建真正的 JSON null（此前 cJSON_CreateString(NULL) 返回 NULL，set() 静默丢弃字段）；is_null 同时识别无值与 JSON null。修复报告中 reason/target_addr 等可能缺失字段的问题。
+- `v2-stable` → `613bff6`（`run63-1132`）。
