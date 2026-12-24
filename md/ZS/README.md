@@ -197,3 +197,9 @@
 
 - tools/gh.py：GitHub 凭据从 git 命令行 `-c http.extraheader=...` 改为经环境 `GIT_CONFIG_COUNT/KEY_0/VALUE_0` 注入，不再出现在进程 argv；验证通过代理推送成功。gh-proxy 仍按用户要求保留回退并转发鉴权头。
 - 最新正式版仍为 `e0bbfe0`（`run57-1111`），仅工具脚本变更不触发 APK。
+
+
+## 第十七轮修复（提交 1115）
+
+- 全部外部 GitHub Actions 固定到 40 位 commit SHA：checkout v4→11d5960…，download-artifact v4→d3f86a1…，setup-java v4→cf277c6…，setup-python v5→a26af69…，upload-artifact v4→ea165f8…，dtolnay/rust-toolchain stable→e3de266…，gradle/actions/setup-gradle v4→ed40850…，nttld/setup-ndk v1→ed92fe6…，Swatinem/rust-cache v2→d1527c8…。提交后 APK/engine/spd/license/ci-static/release 全部实际运行成功。
+- `v2-stable` → `fcfe62d`（`run58-1115`）。
