@@ -292,3 +292,9 @@
 ## 第三十二轮回归测试（提交 1152–1153）
 
 - 新增 Lua 沙箱单测：harden_sandbox 后 io/coroutine/debug/dofile/loadfile 及 os.execute/exit/remove/rename/tmpname 必须为 nil。spd 宿主测试审计 148 条通过；`v2-stable` → `4077c53`（`run68-1153`）。
+
+
+## 第三十三轮修复（提交 1155–1156）
+
+- 引擎报告：all_patch_sites[] 与 hooks[].patches[] 每项新增 superseded_by_later 布尔（后续 patch 写区间与其重叠即 true），顶层新增 superseded_patch_count；报告不再把被覆盖的写入冒充最终生效字节（原字段保留兼容，未改变既有计数/角色语义）。
+- `v2-stable` → `e54d2cd`（`run69-1156`）。
