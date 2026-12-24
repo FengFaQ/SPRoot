@@ -433,6 +433,7 @@ static J breakdown_to_json(const HookGroupsExpectedBreakdown& b) {
      }())
      .set("huawei_bypass_source", b.huawei_bypass_source)
      .set("launcher_rc", static_cast<long long>(b.launcher_rc))
+     .set("cfi_bypass_applicable", b.cfi_bypass_applicable)
      .set("total", static_cast<long long>(b.total()))
      // 自洽标记：分项之和 == total，且 huawei_bypass 与其依据一致。false = 引擎自身算错。
      .set("consistent", b.consistent());
@@ -467,7 +468,9 @@ static bool breakdown_json_selfconsistent(const cJSON* rep, std::string* why = n
     if (base != (ge61 ? 14 : 11)) return fail("branch_base 与 kernel_ge_6_1 不符");
     if (hw < 0 || hw > 1)         return fail("huawei_bypass 应为 0/1");
     if (lrc < 0 || lrc > 1)       return fail("launcher_rc 应为 0/1");
-    if (tot != base + hw + lrc)   return fail("total != branch_base + huawei_bypass + launcher_rc");
+    const cJSON* cfi_it = cJSON_GetObjectItem(bd, "cfi_bypass_applicable");
+    const bool cfi_app = (!cfi_it || !cJSON_IsBool(cfi_it)) ? true : cJSON_IsTrue(cfi_it);
+    if (tot != base + hw + lrc - (cfi_app ? 0 : 1)) return fail("total != branch_base + huawei_bypass + launcher_rc - cfi_bypass");
 
     const cJSON* arr = cJSON_GetObjectItem(bd, "huawei_symbols_detected");
     if (!arr || !cJSON_IsArray(arr)) return fail("huawei_symbols_detected 不是数组");
@@ -2300,7 +2303,12 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         st.orig_buf = st.file_buf;
         cfi_bypass(st.file_buf, sym, vec_patch);
         st.cfi_patch_count = vec_patch.size() - before;
-        st.groups.push_back({ "cfi_bypass", "__cfi_check(family)", sym.__cfi_check.offset, before, vec_patch.size() });
+        if (st.cfi_patch_count > 0) {
+            st.groups.push_back({ "cfi_bypass", "__cfi_check(family)", sym.__cfi_check.offset, before, vec_patch.size() });
+        } else {
+            st.expected_breakdown.cfi_bypass_applicable = false;
+            st.groups_expected = st.expected_breakdown.total();
+        }
         before = vec_patch.size();
         huawei_bypass(st.file_buf, sym, vec_patch);
         st.huawei_patch_count = vec_patch.size() - before;

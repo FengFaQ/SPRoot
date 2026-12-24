@@ -83,6 +83,7 @@ struct HookGroupsExpectedBreakdown {
 	unsigned    branch_base = 14;        // >=6.1 → 14；<6.1 → 11
 	unsigned    huawei_bypass = 0;       // 存在 hkip_check_*_root 符号族时 +1（不按符号数叠加）
 	unsigned    launcher_rc = 0;         // --launcher rc 显式开启时 +1
+	bool        cfi_bypass_applicable = true;
 	// 实际命中的符号名（不是布尔）。空数组 = 一个都没命中，即该内核无此保护路径。
 	// 顺序固定 uid→gid→xid，便于与 kallsyms dump / 上游源码逐条对账。
 	std::vector<std::string> huawei_symbols_detected;
@@ -96,7 +97,7 @@ struct HookGroupsExpectedBreakdown {
 
 	// 唯一算数入口：分项之和。report.hook_groups_expected 与自检都取这个值。
 	unsigned total() const {
-		return branch_base + huawei_bypass + launcher_rc;
+		return branch_base + huawei_bypass + launcher_rc - (cfi_bypass_applicable ? 0u : 1u);
 	}
 	// 自洽性：分支基数对、且 huawei_bypass 与"依据"严格一致。
 	// 防的正是「命中却写 0」「没命中却写 1」这类会让 14/15 对不上的静默漂移。
