@@ -156,3 +156,9 @@
 - bootimg：仅接受 v3/v4 头，校验 ramdisk 与 v4 boot signature 不越界；strip-avb 保留区间必须覆盖 kernel、ramdisk 与 signature。
 - JNI `NativeEngine_patch` 加 C++ 异常边界返回 250。
 - `v2-stable` → `7ac455a`（`run52-1094`）。
+
+
+## 第十一轮修复（提交 1096–1099）
+
+- 默认 workdir：引擎从不创建 `<out>.work`；若收尾时该路径已存在（例如 --in 就是它、或调用方原有目录/符号链接），不再 remove_all，改为保留并在 stderr 说明；仅不存在时执行原清理。静态 A9c 与行为矩阵 A9d 均通过。
+- `v2-stable` → `cea38c9`（`run53-1099`）。
