@@ -36,6 +36,8 @@ pub struct DeployState {
     pub avb_partition_bytes: Option<u64>,
     pub deployed_at: u64,
     pub hidden_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_dir: Option<String>,
     pub source: String,
 }
 
@@ -59,6 +61,11 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
             .unwrap_or_else(|| PathBuf::from("/")),
     };
 
+    let previous_hidden_dir = read_state().and_then(|s| s.hidden_dir).or_else(|| {
+        secret::read_key_file(Path::new(defs::SPROOT_KEY_FILE))
+            .filter(|k| k.len() >= 16)
+            .map(|k| format!("/data/{}", &k.as_str()[..16]))
+    });
     begin_deploy_marker();
 
     info!("[deploy] step 1/10: directories");
@@ -97,7 +104,7 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
     install_rc_template()?;
 
     info!("[deploy] step 7/10: hidden su deployment");
-    let hidden_file = install_su(key_abi.as_str(), &apd_src)?;
+    let (hidden_file, hidden_dir) = install_su(key_abi.as_str(), &apd_src)?;
 
     info!("[deploy] step 8/10: allow list");
     init_allow_list()?;
@@ -106,8 +113,17 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
     info!("[deploy] step 9/10: state");
     info!("[deploy] step 10/10: smoke checks");
     smoke_check()?;
-    write_state(&hidden_file, &source_dir)?;
+    write_state(&hidden_file, &hidden_dir, &source_dir)?;
     clear_deploy_marker();
+    if let Some(prev) = previous_hidden_dir {
+        if prev != hidden_dir && prev.starts_with("/data/") && prev.len() > "/data/".len() {
+            if remove_path(&prev) {
+                info!("[deploy] removed old hidden su directory {prev}");
+            } else {
+                warn!("[deploy] old hidden su directory could not be removed: {prev}");
+            }
+        }
+    }
 
     println!("deploy: ok");
     Ok(())
@@ -116,36 +132,61 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
 pub fn undeploy(keep_modules: bool) -> Result<()> {
     ensure!(supercall::is_root(), "undeploy requires root");
 
-    remove_path(&concat_path(defs::BINARY_DIR, "su"));
+    let mut failed: Vec<String> = Vec::new();
+    macro_rules! rm {
+        ($p:expr) => {{
+            let p = PathBuf::from($p);
+            if !remove_path(&p) {
+                failed.push(p.display().to_string());
+            }
+        }};
+    }
+    rm!(concat_path(defs::BINARY_DIR, "su"));
 
+    let mut hidden_dirs: Vec<String> = Vec::new();
+    if let Some(state) = read_state() {
+        if let Some(dir) = state.hidden_dir {
+            if dir.starts_with("/data/") && dir.len() > "/data/".len() {
+                hidden_dirs.push(dir);
+            }
+        }
+    }
     if let Some(key) = secret::read_key_file(Path::new(defs::SPROOT_KEY_FILE)) {
         if key.len() >= 16 {
             let hidden_dir = format!("/data/{}", &key.as_str()[..16]);
-            remove_path(&hidden_dir);
+            if !hidden_dirs.contains(&hidden_dir) {
+                hidden_dirs.push(hidden_dir);
+            }
         } else {
             warn!("[undeploy] key file too short, hidden directory left in place");
         }
     } else {
         warn!("[undeploy] key file unavailable, hidden directory left in place");
     }
-
-    remove_path(defs::SPROOT_KEY_FILE);
-    remove_path(defs::SPROOT_RC_FILE);
-    remove_path(defs::SPROOT_DIR);
-
-    remove_path(&concat_path(defs::BINARY_DIR, "busybox"));
-    remove_path(&concat_path(defs::BINARY_DIR, "resetprop"));
-    remove_path(&concat_path(defs::BINARY_DIR, "magiskpolicy"));
-    remove_path(Path::new(&crate::module::apd_in_path_symlink()));
-    if !keep_modules {
-        remove_path(defs::MODULE_DIR);
-        remove_path(defs::MODULE_UPDATE_DIR);
-        remove_path(defs::METAMODULE_DIR);
+    for hidden_dir in hidden_dirs {
+        rm!(hidden_dir);
     }
-    remove_path(defs::WORKING_DIR);
 
-    remove_path(defs::DAEMON_PATH);
+    rm!(defs::SPROOT_KEY_FILE);
+    rm!(defs::SPROOT_RC_FILE);
+    rm!(defs::SPROOT_DIR);
 
+    rm!(concat_path(defs::BINARY_DIR, "busybox"));
+    rm!(concat_path(defs::BINARY_DIR, "resetprop"));
+    rm!(concat_path(defs::BINARY_DIR, "magiskpolicy"));
+    rm!(PathBuf::from(crate::module::apd_in_path_symlink()));
+    if !keep_modules {
+        rm!(defs::MODULE_DIR);
+        rm!(defs::MODULE_UPDATE_DIR);
+        rm!(defs::METAMODULE_DIR);
+    }
+    rm!(defs::WORKING_DIR);
+
+    rm!(defs::DAEMON_PATH);
+
+    if !failed.is_empty() {
+        bail!("undeploy incomplete: failed to remove {} path(s): {}", failed.len(), failed.join(", "));
+    }
     println!("undeploy: ok");
     Ok(())
 }
@@ -382,7 +423,7 @@ fn install_rc_template() -> Result<()> {
     Ok(())
 }
 
-fn install_su(key: &str, apd_src: &Path) -> Result<String> {
+fn install_su(key: &str, apd_src: &Path) -> Result<(String, String)> {
     ensure!(key.len() >= 16, "key too short for hidden dir prefix");
     let hidden_dir = format!("/data/{}", &key[..16]);
 
@@ -425,7 +466,7 @@ fn install_su(key: &str, apd_src: &Path) -> Result<String> {
     }
 
     ensure_symlink(&hidden_path, &concat_path(defs::BINARY_DIR, "su"))?;
-    Ok(name)
+    Ok((name, hidden_dir))
 }
 
 fn init_allow_list() -> Result<()> {
@@ -967,7 +1008,7 @@ fn probe_avb_impl(digest_vbmeta: bool) -> AvbObservation {
     probe_avb_traced(digest_vbmeta).0
 }
 
-fn write_state(hidden_file: &str, source_dir: &Path) -> Result<()> {
+fn write_state(hidden_file: &str, hidden_dir: &str, source_dir: &Path) -> Result<()> {
     let (avb, trace) = probe_avb_traced(true);
     let trace_text = trace.render();
     match avb.code() {
@@ -1000,6 +1041,7 @@ fn write_state(hidden_file: &str, source_dir: &Path) -> Result<()> {
             .map(|d| d.as_secs())
             .unwrap_or(0),
         hidden_file: hidden_file.to_string(),
+        hidden_dir: Some(hidden_dir.to_string()),
         source: source_dir.display().to_string(),
     };
     let tmp = format!("{}.tmp", defs::SPROOT_STATE_FILE);
@@ -1127,10 +1169,10 @@ fn random_name(len: usize) -> String {
         .collect()
 }
 
-fn remove_path<P: AsRef<Path>>(path: P) {
+fn remove_path<P: AsRef<Path>>(path: P) -> bool {
     let path = path.as_ref();
     let Ok(meta) = path.symlink_metadata() else {
-        return;
+        return true;
     };
     let result = if meta.is_dir() {
         fs::remove_dir_all(path)
@@ -1139,6 +1181,9 @@ fn remove_path<P: AsRef<Path>>(path: P) {
     };
     if let Err(e) = result {
         warn!("[undeploy] remove {} failed: {e}", path.display());
+        false
+    } else {
+        true
     }
 }
 
@@ -1669,6 +1714,7 @@ mod tests {
             avb_partition_bytes: None,
             deployed_at: 0,
             hidden_file: "x".into(),
+            hidden_dir: None,
             source: "/tmp".into(),
         };
         let json = serde_json::to_string(&state).unwrap();

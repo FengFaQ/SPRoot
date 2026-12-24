@@ -1008,6 +1008,7 @@ mod tests {
             avb_partition_bytes: bytes,
             deployed_at: 0,
             hidden_file: "x".into(),
+            hidden_dir: None,
             source: "/tmp".into(),
         }
     }
