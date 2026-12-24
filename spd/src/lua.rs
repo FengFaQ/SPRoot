@@ -105,12 +105,6 @@ pub fn warn_lua(lua: &Lua) -> LuaResult<Function> {
     })
 }
 
-pub fn install_module_lua(lua: &Lua) -> LuaResult<Function> {
-    lua.create_function(|_, zip: String| {
-        install_module(&zip)
-            .map_err(|e| mlua::Error::external(format!("install_module failed: {}", e)))
-    })
-}
 pub fn save_text_lua(lua: &Lua) -> LuaResult<Function> {
     lua.create_function(|_, (filename, content): (String, String)| {
         save_text(&filename, &content)
@@ -192,8 +186,6 @@ fn run_lua_now(
         );
     }
 
-    let func = install_module_lua(&lua)?;
-    lua.globals().set("install_module", func)?;
     lua.globals().set("info", info_lua(&lua)?)?;
     lua.globals().set("warn", warn_lua(&lua)?)?;
     lua.globals().set("setConfig", save_text_lua(&lua)?)?;
