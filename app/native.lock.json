@@ -4,15 +4,15 @@
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
-    "run_id": 51565832520,
+    "run_id": 51570762813,
     "file": "libskrootpatch.so",
     "target": "libskrootpatch.so",
-    "sha256": "04333323eff6a6bbba97807adefc037146e604c632ed21c32d6929cd573abbdf",
-    "size": 3183616,
+    "sha256": "c1b0113de1ebc41b47dacbc2e347e5479622ff1b3ce054d7b05153e478edbc64",
+    "size": 3186680,
     "extra_assets": {
-      "ENGINE-META.txt": "7398faf404ebf7d07d10b0f98ce69760195fb5a0a8a803ad7a40158ccd7644e6",
-      "SYMBOLS-libskrootpatch.txt": "033f6755a3eb3a5699227f8deba2412a9df121cdc0d3f90bbb2c6df7181c4143",
-      "SHA256SUMS": "7e46876348582c6f425d0e295b73e50d8174ee8996e713b06a0006b551bff528"
+      "ENGINE-META.txt": "c233cc4aacf8c9f02f2874e0a03eca60b6cc9f37d7d599011a2cda75aa1fb59a",
+      "SYMBOLS-libskrootpatch.txt": "7c952bedba1a0cd15363cde9cc7e9fb34cf887aedcc786d75594a90a69c5b976",
+      "SHA256SUMS": "bc9946f3dd4947b7f5b64fb42e909b003d9014ec777733cd3e8e136551689d01"
     },
     "commit": "0e68170a5cbd9a2e78d3a3c0dee5de20115f27ed",
     "version": "0e68170"
