@@ -70,13 +70,26 @@ def api(path: str, token: str | None = None) -> dict | list:
 
 
 def auth_git(token: str) -> list[str]:
+    # Credential is injected through the environment, never in argv.
+    del token
+    return ["-c", "credential.helper="]
+
+
+def auth_env(token: str) -> dict:
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    return ["-c", "credential.helper=", "-c", f"http.extraheader=AUTHORIZATION: basic {basic}"]
+    env = dict(os.environ)
+    env.update({
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.extraheader",
+        "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
+        "GIT_TERMINAL_PROMPT": "0",
+    })
+    return env
 
 
 def _push_once(url: str, branch: str, token: str, extra: list[str]) -> subprocess.CompletedProcess:
     cmd = ["git", *auth_git(token), *extra, "push", url, branch]
-    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900)
+    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=900, env=auth_env(token))
 
 
 def cmd_push(args) -> int:
@@ -124,7 +137,7 @@ def cmd_fetch(args) -> int:
         return 1
     p = subprocess.run(
         ["git", *auth_git(token), "fetch", PUSH_URL, f"+refs/heads/*:refs/remotes/origin/*"],
-        cwd=ROOT, capture_output=True, text=True, timeout=900,
+        cwd=ROOT, capture_output=True, text=True, timeout=900, env=auth_env(token),
     )
     print((p.stdout + p.stderr).strip() or "OK 无变化")
     return 0 if p.returncode == 0 else 1
