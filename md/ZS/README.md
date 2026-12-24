@@ -247,3 +247,9 @@
 
 - engine spr_json：J(const char* = nullptr) 改为创建真正的 JSON null（此前 cJSON_CreateString(NULL) 返回 NULL，set() 静默丢弃字段）；is_null 同时识别无值与 JSON null。修复报告中 reason/target_addr 等可能缺失字段的问题。
 - `v2-stable` → `613bff6`（`run63-1132`）。
+
+
+## 第二十五轮修复（提交 1134–1135）
+
+- 引擎：HookGroupsExpectedBreakdown 新增 cfi_bypass_applicable；cfi_bypass 实际产出 0 字节（内核无 CFI 符号族）时不压入空 cfi_bypass 组，并将 expected 减 1、重算 groups_expected。报告 breakdown 增字段并更新自洽校验（缺字段的旧报告按 applicable=true 兼容）。默认值保持原 14/11 计数自检不变。
+- `v2-stable` → `ff197e2`（`run64-1135`）。
