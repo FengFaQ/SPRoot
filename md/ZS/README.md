@@ -210,3 +210,10 @@
 - Gradle wrapper 增加官方 distributionSha256Sum `4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b`；镜像分发包也会被 Gradle 校验。
 - release 签名配置改为环境变量优先（SPROOT_KEYSTORE* 可覆盖仓库内属性），并在 Release 任务缺少完整签名配置时直接抛 GradleException，绝不静默产出 unsigned release。
 - `v2-stable` → `af80a94`（`run59-1117`）。
+
+
+## 第十九轮供应链校验（提交 1119）
+
+- engine.yml 的 NDK r27c 下载后校验 Google 官方 repository2-3.xml 给出的 SHA1 `090e8083a715fdb1a3e402d0763c388abb03fb4e`（size 663,987,688）。
+- qemu 静态回落二进制改为 `curl -f`、下载失败或 SHA-256 不符直接失败（不再 `|| true` 掩盖）；SHA-256 `dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f`（size 10,402,960）由本次从发布地址下载核对。
+- engine workflow `51532057023` 在 NDK 校验通过后完整成功；仅 workflow 改动不触发 APK，最新 stable 仍为 `af80a94`。
