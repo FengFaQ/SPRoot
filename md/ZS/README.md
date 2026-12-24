@@ -184,3 +184,10 @@
 - daemon_subsystems：快照 pid 必须等于当前存活守护 pid，否则 critical 失败并提示 stale snapshot；任一子系统状态非 running 即失败（gave_up/restarting/not_started 均不放过）。
 - auth_socket 的 ok 仅在探针得到 EADDRINUSE（实际在监听）或未部署时为真，不再仅因 socket 名文件存在而报 ok。
 - `v2-stable` → `149951a`（`run56-1108`）。
+
+
+## 第十五轮修复（提交 1110–1111）
+
+- selftest 守护进程检测要求 /proc/<pid> 属主 root 且 exe 指向 /data/adb/apd；子系统快照 pid 必须匹配存活守护，非 running 状态不再算健康；auth_socket 仅在探针 EADDRINUSE 时算 ok。
+- do_execve 报告：新增 selected_base_addr，修复 PAC skip +4 后符号匹配错误；R2 自检新增 selected_addr 断言，验证 6.1+ 选 common(0x1000)、回退选 do_execve(0x2000)、5.5- 选 __do_execve_file(0x1000) 及回落 common(0x2000)，不再只查 valid()。
+- `v2-stable` → `e0bbfe0`（`run57-1111`）。
