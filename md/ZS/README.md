@@ -304,3 +304,9 @@
 
 - Lua 阶段不再绑定 install_module 原生回调（删除绑定及 install_module_lua 包装），避免模块在阶段脚本中同步执行可能长时间阻塞的模块安装；安装仍通过 apd module install CLI 完成。保留 info/warn/setConfig/getConfig。
 - `v2-stable` → `537d955`（`run70-1159`）。
+
+
+## 第三十五轮回归测试（提交 1161–1162）
+
+- 引擎隐藏自检新增 CFI 适用性断言：默认 applicable 时 expected=14；cfi_bypass_applicable=false 时 total 必须减为 13。engine workflow `51576679629` 实际通过。
+- `v2-stable` → `0f1c3a8`（`run71-1162`）。
