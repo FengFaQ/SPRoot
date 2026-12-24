@@ -255,4 +255,21 @@ mod tests {
             assert!(config_path(Path::new(bad)).is_err(), "{bad:?} must be rejected");
         }
     }
+
+    #[test]
+    fn sandbox_removes_escape_globals() {
+        let lua = unsafe { Lua::unsafe_new() };
+        harden_sandbox(&lua).unwrap();
+        for name in [
+            "io", "coroutine", "debug", "dofile", "loadfile",
+        ] {
+            let value: mlua::Value = lua.globals().get(name).unwrap();
+            assert!(value.is_nil(), "global `{name}` must be removed by sandbox");
+        }
+        let os: Table = lua.globals().get("os").unwrap();
+        for name in ["execute", "exit", "remove", "rename", "tmpname"] {
+            let value: mlua::Value = os.get(name).unwrap();
+            assert!(value.is_nil(), "os.{name} must be removed by sandbox");
+        }
+    }
 }
