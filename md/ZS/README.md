@@ -236,3 +236,8 @@
 
 - Lua 沙箱进一步移除 `io` 全局，避免模块通过 io.read/io.open(FIFO) 等阻塞式 IO 绕过指令级超时 hook；配置读写继续走受控 getConfig/setConfig。
 - `v2-stable` → `20a3c37`（`run62-1127`），spd run `51562530483`。
+
+
+## 第二十三轮修复（提交 1129）
+
+- release-automation.yml：移除 job 级 GH_TOKEN，仅 Resolve target commit / Collect artifacts / Stage release files / Create-update pre-release / Move stable 这五个实际调用 gh 的步骤拥有 `GH_TOKEN: ${{ github.token }}`；其余步骤（checkout、断言、Summary 等）不再能读取写权限令牌。手动 dispatch 发布工作流 `51564036683` 实测成功。
