@@ -56,6 +56,8 @@ INCLUDES=(-I"$SRC" -I"$SRC/../upstream/SKRoot-linuxKernelRoot/Lite_version/src/p
 build_exec() {
   local out="$OUTROOT/exec" obj="$OUTROOT/exec/obj-a$API"
   mkdir -p "$out"
+  rm -rf "$obj"
+  mkdir -p "$obj"
   echo "[exec] $(basename "$CXX_NDK") → aarch64-linux-android$API，静态链接可执行文件"
   make -C "$SRC" -j"$JOBS" \
     OBJDIR="$obj" \
@@ -74,6 +76,8 @@ build_exec() {
 build_jni() {
   local out="$OUTROOT/jni" obj="$OUTROOT/jni/obj-a$API"
   mkdir -p "$out"
+  rm -rf "$obj"
+  mkdir -p "$obj"
   echo "[jni] libskrootpatch.so（JNI 可加载；引擎全量 TU + JNI 包装，静态 libc++，仅依赖系统 libc/libm/libdl）"
   # 引擎 TU 编成 PIC；-DSPROOT_NO_CLI_MAIN 去掉 main（共享库不导出 main），
   # 逻辑入口统一是 extern "C" spr_engine_run()。
