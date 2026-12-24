@@ -23,6 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          echo "090e8083a715fdb1a3e402d0763c388abb03fb4e  /tmp/ndk.zip" | sha1sum -c -
           mkdir -p "$HOME/ndk" && unzip -q /tmp/ndk.zip -d "$HOME/ndk"
           echo "ANDROID_NDK_HOME=$HOME/ndk/android-ndk-r27c" >> "$GITHUB_ENV"
 
@@ -35,10 +36,13 @@ jobs:
           elif sudo apt-get install -y --no-install-recommends qemu-user-static; then
             echo "installed qemu-user-static"
           else
-            echo "apt 均失败，回落 multiarch 静态二进制"
-            curl -sSL -o /tmp/qemu-aarch64-static \
-              https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static || true
-            sudo install -m 0755 /tmp/qemu-aarch64-static /usr/local/bin/qemu-aarch64-static 2>/dev/null || true
+          echo "apt 均失败，回落 multiarch 静态二进制"
+          curl -fsSL -o /tmp/qemu-aarch64-static \
+            https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static \
+            || { echo "::error::qemu static fallback download failed"; exit 1; }
+          echo "dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f  /tmp/qemu-aarch64-static" | sha256sum -c - \
+            || { echo "::error::qemu static fallback checksum mismatch"; exit 1; }
+          sudo install -m 0755 /tmp/qemu-aarch64-static /usr/local/bin/qemu-aarch64-static
           fi
           # 三层 fallback 后必须真的有 qemu 可用，否则显式失败（不静默）
           command -v qemu-aarch64-static || command -v qemu-aarch64 || {
