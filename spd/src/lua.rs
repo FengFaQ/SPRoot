@@ -177,6 +177,7 @@ fn run_lua_now(
     timeout: Option<std::time::Duration>,
 ) -> mlua::Result<()> {
     let lua = unsafe { Lua::unsafe_new() };
+    harden_sandbox(&lua)?;
     if let Some(limit) = timeout {
         let deadline = std::time::Instant::now() + limit;
         lua.set_hook(
@@ -214,5 +215,25 @@ fn run_lua_now(
         func_obj.call::<()>(())?;
     }
 
+    Ok(())
+}
+
+fn harden_sandbox(lua: &Lua) -> LuaResult<()> {
+    for name in ["dofile", "loadfile"] {
+        lua.globals().set(name, mlua::Value::Nil)?;
+    }
+    if let Ok(os) = lua.globals().get::<Table>("os") {
+        for name in ["execute", "exit", "remove", "rename", "tmpname"] {
+            os.set(name, mlua::Value::Nil)?;
+        }
+    }
+    if let Ok(io) = lua.globals().get::<Table>("io") {
+        for name in ["popen", "tmpfile"] {
+            io.set(name, mlua::Value::Nil)?;
+        }
+    }
+    if let Ok(package) = lua.globals().get::<Table>("package") {
+        package.set("loadlib", mlua::Value::Nil)?;
+    }
     Ok(())
 }
