@@ -130,3 +130,12 @@
 - 修复上一轮引入的回归：`prune_modules()` 无 deadline 调用时 metamodule 卸载脚本被误跳过；现无 deadline 时默认 60s，有 deadline 时取剩余预算。
 - `DaemonBootstrap.ensure` 的自动修复分支加入 `needs_repair`（此前遗漏，自检判定需修复时不会自动 redeploy）。
 - `v2-stable` → `65fdd1f`（`run47-1081`），spd 锁定 run `51321716987`。
+
+
+## 第八轮深度审查修复（提交 1084–1088）
+
+- 内置组件页：标题 Row 增加 fillMaxWidth，右侧 SwitchPreference 改普通 Switch，修复模块名被挤压成纵向逐字换行。
+- 引擎：do_execve 报告 cave_addr 改为 root_key_start + 48（入口 b 实际目标），symbol 按实际选中的候选回填，不再硬编码。
+- 发布：stable 发布改为先上传并逐个核验新附件、再删除旧附件、最后才 force-push tag；stable 当前引用读取失败时 fail-closed；checkout 明确按 workflow_run.head_sha；并发组统一 release-publish。
+- spd：Lua 配置读写只允许单层普通文件名，阻止路径遍历；post-fs-data 的 Lua 使用剩余预算；`refresh_allow_list` 在仅 UID 迁移时也会保存；selftest 先判 incomplete 再判 undeployed，且非 clean 部署的 deployed=false、summary 优先 needs_repair；post_fs_data_start 用 boot_id 做同次开机幂等键，boot_completed 已置位时不再强制安全模式。
+- `v2-stable` → `6a69041`（`run50-1088`）。
