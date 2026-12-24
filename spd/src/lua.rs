@@ -240,3 +240,19 @@ fn harden_sandbox(lua: &Lua) -> LuaResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_path_accepts_only_plain_file_names() {
+        assert_eq!(
+            config_path(Path::new("settings.txt")).unwrap(),
+            Path::new("/data/adb/config/settings.txt")
+        );
+        for bad in ["../auth_list.json", "a/b", "/etc/passwd", ".", "..", ""] {
+            assert!(config_path(Path::new(bad)).is_err(), "{bad:?} must be rejected");
+        }
+    }
+}

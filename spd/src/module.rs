@@ -2153,6 +2153,16 @@ mod tests {
     }
 
     #[test]
+    fn old_trash_names_are_recognized_strictly() {
+        assert!(is_old_trash_name("mymod.old-123-456789"));
+        assert!(is_old_trash_name("a.b.old-1-2"));
+        assert!(!is_old_trash_name("mymod.old-abc-123"));
+        assert!(!is_old_trash_name("mymod.old-123"));
+        assert!(!is_old_trash_name("mymod.old-123-456-789"));
+        assert!(!is_old_trash_name("mymod"));
+    }
+
+    #[test]
     fn installer_uses_rust_validated_module_id() {
         let src = include_str!("../assets/installer.sh");
         let line = src
