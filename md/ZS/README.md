@@ -275,3 +275,9 @@
 ## 第二十九轮修复（提交 1144）
 
 - tools/gh.py：push 成功后更新 origin/<branch> 跟踪引用改用 `git rev-parse <branch>`，不再错误写为当前 HEAD（在非 main 分支执行默认 push 时不再污染跟踪引用）。
+
+
+## 第三十轮回归测试（提交 1146–1147）
+
+- 新增 Rust 单测：is_old_trash_name 严格识别 `.old-<digits>-<digits>`，拒绝非数字/段数不符；Lua config_path 仅接受单层普通文件名，拒绝 `../`、绝对路径、`a/b`、`.`、`..`、空串。
+- spd 宿主测试审计 147 条通过；`v2-stable` → `69a122b`（`run66-1147`）。
