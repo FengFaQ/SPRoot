@@ -116,10 +116,11 @@ def cmd_push(args) -> int:
             out = (p.stdout + p.stderr).strip()
             if p.returncode == 0:
                 print(out)
-                head = sh(["git", "rev-parse", "HEAD"]).stdout.strip()
+                head = sh(["git", "rev-parse", args.branch]).stdout.strip()
                 if head:
                     sh(["git", "update-ref", f"refs/remotes/origin/{args.branch}", head])
-                print(f"OK 已推送 {head[:7]} 到 {REPO_SLUG}:{args.branch}（经 {host}）")
+                shown = head[:7] if head else "?"
+                print(f"OK 已推送 {shown} 到 {REPO_SLUG}:{args.branch}（经 {host}）")
                 return 0
             last = out
             print("  " + out.splitlines()[-1] if out else "  （无输出）")
