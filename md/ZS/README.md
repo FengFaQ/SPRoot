@@ -287,3 +287,8 @@
 
 - spr_json：set()/push() 检查 cJSON_AddItemToObject/Array 返回值；失败时释放尚未入树的值并抛出明确 runtime_error，不再静默丢弃字段或泄漏。
 - `v2-stable` → `1295a76`（`run67-1150`）。
+
+
+## 第三十二轮回归测试（提交 1152–1153）
+
+- 新增 Lua 沙箱单测：harden_sandbox 后 io/coroutine/debug/dofile/loadfile 及 os.execute/exit/remove/rename/tmpname 必须为 nil。spd 宿主测试审计 148 条通过；`v2-stable` → `4077c53`（`run68-1153`）。
