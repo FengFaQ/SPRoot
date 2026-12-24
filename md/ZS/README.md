@@ -259,3 +259,9 @@
 
 - 发布工作流：新建 pre-release 改为先 `--draft --prerelease` 创建，上传全部附件并逐个核验存在后才 `gh release edit --draft=false --prerelease` 公开；上传不完整时保留 draft，不公开半成品。已有 pre-release 的同 SHA 重跑仍走 edit+clobber。
 - 手动 dispatch 发布 `51567321014` 实测成功；最新 stable 仍 `ff197e2`。
+
+
+## 第二十七轮修复（提交 1139–1140）
+
+- daemon drain_stream 在循环顶部即检查 stop 标志，不再只在 poll 超时分支检查；客户端派生持续输出的脱组进程时，drain_result 2 秒超时后设置 stop 可让线程及时退出并关闭管道，避免线程长期残留。
+- `v2-stable` → `6820acf`（`run65-1140`）。
