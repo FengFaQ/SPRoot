@@ -23,6 +23,7 @@ public:
 	// R1：候选解析是否成功（符号在且通过序言白名单）。false 时 patch_do_execve
 	// 前置短路返回 0，管线报 E202（替代上游 IF_EXIT exit(0) 伪成功）。
 	bool valid() const { return m_do_execve_valid; }
+	size_t selected_addr() const { return m_doexecve_reg_param.do_execve_addr; }
 
 private:
 	void init_do_execve_param(const KernelSymbolOffset& sym);

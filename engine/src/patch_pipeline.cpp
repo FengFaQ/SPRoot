@@ -91,6 +91,14 @@ PatchKernelResult patch_kernel_handler(const std::vector<char>& file_buf, const 
 	KernelVersionParser kernel_ver(file_buf);
 	PatchBase patchBase(file_buf, off.cred_uid_offset, { .kti_addr = off.huawei_kti_addr });
 	PatchDoExecve patchDoExecve(patchBase, sym);
+	auto selected_do_execve_symbol = [&]() -> const char* {
+		const size_t a = patchDoExecve.selected_addr();
+		if (a && a == sym.do_execveat_common.offset) return "do_execveat_common";
+		if (sym.__do_execve_file.offset && a == sym.__do_execve_file.offset) return "__do_execve_file";
+		if (a && a == sym.do_execve.offset) return "do_execve";
+		if (a && a == sym.do_execveat.offset) return "do_execveat";
+		return "do_execve";
+	};
 	PatchCurrentAvcCheck patchCurrentAvcCheck(patchBase);
 	PatchAvcDenied patchAvcDenied(patchBase, sym.avc_denied);
 	PatchAuditLogStart patchAuditLogStart(patchBase, sym.audit_log_start);
@@ -119,7 +127,7 @@ PatchKernelResult patch_kernel_handler(const std::vector<char>& file_buf, const 
 		r.root_key_start = next_empty_region.offset;
 		size_t g0 = vec_patch_bytes_data.size();
 		PATCH_AND_CONSUME(next_empty_region, patchDoExecve.patch_do_execve(next_empty_region, off.cred_offset, off.seccomp_offset, vec_patch_bytes_data, off.manager_uid, off.cred_uid_offset));
-		mark("do_execve", "do_execveat_common", next_empty_region.offset, g0);
+		mark("do_execve", selected_do_execve_symbol(), r.root_key_start + 48, g0);
 		g0 = vec_patch_bytes_data.size();
 		PATCH_AND_CONSUME(next_empty_region, patchFilldir64.patch_filldir64_root_key_guide(r.root_key_start, next_empty_region, vec_patch_bytes_data));
 		mark("filldir64", "filldir64(root_key_guide)", r.root_key_start, g0);
@@ -159,7 +167,7 @@ PatchKernelResult patch_kernel_handler(const std::vector<char>& file_buf, const 
 		r.root_key_start = sym.die.offset;
 		g0 = vec_patch_bytes_data.size();
 		PATCH_AND_CONSUME(sym.die, patchDoExecve.patch_do_execve(sym.die, off.cred_offset, off.seccomp_offset, vec_patch_bytes_data, off.manager_uid, off.cred_uid_offset));
-		mark("do_execve", "do_execveat_common", sym.die.offset, g0);
+		mark("do_execve", selected_do_execve_symbol(), r.root_key_start + 48, g0);
 		g0 = vec_patch_bytes_data.size();
 		PATCH_AND_CONSUME(sym.die, patchFilldir64.patch_filldir64_root_key_guide(r.root_key_start, sym.die, vec_patch_bytes_data));
 		mark("filldir64", "filldir64(root_key_guide)", r.root_key_start, g0);
