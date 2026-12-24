@@ -203,3 +203,10 @@
 
 - 全部外部 GitHub Actions 固定到 40 位 commit SHA：checkout v4→11d5960…，download-artifact v4→d3f86a1…，setup-java v4→cf277c6…，setup-python v5→a26af69…，upload-artifact v4→ea165f8…，dtolnay/rust-toolchain stable→e3de266…，gradle/actions/setup-gradle v4→ed40850…，nttld/setup-ndk v1→ed92fe6…，Swatinem/rust-cache v2→d1527c8…。提交后 APK/engine/spd/license/ci-static/release 全部实际运行成功。
 - `v2-stable` → `fcfe62d`（`run58-1115`）。
+
+
+## 第十八轮构建供应链加固（提交 1117）
+
+- Gradle wrapper 增加官方 distributionSha256Sum `4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b`；镜像分发包也会被 Gradle 校验。
+- release 签名配置改为环境变量优先（SPROOT_KEYSTORE* 可覆盖仓库内属性），并在 Release 任务缺少完整签名配置时直接抛 GradleException，绝不静默产出 unsigned release。
+- `v2-stable` → `af80a94`（`run59-1117`）。
