@@ -14,6 +14,7 @@
 // 重命名其入口符号，避免共享库导出 main 造成链接冲突）。
 
 #include <jni.h>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -67,8 +68,14 @@ Java_me_sproot_patch_NativeEngine_patch(
     for (auto& s : owned) argv.push_back(const_cast<char*>(s.c_str()));
     argv.push_back(nullptr);
 
-    return static_cast<jint>(
-        spr_engine_run(static_cast<int>(owned.size()), argv.data()));
+    try {
+        return static_cast<jint>(
+            spr_engine_run(static_cast<int>(owned.size()), argv.data()));
+    } catch (const std::exception&) {
+        return 250;
+    } catch (...) {
+        return 250;
+    }
 }
 
 // 引擎版本（Java 侧做兼容性检查用；与 DOC-C1 §2.3 engine_version 一致）

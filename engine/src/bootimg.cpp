@@ -68,7 +68,7 @@ bool read_info(const std::vector<char>& buf, Info& info) {
     info.ramdisk_size = rd_u32_le(buf.data() + 12);
     info.header_size = rd_u32_le(buf.data() + 20);
     info.header_version = rd_u32_le(buf.data() + 40);
-    if (info.header_version < 3) {
+    if (info.header_version != 3 && info.header_version != 4) {
         info.error = "only boot header v3/v4 supported (got v" +
                      std::to_string(info.header_version) + ")";
         return false;
@@ -88,6 +88,19 @@ bool read_info(const std::vector<char>& buf, Info& info) {
         return false;
     }
     info.ramdisk_offset = info.kernel_offset + align_up(info.kernel_size, info.page_size);
+    if (info.ramdisk_size > 0) {
+        if (info.ramdisk_offset > buf.size() || info.ramdisk_size > buf.size() - info.ramdisk_offset) {
+            info.error = "ramdisk exceeds file size";
+            return false;
+        }
+    }
+    if (info.header_version == 4 && info.signature_size > 0) {
+        uint64_t sig_off = align_up(info.ramdisk_offset + info.ramdisk_size, info.page_size);
+        if (sig_off > buf.size() || info.signature_size > buf.size() - sig_off) {
+            info.error = "boot signature exceeds file size";
+            return false;
+        }
+    }
 
     // kernel 压缩格式识别（前 4 字节）。ENG-6：kernel_size<4 时 k[0..3] 可能越过
     // 缓冲末尾 → 先钳制再嗅探（不足 4 字节按 raw 处理即可）。
@@ -154,7 +167,10 @@ bool repack(const std::vector<char>& orig, const Info& info,
         // 清零 [original_image_size, EOF)：去 AVBf footer、内嵌 vbmeta 与分区填充
         uint64_t keep = info.original_image_size;
         if (keep == 0) keep = out.size() - kAvbFooterSize;
-        const uint64_t min_keep = static_cast<uint64_t>(info.kernel_offset) + info.kernel_size;
+        uint64_t min_keep = info.ramdisk_offset + info.ramdisk_size;
+        if (info.header_version == 4 && info.signature_size > 0) {
+            min_keep = align_up(min_keep, info.page_size) + info.signature_size;
+        }
         if (keep < min_keep || keep > out.size() - kAvbFooterSize) {
             err = "AVB footer original_image_size out of range";
             return false;
