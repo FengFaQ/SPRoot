@@ -162,3 +162,10 @@
 
 - 默认 workdir：引擎从不创建 `<out>.work`；若收尾时该路径已存在（例如 --in 就是它、或调用方原有目录/符号链接），不再 remove_all，改为保留并在 stderr 说明；仅不存在时执行原清理。静态 A9c 与行为矩阵 A9d 均通过。
 - `v2-stable` → `cea38c9`（`run53-1099`）。
+
+
+## 第十二轮修复（提交 1101–1102）
+
+- Lua 沙箱：移除 `dofile/loadfile`、`os.execute/exit/remove/rename/tmpname`、`io.popen/tmpfile`、`package.loadlib`，降低模块逃逸与阻塞风险（协程绕过 hook 仍未彻底解决）。
+- 授权记账：所有请求按 uid 每自然秒最多记录一次，允许请求也不再每次触发全表 fsync 保存；审计日志同样降频。
+- `v2-stable` → `f7a1c40`（`run54-1102`）。
