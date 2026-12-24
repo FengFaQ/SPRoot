@@ -2452,7 +2452,9 @@ extern "C" int spr_engine_run(int argc, char* argv[]) {
         // 代码却无条件删除"的静默回归（真机事故 2026-11-09）。
         const bool reclaim_workdir = should_reclaim_workdir(
             opt.workdir_from_user, opt.workdir, opt.out_path, opt.report_path, opt.json_sink);
-        if (reclaim_workdir) {
+        // 引擎本身不创建 --workdir；收尾时如果目录已存在，只可能是调用方事先放好的数据
+        // （包括 --in 恰好等于默认 <out>.work 的情形），绝不删除。
+        if (reclaim_workdir && !fs::exists(opt.workdir)) {
             std::error_code ec; fs::remove_all(opt.workdir, ec);
         } else {
             // 诊断走 stderr：C1 §2.2 约定 stdout 末行必须是 ROOT_KEY=<48字符>（客户端会签兜底口径），
