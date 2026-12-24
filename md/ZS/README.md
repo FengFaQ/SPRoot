@@ -230,3 +230,9 @@
 - Lua 沙箱额外移除 `coroutine` 与 `debug` 全局，堵住标准协程不继承 hook、debug 可操纵 hook 的绕过路径。
 - 工作流最小权限：sproot-build、engine、licenses、ci-static 顶部声明 `permissions: contents: read`；全部相关 workflow 实际运行成功。
 - `v2-stable` → `3121efd`（`run61-1124`），spd run `51560307449`。
+
+
+## 第二十二轮修复（提交 1126–1127）
+
+- Lua 沙箱进一步移除 `io` 全局，避免模块通过 io.read/io.open(FIFO) 等阻塞式 IO 绕过指令级超时 hook；配置读写继续走受控 getConfig/setConfig。
+- `v2-stable` → `20a3c37`（`run62-1127`），spd run `51562530483`。
