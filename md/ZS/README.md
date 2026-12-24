@@ -281,3 +281,9 @@
 
 - 新增 Rust 单测：is_old_trash_name 严格识别 `.old-<digits>-<digits>`，拒绝非数字/段数不符；Lua config_path 仅接受单层普通文件名，拒绝 `../`、绝对路径、`a/b`、`.`、`..`、空串。
 - spd 宿主测试审计 147 条通过；`v2-stable` → `69a122b`（`run66-1147`）。
+
+
+## 第三十一轮修复（提交 1149–1150）
+
+- spr_json：set()/push() 检查 cJSON_AddItemToObject/Array 返回值；失败时释放尚未入树的值并抛出明确 runtime_error，不再静默丢弃字段或泄漏。
+- `v2-stable` → `1295a76`（`run67-1150`）。
