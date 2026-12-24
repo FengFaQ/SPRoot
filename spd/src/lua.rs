@@ -219,6 +219,9 @@ fn run_lua_now(
 }
 
 fn harden_sandbox(lua: &Lua) -> LuaResult<()> {
+    for name in ["coroutine", "debug"] {
+        lua.globals().set(name, mlua::Value::Nil)?;
+    }
     for name in ["dofile", "loadfile"] {
         lua.globals().set(name, mlua::Value::Nil)?;
     }

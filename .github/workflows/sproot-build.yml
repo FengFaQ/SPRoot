@@ -1,6 +1,9 @@
 name: Build SPRoot Manager APK
 run-name: "run${{ github.run_number }}-${{ inputs.code || github.event.head_commit.message }}"
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ "main" ]
