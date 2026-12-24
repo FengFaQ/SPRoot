@@ -223,3 +223,10 @@
 
 - engine/android/build_arm64.sh 的 build_exec/build_jni 每次构建前删除并重建各自 obj-a<API> 目录，避免改了头文件仍复用旧 .o、或删除源文件后旧对象仍被 JNI 的 find *.o 链接进产物。engine workflow `51559397147` 实际验证成功。
 - 最新 stable 仍为 af80a94（仅构建脚本变化未升级版本）。
+
+
+## 第二十一轮修复（提交 1123–1124）
+
+- Lua 沙箱额外移除 `coroutine` 与 `debug` 全局，堵住标准协程不继承 hook、debug 可操纵 hook 的绕过路径。
+- 工作流最小权限：sproot-build、engine、licenses、ci-static 顶部声明 `permissions: contents: read`；全部相关 workflow 实际运行成功。
+- `v2-stable` → `3121efd`（`run61-1124`），spd run `51560307449`。
