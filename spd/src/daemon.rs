@@ -707,6 +707,9 @@ where
         let mut stream = stream;
         let fd = stream.as_raw_fd();
         loop {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             let mut pfd = libc::pollfd {
                 fd,
                 events: libc::POLLIN,
