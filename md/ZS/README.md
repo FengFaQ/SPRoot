@@ -326,3 +326,11 @@
 - 引擎 PatchBase：缓存改为实例成员并含 buffer size，消除 static 跨镜像假命中与竞态；find_func_epilogue_offset 用 64 位做边界/结束地址，防 u32 溢出；patch_jump 在截断前做 int64 ±128MB/4 对齐校验；emit_safe_bl 同样先校验 int64 范围。
 - `v2-stable` → `9f2c610`（`run75-1171`）。
 - 尚未修：rc virtualize 256B 路径 NUL、restore 槽指令 PC 相对校验、copy_to_user 返回值、正向 aarch64_asm_adr_x、rc cave 失败不重试；spd 安装/卸载跨进程互斥、JSON 卸载提前清配置、SKIPUNZIP/META-INF、restorecon NUL/ENODATA、module_state 提交顺序、auth_log 跨进程锁；管理器 Exporter legacy 半截文件、rootExec 后代持管道线程、输出行截断 JSON。
+
+
+## 第三十八轮修复（提交 1173–1174）
+
+- 管理器 Exporter legacy（API 26–28）：先写同目录隐藏 `.part`、flush+fsync、校验长度，再用 Files.move(REPLACE_EXISTING, ATOMIC_MOVE) 发布；失败时 finally 删除 .part，不再在最终文件名留下半截产物。
+- spd module uninstall --json 不再提前 clear_module_configs/删 module_state；配置清理与 module_state 删除延后到 prune 真正删除模块时执行，undo-uninstall 可恢复配置。
+- restorecon：lgetfilecon 截断到首个 NUL；restore_syscon_if_unlabeled 直接读原始 xattr，去尾 NUL 后比较，ENODATA 视为未标注并 lsetfilecon。
+- `v2-stable` → `5e05d65`（`run77-1174`）。
