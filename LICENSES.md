@@ -50,7 +50,7 @@
 
 | # | 文件 | 大小（字节） | sha256（固定指纹） | 与上游比对 |
 |---|---|---|---|---|
-| 1 | `engine/src/patch_base.h` | 1,909 | `2b2b4014b53a2bebd8c2df4052967a56d9a03f3a47da10605fe1ecefc6e27722` | 完全相同 |
+| 1 | `engine/src/patch_base.h` | 1,953 | `0f95b8dc133a556dd61c50d611dad046214c68c1a51cd58c943a636d338eddbd` | 完全相同 |
 | 2 | `engine/src/patch_avc_denied.h` | 433 | `503fe20399b33593f31fcf9bed5c70583759bcdc7d1824ce42191b2a0d510171` | 完全相同 |
 | 3 | `engine/src/patch_audit_log_start.h` | 502 | `d16c07379522ddf1cb6b8e80c039e6f842e9ebbe8fe2f467393225e865c4d667` | 完全相同 |
 | 4 | `engine/src/patch_current_avc_check.cpp` | 2,436 | `0e3a96563f08cf0ef14d928697fc4d696f95fcfc93cfbdb2912497ed409f34d8` | 完全相同 |
@@ -62,15 +62,15 @@
 
 | 文件 | 大小 | sha256（当前指纹） | 上游对应文件 | 关系 |
 |---|---|---|---|---|
-| `engine/src/patch_base.cpp` | 10,196 | `21d7107132c89ab1c60d2eab65c94504f7313f7e38ccfed06037a80954ecb07e` | `patch_base.cpp`（7,485） | **改造衍生**：保留上游 emit/patch 原语，新增 ①拷贝构造补拷 `m_huawei_kti_calc_base`（修复华为内核 rc 路径 adrp 基址为 0）、②`emit_safe_bl`/`patch_jump` 返回值可检（汇编失败不再静默产出空字节）、③`_exit(EXIT_FAILURE)` 猝死出口改为 `handleError` 统一失败路径（保 C1 契约）、④`skip_pac_bti_at_func_start`/`find_all_aarch64_ret_offsets` 边界钳制。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
+| `engine/src/patch_base.cpp` | 10,484 | `f4cd2f3068237d8c9dd6de40590e92dd519c5f62b0db7eef9580ab5e3d683e28` | `patch_base.cpp`（7,485） | **改造衍生**：保留上游 emit/patch 原语，新增 ①拷贝构造补拷 `m_huawei_kti_calc_base`（修复华为内核 rc 路径 adrp 基址为 0）、②`emit_safe_bl`/`patch_jump` 返回值可检（汇编失败不再静默产出空字节）、③`_exit(EXIT_FAILURE)` 猝死出口改为 `handleError` 统一失败路径（保 C1 契约）、④`skip_pac_bti_at_func_start`/`find_all_aarch64_ret_offsets` 边界钳制。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
 | `engine/src/skroot_patch_main.cpp` | 148,685 | `0ce0330d3006435db0b9397090ca1a54d56b1c868eb8919b2261c58145aa710e` | `patch_kernel_root.cpp`（12,492） | **改造衍生**：保留上游核心修补与提权逻辑，新增命令行契约（`--in/--out/--key/--gen-key/--json/--workdir/--quiet`）、NDJSON 进度上报、退出码体系、确定性输出。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
 | `engine/src/patch_kernel_root.h` | 4,647 | `4130c236d0418fe6ec081676ada1cf4b24e745de3ca6cad9d99d4009c8988305` | `patch_kernel_root.h`（2,630） | **改造衍生**：保留上游宏与数据结构定义，新增缓冲区边界守卫（`patch_ret_*` 读首指令前的 `start+4 <= size` 检查、`patch_data` 的 `start+buf_size <= size` 检查——修复畸形 kallsyms 输入下的越界读）。**上游部分仍属原作者保留所有权利**，本项目新增守卫部分属 AGPL-3.0。 |
-| `engine/src/patch_do_execve.cpp` | 11,186 | `a66e09afe08d3aed986f2c0c16297e5dab38585a7a1e6e07e734d9f2faf6982e` | `patch_do_execve.cpp`（6,067） | **改造衍生**：保留上游 hook 语义（filename 逐字节比对 + cred/seccomp 清除），新增 ①hook 候选版本带选（≥5.5 锁定 do_execveat_common 汇聚点、<5.5 锁定 __do_execve_file，size-max 降为兜底）②序言白名单（paciasp/pacibsp/bti/stp-pre，拒绝 PC-relative 首指令搬移）③`valid()` 前置短路（候选全空走 E202 而非 IF_EXIT exit(0) 伪成功）。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
+| `engine/src/patch_do_execve.cpp` | 11,459 | `40ba24a3248fb87c57876e25e4a7a45549d9c9d7ddd126f6e230bf9b6e1309e2` | `patch_do_execve.cpp`（6,067） | **改造衍生**：保留上游 hook 语义（filename 逐字节比对 + cred/seccomp 清除），新增 ①hook 候选版本带选（≥5.5 锁定 do_execveat_common 汇聚点、<5.5 锁定 __do_execve_file，size-max 降为兜底）②序言白名单（paciasp/pacibsp/bti/stp-pre，拒绝 PC-relative 首指令搬移）③`valid()` 前置短路（候选全空走 E202 而非 IF_EXIT exit(0) 伪成功）。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
 | `engine/src/patch_do_execve.h` | 1,271 | `10fc8ac12485e7ba27bc19bb6712729b213ad6685f3b6d9e9edcc07717df0311` | `patch_do_execve.h`（735） | **改造衍生**：新增 `valid()` 接口与白名单常量声明（配合 .cpp 的版本带选/序言白名单/前置短路）。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
 | `engine/src/patch_avc_denied.cpp` | 2,365 | `55366ffc51572b545ee6cb98440d359e46b497b0b87eb890438a3b669ec016fc` | `patch_avc_denied.cpp` | **改造衍生**：入口/返回点 `patch_jump` 失败返回 0 并记录 fatal，避免只写入壳代码却漏改返回点的半成品。**上游部分仍属原作者保留所有权利**，本项目新增守卫属 AGPL-3.0。 |
-| `engine/src/patch_audit_log_start.cpp` | 2,613 | `ac2a4d33f6ad16005f85e2f68faa1062f4c81e58b6f10b25b353e53cada0489c` | `patch_audit_log_start.cpp` | **改造衍生**：入口 `patch_jump` 失败返回 0 并记录 fatal，避免审计 hook 未挂上却导出成功。**上游部分仍属原作者保留所有权利**，本项目新增守卫属 AGPL-3.0。 |
-| `engine/src/patch_filldir64.cpp` | 3,969 | `5049e630cf8ec769e58bacbe6832370058cbcc58ac64734653f6a4568659d796` | `patch_filldir64.cpp` | **改造衍生**：入口 `patch_jump` 失败返回 0 并记录 fatal，目录隐藏 hook 不再可能半写入。**上游部分仍属原作者保留所有权利**，本项目新增守卫属 AGPL-3.0。 |
-| `engine/src/patch_compat_filldir.cpp` | 4,093 | `39f6d6c4d23cc12900c0244dc8b6c857f634c0e60a51f1013f2256de57b50cec` | `patch_compat_filldir.cpp` | **改造衍生**：入口 `patch_jump` 失败返回 0 并记录 fatal，兼容目录隐藏 hook 不再可能半写入。**上游部分仍属原作者保留所有权利**，本项目新增守卫属 AGPL-3.0。 |
+| `engine/src/patch_audit_log_start.cpp` | 2,678 | `c0aedd20bc6c5baeae3f0d06c76ba0d68242e695b751fb073187f45abb9cad10` | `patch_audit_log_start.cpp` | **改造衍生**：入口 `patch_jump` 失败返回 0 并记录 fatal，避免审计 hook 未挂上却导出成功。**上游部分仍属原作者保留所有权利**，本项目新增守卫属 AGPL-3.0。 |
+| `engine/src/patch_filldir64.cpp` | 4,087 | `c5226a2667edae5efaf0ae74c3cf4a288763cb88498068a735139a56eec89b5e` | `patch_filldir64.cpp` | **改造衍生**：入口 `patch_jump` 失败返回 0 并记录 fatal，目录隐藏 hook 不再可能半写入。**上游部分仍属原作者保留所有权利**，本项目新增守卫属 AGPL-3.0。 |
+| `engine/src/patch_compat_filldir.cpp` | 4,221 | `73070681718d6941df219ef78d99499b2d6edf4d60dc69d8f588f27cebab2a1b` | `patch_compat_filldir.cpp` | **改造衍生**：入口 `patch_jump` 失败返回 0 并记录 fatal，兼容目录隐藏 hook 不再可能半写入。**上游部分仍属原作者保留所有权利**，本项目新增守卫属 AGPL-3.0。 |
 
 ### 2.3 上述内容在本仓库中的位置与影响面
 

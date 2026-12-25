@@ -35,6 +35,13 @@ uint32_t PatchBase::skip_pac_bti_at_func_start(uint32_t addr) {
 	return addr;
 }
 
+bool PatchBase::hook_insn_relocatable(uint32_t addr) {
+	if ((uint64_t)addr + sizeof(uint32_t) > m_file_buf.size()) return false;
+	uint32_t insn = 0;
+	std::memcpy(&insn, m_file_buf.data() + addr, sizeof(insn));
+	return !aarch64_insn_is_branch(insn) && !aarch64_insn_uses_literal(insn);
+}
+
 SymbolRegion PatchBase::skip_pac_bti_at_func_start(const SymbolRegion& sym) {
 	auto new_sym = sym;
 	new_sym.consume(skip_pac_bti_at_func_start(sym.offset) - sym.offset);

@@ -417,6 +417,11 @@ bool PatchRcVirtualize::weave(size_t cred_offset, size_t cred_uid_offset, const 
 	out_info = info;
 	RcVirtInfo cand = info;
 	const size_t hook_addr = skip_pac_bti_at_func_start(static_cast<uint32_t>(m_sym.openat_sys.offset));
+	if (!hook_addr || !hook_insn_relocatable(static_cast<uint32_t>(hook_addr))) {
+		cand.reason = "openat hook instruction is PC-relative/unavailable and cannot be relocated";
+		out_info = cand;
+		return false;
+	}
 	bool any_blob_failed = false;
 	for (const auto& cave : info.caves) {
 		size_t restore_off = 0;
