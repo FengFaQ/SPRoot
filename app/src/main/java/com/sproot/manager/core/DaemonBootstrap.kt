@@ -147,8 +147,10 @@ object DaemonBootstrap {
             builder.redirectError(ProcessBuilder.Redirect.to(devNull))
             proc = builder.start()
 
-            repeat(startAttempts.coerceIn(1, 6)) { index ->
-                Thread.sleep(400)
+            // 即使调用方只给一次机会（BootReceiver），也给分离守护足够的上线窗口；
+            // 固定 400ms 单次探测会把仍在执行 service 脚本的守护误判为 FAILED。
+            repeat(startAttempts.coerceIn(8, 12)) { index ->
+                Thread.sleep(300)
                 val p = runCatching { ApdSelfTest.run(context, timeoutSec = PROBE_TIMEOUT_SEC) }.getOrNull() ?: return@repeat
                 lastProbe = p
                 if (p.stage == "daemon_ready") {
