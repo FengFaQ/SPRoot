@@ -342,3 +342,10 @@
 - aarch64_asm_adr_x 正向偏移修正：adr 后仅 embed size-4 字节再 bind label，立即数不再多 4；正向 size<4 直接失败。
 - `v2-stable` → `860c958`（`run78-1177`）。
 - 尚未修：restore 槽实际指令 PC 相对性白名单、其他直接调用 aarch64_asm_b 未做 int64 范围校验（do_execve/filldir/audit/rc 尾跳）、rc copy_to_user 部分写回滚。
+
+
+## 第四十轮管理器修复（提交 1179）
+
+- ApdClient.Result 新增 truncated；rootExec 的 stdout/stderr 读线程在超过 outputLineLimit 时置位。
+- AuthRepository.list 与 ModuleRepository.list 遇到 truncated 直接返回失败，不再把被截断的 JSON 前缀当作有效部分列表（防止授权/模块静默缺失）。
+- `v2-stable` → `302bec4`（`run79-1179`）。
