@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <iostream>
 #include <vector>
 #include <functional>
@@ -50,4 +50,10 @@ protected:
 	InitCredSearcher m_init_cred_searcher;
 	huawei_extra m_huawei_extra;
 	size_t m_huawei_kti_calc_base = 0;
+	const void* m_mrs_cache_owner = nullptr;
+	size_t m_mrs_cache_size = 0;
+	int m_mrs_cache_count = 0;
+	const void* m_cur_cache_owner = nullptr;
+	size_t m_cur_cache_size = 0;
+	bool m_cur_cache_value = false;
 };

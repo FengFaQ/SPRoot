@@ -50,7 +50,7 @@
 
 | # | 文件 | 大小（字节） | sha256（固定指纹） | 与上游比对 |
 |---|---|---|---|---|
-| 1 | `engine/src/patch_base.h` | 1,706 | `85ed4a29dc97829cf42312fa3286c71d9fb2afc46e4ec54b360b1ea343f7b4cb` | 完全相同 |
+| 1 | `engine/src/patch_base.h` | 1,909 | `2b2b4014b53a2bebd8c2df4052967a56d9a03f3a47da10605fe1ecefc6e27722` | 完全相同 |
 | 2 | `engine/src/patch_avc_denied.h` | 433 | `503fe20399b33593f31fcf9bed5c70583759bcdc7d1824ce42191b2a0d510171` | 完全相同 |
 | 3 | `engine/src/patch_audit_log_start.h` | 502 | `d16c07379522ddf1cb6b8e80c039e6f842e9ebbe8fe2f467393225e865c4d667` | 完全相同 |
 | 4 | `engine/src/patch_current_avc_check.cpp` | 2,436 | `0e3a96563f08cf0ef14d928697fc4d696f95fcfc93cfbdb2912497ed409f34d8` | 完全相同 |
@@ -62,7 +62,7 @@
 
 | 文件 | 大小 | sha256（当前指纹） | 上游对应文件 | 关系 |
 |---|---|---|---|---|
-| `engine/src/patch_base.cpp` | 9,809 | `d9285176bfcb4204c274eac27d054f38e022ea059585e1e8ac3e84728c197752` | `patch_base.cpp`（7,485） | **改造衍生**：保留上游 emit/patch 原语，新增 ①拷贝构造补拷 `m_huawei_kti_calc_base`（修复华为内核 rc 路径 adrp 基址为 0）、②`emit_safe_bl`/`patch_jump` 返回值可检（汇编失败不再静默产出空字节）、③`_exit(EXIT_FAILURE)` 猝死出口改为 `handleError` 统一失败路径（保 C1 契约）、④`skip_pac_bti_at_func_start`/`find_all_aarch64_ret_offsets` 边界钳制。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
+| `engine/src/patch_base.cpp` | 10,196 | `21d7107132c89ab1c60d2eab65c94504f7313f7e38ccfed06037a80954ecb07e` | `patch_base.cpp`（7,485） | **改造衍生**：保留上游 emit/patch 原语，新增 ①拷贝构造补拷 `m_huawei_kti_calc_base`（修复华为内核 rc 路径 adrp 基址为 0）、②`emit_safe_bl`/`patch_jump` 返回值可检（汇编失败不再静默产出空字节）、③`_exit(EXIT_FAILURE)` 猝死出口改为 `handleError` 统一失败路径（保 C1 契约）、④`skip_pac_bti_at_func_start`/`find_all_aarch64_ret_offsets` 边界钳制。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
 | `engine/src/skroot_patch_main.cpp` | 148,685 | `0ce0330d3006435db0b9397090ca1a54d56b1c868eb8919b2261c58145aa710e` | `patch_kernel_root.cpp`（12,492） | **改造衍生**：保留上游核心修补与提权逻辑，新增命令行契约（`--in/--out/--key/--gen-key/--json/--workdir/--quiet`）、NDJSON 进度上报、退出码体系、确定性输出。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |
 | `engine/src/patch_kernel_root.h` | 4,647 | `4130c236d0418fe6ec081676ada1cf4b24e745de3ca6cad9d99d4009c8988305` | `patch_kernel_root.h`（2,630） | **改造衍生**：保留上游宏与数据结构定义，新增缓冲区边界守卫（`patch_ret_*` 读首指令前的 `start+4 <= size` 检查、`patch_data` 的 `start+buf_size <= size` 检查——修复畸形 kallsyms 输入下的越界读）。**上游部分仍属原作者保留所有权利**，本项目新增守卫部分属 AGPL-3.0。 |
 | `engine/src/patch_do_execve.cpp` | 11,186 | `a66e09afe08d3aed986f2c0c16297e5dab38585a7a1e6e07e734d9f2faf6982e` | `patch_do_execve.cpp`（6,067） | **改造衍生**：保留上游 hook 语义（filename 逐字节比对 + cred/seccomp 清除），新增 ①hook 候选版本带选（≥5.5 锁定 do_execveat_common 汇聚点、<5.5 锁定 __do_execve_file，size-max 降为兜底）②序言白名单（paciasp/pacibsp/bti/stp-pre，拒绝 PC-relative 首指令搬移）③`valid()` 前置短路（候选全空走 E202 而非 IF_EXIT exit(0) 伪成功）。**上游部分仍属原作者保留所有权利**，本项目新增部分属 AGPL-3.0。 |

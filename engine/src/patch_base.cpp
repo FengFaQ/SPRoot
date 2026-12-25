@@ -45,6 +45,12 @@ size_t PatchBase::patch_jump(size_t patch_addr, size_t jump_addr, std::vector<pa
 	aarch64_asm_ctx asm_ctx = init_aarch64_asm();
 	auto a = asm_ctx.assembler();
 	// ENG-4：检查 aarch64_asm_b 的返回值（±128MB/4 对齐守卫失败时它不 embed 任何字节）。
+	if ((patch_addr | jump_addr) & 3) return 0;
+	if (jump_addr >= patch_addr) {
+		if (jump_addr - patch_addr > 0x07fffffcu) return 0;
+	} else {
+		if (patch_addr - jump_addr > 0x08000000u) return 0;
+	}
 	if (!aarch64_asm_b(a, (int32_t)(jump_addr - patch_addr))) return 0;
 	std::vector<uint8_t> bytes = aarch64_asm_to_bytes(a);
 	if (bytes.size() == 0) return 0;
@@ -63,12 +69,7 @@ bool PatchBase::is_CURRENT_FROM_SP_EL0_THREAD_INFO() {
 	using namespace a64_find_mrs_register;
 	if (count_mrs_sp_el0() <= 5000) return false;
 
-	static bool last_result = false;
-	static bool inited = false;
-	static const void* owner = nullptr;
-	if (inited && owner == m_file_buf.data()) return last_result;
-	owner = m_file_buf.data();
-	inited = true;
+	if (m_cur_cache_owner == m_file_buf.data() && m_cur_cache_size == m_file_buf.size()) return m_cur_cache_value;
 
 	int thread_info_size_cnt = 0;
 	size_t max_size = m_file_buf.size() - 4;
@@ -93,9 +94,10 @@ bool PatchBase::is_CURRENT_FROM_SP_EL0_THREAD_INFO() {
 		}
 	}
 	float radio = (float)thread_info_size_cnt / (float)count_mrs_sp_el0();
-	last_result = radio >= 0.1f;
-	inited = true;
-	return last_result;
+	m_cur_cache_value = radio >= 0.1f;
+	m_cur_cache_owner = m_file_buf.data();
+	m_cur_cache_size = m_file_buf.size();
+	return m_cur_cache_value;
 }
 
 void PatchBase::emit_get_current(Assembler* a, GpX x) {
@@ -126,7 +128,8 @@ void PatchBase::emit_safe_bl(Assembler* a, size_t func_base_addr, size_t target)
 	// ENG-4：检查返回值——守卫失败时 aarch64_asm_bl_raw 不 embed 任何字节，继续
 	// 组装会生成"调用了不存在调用"的残缺 blob。失败时记入 errorHandler（
 	// assemble_aarch64 会因此返回空 → 上层统一失败路径），并 emit nop 占位维持形状。
-	if (!aarch64_asm_bl_raw(a, (int32_t)diff)) {
+	if (diff < -0x08000000ll || diff > 0x07ffffffll || (diff & 3) != 0 ||
+	    !aarch64_asm_bl_raw(a, (int32_t)diff)) {
 		if (auto* eh = a->errorHandler()) eh->handleError(kErrorInvalidState,
 		                                                  "bl_raw failed (range guard)",
 		                                                  a);
@@ -143,16 +146,15 @@ std::vector<uint8_t> PatchBase::assemble_aarch64(std::function<void(asmjit::a64:
 }
 
 int PatchBase::count_mrs_sp_el0() {
-	static int cnt = 0;
-	static const void* owner = nullptr;
-	if (owner == m_file_buf.data()) return cnt;
-	owner = m_file_buf.data();
-	cnt = 0;
+	if (m_mrs_cache_owner == m_file_buf.data() && m_mrs_cache_size == m_file_buf.size()) return m_mrs_cache_count;
+	m_mrs_cache_owner = m_file_buf.data();
+	m_mrs_cache_size = m_file_buf.size();
+	m_mrs_cache_count = 0;
 	for (auto x = 0; x < m_file_buf.size() - 4; x += 4) {
 		uint32_t insn = *(uint32_t*)&m_file_buf[x];
-		if (aarch64_insn_is_mrs_sp_el0(insn)) cnt++;
+		if (aarch64_insn_is_mrs_sp_el0(insn)) m_mrs_cache_count++;
 	}
-	return cnt;
+	return m_mrs_cache_count;
 }
 
 std::vector<size_t> PatchBase::find_all_aarch64_ret_offsets(size_t offset, size_t size) {
@@ -179,7 +181,7 @@ std::vector<size_t> PatchBase::find_all_aarch64_ret_offsets(size_t offset, size_
 
 uint32_t PatchBase::find_func_epilogue_offset(uint32_t func_start_off, uint32_t func_size) {
 	constexpr uint32_t kInsnSize = sizeof(uint32_t);
-	if (func_start_off + kInsnSize > m_file_buf.size()) return 0;
+	if ((uint64_t)func_start_off + kInsnSize > m_file_buf.size()) return 0;
 	uint32_t entry_insn = 0;
 	std::memcpy(&entry_insn, m_file_buf.data() + func_start_off, sizeof(entry_insn));
 	std::vector<std::vector<uint8_t>> vec_epilogue;
@@ -196,14 +198,15 @@ uint32_t PatchBase::find_func_epilogue_offset(uint32_t func_start_off, uint32_t 
 	} else {
 		vec_epilogue.emplace_back(assemble_aarch64([](asmjit::a64::Assembler* a) { a->ret(x30); }));
 	}
-	const uint32_t func_end_off = func_start_off + std::min<size_t>(func_size, m_file_buf.size() - func_start_off);
+	const uint64_t avail = std::min<uint64_t>(func_size, m_file_buf.size() - func_start_off);
+	const uint64_t func_end_off = (uint64_t)func_start_off + avail;
 	for (const auto& epilogue : vec_epilogue) {
-		if (epilogue.empty() || epilogue.size() > func_size || epilogue.size() % kInsnSize != 0) continue;
-		uint32_t pos = func_end_off - static_cast<uint32_t>(epilogue.size());
+		if (epilogue.empty() || epilogue.size() > avail || epilogue.size() % kInsnSize != 0) continue;
+		uint64_t pos = func_end_off - epilogue.size();
 		pos -= (pos - func_start_off) % kInsnSize;
 		while (true) {
 			if (std::memcmp(m_file_buf.data() + pos, epilogue.data(), epilogue.size()) == 0) return pos;
-			if (pos < func_start_off + kInsnSize) break;
+			if (pos < (uint64_t)func_start_off + kInsnSize) break;
 			pos -= kInsnSize;
 		}
 	}
