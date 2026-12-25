@@ -355,3 +355,9 @@
 
 - DaemonBootstrap 启动轮询由 startAttempts.coerceIn(1,6)*400ms 改为 coerceIn(8,12)*300ms：BootReceiver 只传 1 次时也至少等待约 2.4s（叠加自检耗时），避免分离守护仍在执行 service 脚本时被误判 FAILED 并提前 destroy 启动器。
 - `v2-stable` → `cae2d9d`（`run80-1181`）。
+
+
+## 第四十二轮修复（提交 1183）
+
+- ApdClient.rootExec 与 runDirect：读取线程 join 超时仍存活时，关闭进程 stdout/stderr 流并 interrupt 线程，再短暂 join，降低后代进程继承管道导致读线程/FD 长期残留；正常输出仍先完整 join，不截断结果。runDirect 同步设置 truncated 之外保持原行为。
+- `v2-stable` → `963d2a0`（`run81-1183`）。
