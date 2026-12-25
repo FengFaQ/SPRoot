@@ -71,7 +71,25 @@ object Exporter {
         val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val dir = File(downloads, SUB_DIR).apply { mkdirs() }
         val target = File(dir, displayName)
-        source.copyTo(target, overwrite = true)
+        val tmp = File(dir, ".${displayName}.${System.nanoTime()}.part")
+        try {
+            source.inputStream().use { input ->
+                java.io.FileOutputStream(tmp).use { out ->
+                    input.copyTo(out)
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            check(tmp.length() == source.length()) { "导出临时文件长度不符" }
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
         AppLog.info("Export", "产物已导出到 ${target.absolutePath}")
         return Exported(target.absolutePath, target.absolutePath, target.length())
     }

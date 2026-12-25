@@ -104,7 +104,8 @@ pub fn lgetfilecon<P: AsRef<Path>>(path: P) -> Result<String> {
             path.as_ref().display()
         )
     })?;
-    Ok(String::from_utf8_lossy(&con).to_string())
+    let end = con.iter().position(|&b| b == 0).unwrap_or(con.len());
+    Ok(String::from_utf8_lossy(&con[..end]).to_string())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -135,11 +136,19 @@ pub fn restore_syscon<P: AsRef<Path>>(dir: P) -> Result<()> {
 
 fn restore_syscon_if_unlabeled<P: AsRef<Path>>(dir: P) -> Result<()> {
     for dir_entry in WalkDir::new(dir).parallelism(Serial) {
-        if let Some(path) = dir_entry.ok().map(|dir_entry| dir_entry.path())
-            && let Result::Ok(con) = lgetfilecon(&path)
-            && (con == UNLABEL_CON || con.is_empty())
-        {
-            lsetfilecon(&path, SYSTEM_CON)?;
+        if let Some(path) = dir_entry.ok().map(|dir_entry| dir_entry.path()) {
+            let unlabeled = match lgetxattr_raw(&path, SELINUX_XATTR) {
+                Ok(con) => {
+                    let end = con.iter().position(|&b| b == 0).unwrap_or(con.len());
+                    let con = String::from_utf8_lossy(&con[..end]);
+                    con == UNLABEL_CON || con.is_empty()
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ENODATA) => true,
+                Err(_) => false,
+            };
+            if unlabeled {
+                lsetfilecon(&path, SYSTEM_CON)?;
+            }
         }
     }
     Ok(())
@@ -150,4 +159,3 @@ pub fn restorecon() -> Result<()> {
     restore_syscon_if_unlabeled(defs::MODULE_DIR)?;
     Ok(())
 }
-

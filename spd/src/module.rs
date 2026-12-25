@@ -754,6 +754,7 @@ pub fn prune_modules_bounded(deadline: Option<std::time::Instant>) -> Result<()>
         if let Err(e) = module_config::clear_module_configs(module_id) {
             warn!("Failed to clear configs for {module_id}: {e}");
         }
+        let _ = fs::remove_file(Path::new(defs::MODULE_STATE_DIR).join(format!("{module_id}.json")));
 
         if let Err(e) = remove_dir_all(module) {
             warn!("Failed to remove {}: {e}", module.display());
@@ -1401,9 +1402,6 @@ pub fn uninstall_module_json(id: &str) -> ! {
     {
         json_fail(EXIT_IO_FAILED, Some(id), &format!("{e:#}"));
     }
-    let _ = module_config::clear_module_configs(id);
-    let _ = fs::remove_file(Path::new(defs::MODULE_STATE_DIR).join(format!("{id}.json")));
-
     json_emit(
         0,
         merge_avb_audit(serde_json::json!({
