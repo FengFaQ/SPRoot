@@ -349,3 +349,9 @@
 - ApdClient.Result 新增 truncated；rootExec 的 stdout/stderr 读线程在超过 outputLineLimit 时置位。
 - AuthRepository.list 与 ModuleRepository.list 遇到 truncated 直接返回失败，不再把被截断的 JSON 前缀当作有效部分列表（防止授权/模块静默缺失）。
 - `v2-stable` → `302bec4`（`run79-1179`）。
+
+
+## 第四十一轮修复（提交 1181）
+
+- DaemonBootstrap 启动轮询由 startAttempts.coerceIn(1,6)*400ms 改为 coerceIn(8,12)*300ms：BootReceiver 只传 1 次时也至少等待约 2.4s（叠加自检耗时），避免分离守护仍在执行 service 脚本时被误判 FAILED 并提前 destroy 启动器。
+- `v2-stable` → `cae2d9d`（`run80-1181`）。
