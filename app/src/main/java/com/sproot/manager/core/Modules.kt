@@ -98,6 +98,9 @@ object ModuleRepository {
             AppLog.error(TAG, "$message；stdout=${stdout.take(500)}")
             return ModulesResult.failure(result.exitCode, message, stdout, result.stderr, "读取列表")
         }
+        if (result.truncated) {
+            return ModulesResult.failure(0, "apd module list 输出超过捕获上限被截断，拒绝把不完整列表当作有效结果", stdout, result.stderr, "读取列表")
+        }
         val parsed = MiniJson.arrayOfObjects(stdout).map { ModuleInfo.fromMap(it) }
         if (parsed.isEmpty()) {
             val looksEmpty = stdout.trim().isEmpty() || stdout.contains("[]")

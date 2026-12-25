@@ -28,6 +28,7 @@ object ApdClient {
         val stderr: String,
         val timedOut: Boolean,
         val argv: List<String>,
+        val truncated: Boolean = false,
     ) {
         val ok: Boolean get() = exitCode == EXIT_OK && !timedOut
 
@@ -114,6 +115,7 @@ object ApdClient {
                 }
                 val stdout = StringBuffer()
                 val stderr = StringBuffer()
+                val truncated = java.util.concurrent.atomic.AtomicBoolean(false)
                 val reader = Thread {
                     runCatching {
                         process.inputStream.bufferedReader().useLines { seq ->
@@ -123,6 +125,8 @@ object ApdClient {
                                     stdout.append(line).append('\n')
                                     AppLog.debug(TAG, "stdout| $line")
                                     captured++
+                                } else {
+                                    truncated.set(true)
                                 }
                             }
                         }
@@ -137,6 +141,8 @@ object ApdClient {
                                     stderr.append(line).append('\n')
                                     AppLog.warn(TAG, "stderr| $line")
                                     captured++
+                                } else {
+                                    truncated.set(true)
                                 }
                             }
                         }
@@ -166,6 +172,7 @@ object ApdClient {
                     stderr = stderr.toString(),
                     timedOut = !finished,
                     argv = argv,
+                    truncated = truncated.get(),
                 )
             } finally {
                 if (keyFile != null && !keyFile.delete()) {

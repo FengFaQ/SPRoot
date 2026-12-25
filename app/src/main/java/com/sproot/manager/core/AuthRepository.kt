@@ -118,6 +118,9 @@ object AuthRepository {
         if (!result.ok) {
             return ListResult(false, explain(context, result), emptyList(), rawOf(result))
         }
+        if (result.truncated) {
+            return ListResult(false, "apd auth list 输出超过捕获上限被截断，拒绝把不完整列表当作有效结果", emptyList(), result.stdout)
+        }
         val rows = parseObjectArray(result.stdout)
         if (rows.isEmpty() && result.stdout.trim().let { it.isNotEmpty() && it != "[]" }) {
             return ListResult(
