@@ -316,3 +316,13 @@
 
 - Lua 模块加载器不再把各模块目录追加进 package.cpath（loadlib 已移除），并删除不再使用的 module::* 导入；进一步减少原生库搜索面。
 - `v2-stable` → `d63e811`（`run72-1165`）。
+
+
+## 第三十七轮深度审查修复（提交 1167–1172）
+
+- 管理器 DirectInstaller：回读临时文件名改用 UUID，避免 /data/local/tmp 固定名被预置符号链接/文件；增加进程级 AtomicBoolean 单飞，防止退出修补页后重入并发写 boot；回读 dd/truncate/sha256sum 未执行或失败时不再保存 FLASHED_PENDING_REBOOT 或返回成功（fail-closed）。
+- 管理器 Modules：uninstall 传 --json 解析状态；UI 卸载失败设置 actionMsg 并 Toast。
+- spd：selftest 子系统允许 restarting 作为恢复中（非 critical），gave_up/未知/not_started 仍失败；undeploy --keep-modules 保留 /data/adb/ap/module_configs，仅删 WORKING_DIR 下其它条目。
+- 引擎 PatchBase：缓存改为实例成员并含 buffer size，消除 static 跨镜像假命中与竞态；find_func_epilogue_offset 用 64 位做边界/结束地址，防 u32 溢出；patch_jump 在截断前做 int64 ±128MB/4 对齐校验；emit_safe_bl 同样先校验 int64 范围。
+- `v2-stable` → `9f2c610`（`run75-1171`）。
+- 尚未修：rc virtualize 256B 路径 NUL、restore 槽指令 PC 相对校验、copy_to_user 返回值、正向 aarch64_asm_adr_x、rc cave 失败不重试；spd 安装/卸载跨进程互斥、JSON 卸载提前清配置、SKIPUNZIP/META-INF、restorecon NUL/ENODATA、module_state 提交顺序、auth_log 跨进程锁；管理器 Exporter legacy 半截文件、rootExec 后代持管道线程、输出行截断 JSON。
