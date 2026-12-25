@@ -367,3 +367,11 @@
 
 - DirectInstaller：写入前先把产物复制到应用 cacheDir 下 UUID 命名的不可变快照（flush+fsync），校验快照长度等于开始读取时的源长度；容量判断、sha256 期望值、root dd if= 与回读 truncate 长度全部基于同一快照，不再对可能被替换/增长的源路径分两次读取。finally 删除快照。
 - `v2-stable` → `aa1dbff`（`run82-1185`）。
+
+
+## 第四十四轮引擎修复（提交 1187–1191）
+
+- PatchBase 新增 hook_insn_relocatable(addr)：读实际 hook 点/restore 槽指令，若为 branch/ret/br/blr/cbz/ldr-literal/adr/adrp/prfm-literal 等 PC 相对指令则拒绝搬运。
+- filldir64 root_key_guide/core、compat_filldir root_key_guide/core、audit_log_start 与 rc virtualize openat hook 在组装前调用该检查；失败返回0/不启用，由管线统一 fatal/禁用，不再把 PC 相对指令搬到 cave 错误执行。
+- do_execve 也尝试加入同检查，但 engine CI 的 --self-test-doexecve 未输出 DXRESULT 失败；已回退 do_execve 该检查，保留其余 hook 检查。1187/1188 为失败尝试，1189 回退后 engine workflow `51705709486` 成功。do_execve 的 restore 槽 PC 相对校验仍待查清自检失败原因后补回。
+- `v2-stable` → `3b68a90`（`run83-1190`）。
