@@ -180,7 +180,20 @@ pub fn undeploy(keep_modules: bool) -> Result<()> {
         rm!(defs::MODULE_UPDATE_DIR);
         rm!(defs::METAMODULE_DIR);
     }
-    rm!(defs::WORKING_DIR);
+    if keep_modules {
+        if let Ok(entries) = fs::read_dir(defs::WORKING_DIR) {
+            let keep_cfg = Path::new(defs::MODULE_CONFIG_DIR);
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path == keep_cfg {
+                    continue;
+                }
+                rm!(path);
+            }
+        }
+    } else {
+        rm!(defs::WORKING_DIR);
+    }
 
     rm!(defs::DAEMON_PATH);
 

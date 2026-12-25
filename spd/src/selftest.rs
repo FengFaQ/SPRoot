@@ -834,7 +834,8 @@ pub fn run(json: bool) -> Result<()> {
                     match state {
                         "gave_up" => down.push(name.to_string()),
                         "restarting" => restarting.push(name.to_string()),
-                        _ => {}
+                        "running" => {}
+                        other => down.push(format!("{name}({other})")),
                     }
                 }
                 let pid = v.get("pid").and_then(|x| x.as_u64());
@@ -877,7 +878,7 @@ pub fn run(json: bool) -> Result<()> {
                         "daemon_subsystems",
                         format!("unknown — {detail} carries no `subsystems` array. NOT a pass."),
                     )
-                } else if items.iter().all(|it| it.get("state").and_then(|x| x.as_str()) == Some("running")) {
+                } else if items.iter().all(|it| matches!(it.get("state").and_then(|x| x.as_str()), Some("running") | Some("restarting"))) {
                     Check::new(
                         "daemon_subsystems",
                         true,
