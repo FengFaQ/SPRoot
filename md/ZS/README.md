@@ -334,3 +334,11 @@
 - spd module uninstall --json 不再提前 clear_module_configs/删 module_state；配置清理与 module_state 删除延后到 prune 真正删除模块时执行，undo-uninstall 可恢复配置。
 - restorecon：lgetfilecon 截断到首个 NUL；restore_syscon_if_unlabeled 直接读原始 xattr，去尾 NUL 后比较，ENODATA 视为未标注并 lsetfilecon。
 - `v2-stable` → `5e05d65`（`run77-1174`）。
+
+
+## 第三十九轮引擎 rc 修复（提交 1176–1177）
+
+- rc virtualize：strncpy_from_user 返回值达到 PATH_BUF_MAX_COPY（可能未写 NUL）时放弃匹配，避免 strcmp 栈越界读；copy_to_user 返回值非 0 时不再继续；weave 首个 cave 的 build_blob 失败改为记录原因并尝试后续 cave，全部失败时报告 blob generation failed。
+- aarch64_asm_adr_x 正向偏移修正：adr 后仅 embed size-4 字节再 bind label，立即数不再多 4；正向 size<4 直接失败。
+- `v2-stable` → `860c958`（`run78-1177`）。
+- 尚未修：restore 槽实际指令 PC 相对性白名单、其他直接调用 aarch64_asm_b 未做 int64 范围校验（do_execve/filldir/audit/rc 尾跳）、rc copy_to_user 部分写回滚。
