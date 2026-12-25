@@ -91,11 +91,6 @@ void PatchDoExecve::init_do_execve_param(const KernelSymbolOffset& sym) {
 	}
 	set_execve_param(best);
 	m_doexecve_reg_param.do_execve_addr = skip_pac_bti_at_func_start(m_doexecve_reg_param.do_execve_addr);
-	if (m_doexecve_reg_param.do_execve_addr && !hook_insn_relocatable(m_doexecve_reg_param.do_execve_addr)) {
-		if (g_patch_abort_reason.empty()) g_patch_abort_reason = "execve hook instruction is PC-relative and cannot be relocated";
-		m_do_execve_valid = false;
-		return;
-	}
 	// R1：候选全空（或全部被序言白名单拒绝）→ valid=false，patch_do_execve 前置短路，
 	// 管线报 E202 而不是 IF_EXIT exit(0) 伪成功。
 	// ★ 真机 bootloop 根因修复（2026-11-14）：此处**不得**再次调用 set_execve_param(best)——
