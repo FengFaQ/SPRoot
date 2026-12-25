@@ -4,6 +4,7 @@ import android.content.Context
 
 object DirectInstaller {
     private const val BUSYBOX = "/data/adb/ap/bin/busybox"
+    private val installing = java.util.concurrent.atomic.AtomicBoolean(false)
     data class Outcome(val ok: Boolean, val message: String)
 
     fun hasRoot(context: Context, superKey: String): Boolean = runCatching {
@@ -17,6 +18,17 @@ object DirectInstaller {
     }.getOrDefault(false)
 
     fun install(context: Context, superKey: String, imagePath: String): Outcome {
+        if (!installing.compareAndSet(false, true)) {
+            return Outcome(false, "已有直接安装正在进行，请等待当前写入完成")
+        }
+        try {
+            return installLocked(context, superKey, imagePath)
+        } finally {
+            installing.set(false)
+        }
+    }
+
+    private fun installLocked(context: Context, superKey: String, imagePath: String): Outcome {
         val image = java.io.File(imagePath)
         if (!image.isFile || image.length() <= 0L) return Outcome(false, "修补产物不存在，无法直接安装")
         if (!hasRoot(context, superKey)) return Outcome(false, "未获得 root，无法直接安装")
@@ -82,6 +94,7 @@ object DirectInstaller {
             }
         } else {
             AppLog.warn("DirectInstall", "回读校验未能执行：${hash.describe()}")
+            return Outcome(false, "已尝试写入 $target，但回读校验未能执行（${hash.describe()}），无法确认写入完整；请勿直接重启，先核对或用 fastboot 重刷")
         }
         InstallState.save(
             context,

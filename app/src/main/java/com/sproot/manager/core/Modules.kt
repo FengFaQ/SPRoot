@@ -182,7 +182,7 @@ object ModuleRepository {
     }
 
     fun uninstall(context: android.content.Context, superKey: String, moduleId: String): ModulesResult {
-        val result = run(context, superKey, listOf("module", "uninstall", moduleId), timeoutSec = 120)
+        val result = run(context, superKey, listOf("module", "uninstall", moduleId, "--json"), timeoutSec = 120)
         val obj = MiniJson.objectOf(result.stdout)
         val ok = !result.timedOut && result.exitCode == ApdClient.EXIT_OK && obj["ok"]?.toBooleanStrictOrNull() != false
         AppLog.info(TAG, "module uninstall $moduleId → exit=${result.exitCode} ${result.describe()}")

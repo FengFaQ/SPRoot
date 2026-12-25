@@ -388,6 +388,8 @@ fun ModulePager(
                             refresh()
                         } else {
                             AppLog.error("Modules", r.message)
+                            actionMsg = "卸载失败：${r.message}"
+                            showToast(appContext, actionMsg ?: "")
                         }
                     }.start()
                 }
