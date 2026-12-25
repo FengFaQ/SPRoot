@@ -159,8 +159,14 @@ object ApdClient {
                 }
                 runCatching { reader.join(2000) }
                 runCatching { errReader.join(2000) }
-                runCatching { process.inputStream.close() }
-                runCatching { process.errorStream.close() }
+                if (reader.isAlive || errReader.isAlive) {
+                    runCatching { process.inputStream.close() }
+                    runCatching { process.errorStream.close() }
+                    if (reader.isAlive) reader.interrupt()
+                    if (errReader.isAlive) errReader.interrupt()
+                    runCatching { reader.join(300) }
+                    runCatching { errReader.join(300) }
+                }
                 val exit = if (finished) runCatching { process.exitValue() }.getOrDefault(EXIT_FAIL)
                 else EXIT_TIMEOUT
                 if (exit != EXIT_OK) {
@@ -292,6 +298,14 @@ object ApdClient {
             }
             runCatching { t1.join(2000) }
             runCatching { t2.join(2000) }
+            if (t1.isAlive || t2.isAlive) {
+                runCatching { process.inputStream.close() }
+                runCatching { process.errorStream.close() }
+                if (t1.isAlive) t1.interrupt()
+                if (t2.isAlive) t2.interrupt()
+                runCatching { t1.join(300) }
+                runCatching { t2.join(300) }
+            }
             Result(
                 exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(EXIT_FAIL) else EXIT_TIMEOUT,
                 stdout = stdout.toString(),
