@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <iostream>
 #include <map>
 #include <vector>
@@ -181,10 +181,11 @@ bool aarch64_asm_adr_x(Assembler* a, GpX x, int32_t adr_value) {
 	if (!a2) return false;
 	Label label_start = a2->newLabel();
 	const int32_t size = std::abs(adr_value);
+	if (adr_value > 0 && size < 4) return false;
 	std::vector<uint8_t> filler(static_cast<size_t>(size), 0x00);
 	if (adr_value > 0) {
 		a2->adr(x, label_start);
-		if (size) a2->embed(filler.data(), filler.size());
+		if (size > 4) a2->embed(filler.data(), static_cast<size_t>(size - 4));
 		a2->bind(label_start);
 		a2->nop();
 	} else {

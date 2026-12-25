@@ -288,6 +288,8 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		emit_safe_bl(a, blob_base, sym_strncpy);
 		a->cmp(x0, Imm(0));
 		a->b(CondCode::kLT, label_ret);      // 拷贝失败（负 errno / 缺页）→ 不处理
+		a->cmp(x0, Imm(static_cast<int64_t>(PATH_BUF_MAX_COPY)));
+		a->b(CondCode::kGE, label_ret);      // 达到上限时 strncpy_from_user 不写 NUL → 放弃，避免 strcmp 越界
 
 		// ---- 与 2 条原 rc 路径比对 ----
 		aarch64_asm_adr_x(a, x0, static_cast<int32_t>(layout.off_orig[0]) - static_cast<int32_t>(a->offset()));
@@ -388,6 +390,7 @@ std::vector<uint8_t> PatchRcVirtualize::build_blob(size_t blob_base, size_t hook
 		aarch64_asm_adr_x(a, x1, static_cast<int32_t>(layout.off_replace) - static_cast<int32_t>(a->offset()));
 		a->mov(x2, Imm(static_cast<int64_t>(strlen(RC_VIRT_REPLACE_PATH) + 1)));
 		emit_safe_bl(a, blob_base, sym_copy_to_user);
+		a->cbnz(x0, label_ret);              // copy_to_user 返回未写字节数；非 0 不继续
 
 		// ---- 恢复并跳回 ----
 		a->bind(label_ret);
@@ -414,12 +417,17 @@ bool PatchRcVirtualize::weave(size_t cred_offset, size_t cred_uid_offset, const 
 	out_info = info;
 	RcVirtInfo cand = info;
 	const size_t hook_addr = skip_pac_bti_at_func_start(static_cast<uint32_t>(m_sym.openat_sys.offset));
+	bool any_blob_failed = false;
 	for (const auto& cave : info.caves) {
 		size_t restore_off = 0;
 		bool blob_ok = false;
 		std::vector<uint8_t> blob = build_blob(cave.offset, hook_addr, cred_offset, cred_uid_offset,
 		                                       restore_off, &blob_ok);
-		if (!blob_ok || blob.empty()) { cand.reason = "blob generation failed"; out_info = cand; return false; }
+		if (!blob_ok || blob.empty()) {
+			any_blob_failed = true;
+			cand.reason = "blob generation failed";
+			continue;
+		}
 		if (blob.size() > cave.size) continue;   // 洞放不下 → 试下一个
 		// ENG-1 防线（weave 侧兜底断言）：落位前确认 cave 与 vec_out 已占用的每个
 		// [write_addr, write_addr+len) 都不相交。precheck 的洞扫描已排除，这里是
@@ -455,7 +463,7 @@ bool PatchRcVirtualize::weave(size_t cred_offset, size_t cred_uid_offset, const 
 		          << std::dec << std::endl;
 		return true;
 	}
-	cand.reason = "no cave large enough for generated blob";
+	cand.reason = any_blob_failed ? "blob generation failed for candidate cave(s)" : "no cave large enough for generated blob";
 	out_info = cand;
 	return false;
 }
