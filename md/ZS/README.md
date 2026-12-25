@@ -361,3 +361,9 @@
 
 - ApdClient.rootExec 与 runDirect：读取线程 join 超时仍存活时，关闭进程 stdout/stderr 流并 interrupt 线程，再短暂 join，降低后代进程继承管道导致读线程/FD 长期残留；正常输出仍先完整 join，不截断结果。runDirect 同步设置 truncated 之外保持原行为。
 - `v2-stable` → `963d2a0`（`run81-1183`）。
+
+
+## 第四十三轮修复（提交 1185）
+
+- DirectInstaller：写入前先把产物复制到应用 cacheDir 下 UUID 命名的不可变快照（flush+fsync），校验快照长度等于开始读取时的源长度；容量判断、sha256 期望值、root dd if= 与回读 truncate 长度全部基于同一快照，不再对可能被替换/增长的源路径分两次读取。finally 删除快照。
+- `v2-stable` → `aa1dbff`（`run82-1185`）。
