@@ -61,7 +61,8 @@ object DirectInstaller {
                     "请立即重试，或用 fastboot 刷回原厂 boot 镜像后再重启",
             )
         }
-        val verifyFile = "/data/local/tmp/sproot-verify.bin"
+        // 不可预测的临时名，避免 /data/local/tmp 下被预先放置同名文件/符号链接导致 root dd 覆盖任意文件。
+        val verifyFile = "/data/local/tmp/sproot-verify-${java.util.UUID.randomUUID()}.bin"
         val blocks = (image.length() + 4095) / 4096
         val copy = ApdClient.rootExec(
             context, superKey, listOf(BUSYBOX, "dd", "if=$target", "of=$verifyFile", "bs=4096", "count=$blocks"), timeoutSec = 120,
