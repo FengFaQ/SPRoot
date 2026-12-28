@@ -4,7 +4,7 @@ use crate::{
 };
 #[cfg(target_os = "android")]
 use android_logger::Config;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 #[cfg(target_os = "android")]
 use log::LevelFilter;
@@ -50,6 +50,10 @@ enum Commands {
 
     /// Trigger `boot-complete` event
     BootCompleted,
+
+    /// Start SPRoot after an external temporary-root handoff (no KernelPatch module)
+    #[command(alias = "late-load", hide = true)]
+    SprootHandoff,
 
     /// Start uid listener for synchronizing root list (manual/debug; the
     /// resident daemon hosts its own one)
@@ -403,6 +407,8 @@ pub fn run() -> Result<()> {
 
         Commands::UidListener => event::start_uid_listener(),
 
+        Commands::SprootHandoff => run_sproot_handoff(),
+
         Commands::Daemon { selftest, detach } => {
             if selftest {
                 selftest::run(false)
@@ -582,6 +588,37 @@ pub fn run() -> Result<()> {
         log::error!("Error: {:?}", e);
     }
     result
+}
+
+fn run_sproot_handoff() -> Result<()> {
+    ensure!(supercall::is_root(), "sproot-handoff requires temporary root");
+    let deployed = PathBuf::from(defs::DAEMON_PATH).is_file()
+        && !deploy::deploy_is_incomplete()
+        && deploy::read_state().is_some();
+    let key = match secret::read_key_file(&PathBuf::from(defs::SPROOT_KEY_FILE)) {
+        Some(key) => key,
+        None => {
+            if deployed {
+                anyhow::bail!("sproot-handoff: deployed key is missing or unreadable");
+            }
+            if PathBuf::from(defs::SPROOT_KEY_FILE).exists() {
+                anyhow::bail!("sproot-handoff: existing key is invalid; refusing to overwrite it");
+            }
+            secret::SecretKey::new(defs::SPROOT_HANDOFF_COMPAT_TOKEN)
+        }
+    };
+    if !deployed {
+        let source = std::env::current_exe()
+            .context("cannot resolve SPRoot AP binary")?
+            .parent()
+            .map(PathBuf::from);
+        eprintln!("[sproot-handoff] SPRoot not fully deployed; deploying from {:?}", source);
+        deploy::deploy_with_key(source, &key)?;
+    }
+    daemon::run_detached(Some(key))?;
+    println!("[sproot-handoff] daemon startup acknowledged by detached launcher");
+    println!("sproot-handoff: no KernelPatch module is used; kernel boot-img patch owns root");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -807,4 +844,17 @@ fn print_version(json: bool) -> Result<()> {
     });
     println!("{}", serde_json::to_string_pretty(&payload)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_accepts_canonical_name_and_hidden_late_load_alias() {
+        for name in ["sproot-handoff", "late-load"] {
+            let args = Args::try_parse_from(["apd", name]).expect("handoff command must parse");
+            assert!(matches!(args.command, Commands::SprootHandoff));
+        }
+    }
 }

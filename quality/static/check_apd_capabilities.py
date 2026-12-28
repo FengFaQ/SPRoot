@@ -72,6 +72,7 @@ CLI_CONTRACT: dict[str, str] = {
     "services": "Trigger `service` event",
     "boot-completed": "Trigger `boot-complete` event",
     "uid-listener": "Start uid listener for synchronizing root list",
+    "sproot-handoff": "Start SPRoot after an external temporary-root handoff",
     "daemon": "Resident daemon (init only)",
     "deploy": "First-install deployment",
     "undeploy": "Reverse of deploy: remove AP, hidden su, key and private state",
@@ -344,6 +345,9 @@ def self_test() -> int:
     chunks = [c for c in _good_chunks() if c != CLI_CONTRACT["undeploy"].encode()]
     expect_fail("subcommand-undeploy-removed", _fake_elf(*chunks), "cli:undeploy")
 
+    chunks = [c for c in _good_chunks() if c != CLI_CONTRACT["sproot-handoff"].encode()]
+    expect_fail("subcommand-handoff-removed", _fake_elf(*chunks), "cli:sproot-handoff")
+
     collapsed = [
         c if c not in (b"avb_no_footer", b"avb_unobservable") else b"XXX"
         for c in _good_chunks()
@@ -373,7 +377,7 @@ def self_test() -> int:
         print("RESULT: SELF-TEST FAILED（存在永远 PASS 的断言）")
         return 1
     print()
-    print("RESULT: SELF-TEST PASS（正样本全绿、6 个坏样本各自在预期断言上变红）")
+    print("RESULT: SELF-TEST PASS（正样本全绿、7 个坏样本各自在预期断言上变红）")
     return 0
 
 

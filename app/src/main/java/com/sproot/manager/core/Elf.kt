@@ -46,23 +46,82 @@ object Elf {
         else -> "e_machine=$machine"
     }
 
+    private val RECOMPRESS_FORMATS = setOf(
+        "gzip", "lz4", "lz4_legacy", "lz4_lg", "lzma", "xz", "bzip2",
+    )
+
     fun compressionFormat(file: File): String? = runCatching {
+        val len = file.length()
+        if (len < 4L) return null
+        val headLen = minOf(len, 64L).toInt()
+        val buf = ByteArray(headLen)
         RandomAccessFile(file, "r").use { raf ->
-            val buf = ByteArray(8)
-            if (raf.read(buf) < 4) return null
-            fun b(i: Int) = buf[i].toInt() and 0xFF
+            raf.readFully(buf)
+            fun u32le(off: Int): Long = (buf[off].toLong() and 0xFF) or
+                ((buf[off + 1].toLong() and 0xFF) shl 8) or
+                ((buf[off + 2].toLong() and 0xFF) shl 16) or
+                ((buf[off + 3].toLong() and 0xFF) shl 24)
+            val magic = u32le(0)
             when {
-                b(0) == 0x1F && b(1) == 0x8B -> "gzip"
-                b(0) == 0x04 && b(1) == 0x22 && b(2) == 0x4D && b(3) == 0x18 -> "lz4"
-                b(0) == 0x02 && b(1) == 0x21 && b(2) == 0x4C && b(3) == 0x18 -> "lz4_legacy"
-                b(0) == 0x28 && b(1) == 0xB5 && b(2) == 0x2F && b(3) == 0xFD -> "zstd"
-                b(0) == 0xFD && b(1) == 0x37 && b(2) == 0x7A && b(3) == 0x58 -> "xz"
-                b(0) == 0x42 && b(1) == 0x5A && b(2) == 0x68 -> "bzip2"
-                b(0) == 0x89 && b(1) == 0x4C && b(2) == 0x5A && b(3) == 0x4F -> "lzop"
-                else -> null
+                (buf[0].toInt() and 0xFF) == 0x1F && (buf[1].toInt() and 0xFF) == 0x8B -> return "gzip"
+                magic == 0x184D2204L -> return "lz4"
+                magic == 0x184C2102L -> return if (isLz4Lg(file)) "lz4_lg" else "lz4_legacy"
+                (buf[0].toInt() and 0xFF) == 0x28 && (buf[1].toInt() and 0xFF) == 0xB5 &&
+                    (buf[2].toInt() and 0xFF) == 0x2F && (buf[3].toInt() and 0xFF) == 0xFD -> return "zstd"
+                (buf[0].toInt() and 0xFF) == 0xFD && (buf[1].toInt() and 0xFF) == 0x37 &&
+                    (buf[2].toInt() and 0xFF) == 0x7A && (buf[3].toInt() and 0xFF) == 0x58 -> return "xz"
+                (buf[0].toInt() and 0xFF) == 0x42 && (buf[1].toInt() and 0xFF) == 0x5A &&
+                    (buf[2].toInt() and 0xFF) == 0x68 -> return "bzip2"
+                (buf[0].toInt() and 0xFF) == 0x89 && (buf[1].toInt() and 0xFF) == 0x4C &&
+                    (buf[2].toInt() and 0xFF) == 0x5A && (buf[3].toInt() and 0xFF) == 0x4F -> return "lzop"
             }
+            if (len >= 13L && isLzmaAloneHeader(buf)) "lzma" else null
         }
     }.getOrNull()
+
+    fun canRecompress(format: String?): Boolean = format == null || format in RECOMPRESS_FORMATS
+
+    fun isRawArm64Image(file: File): Boolean = runCatching {
+        if (file.length() < 64L) return false
+        val magic = ByteArray(4)
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(0x38)
+            raf.readFully(magic)
+        }
+        magic[0] == 'A'.code.toByte() && magic[1] == 'R'.code.toByte() &&
+            magic[2] == 'M'.code.toByte() && magic[3] == 0x64.toByte()
+    }.getOrDefault(false)
+
+    private fun isLzmaAloneHeader(buf: ByteArray): Boolean {
+        if (buf.size <= 13 || buf[0] != 0x5D.toByte()) return false
+        val dict = (buf[1].toLong() and 0xFF) or
+            ((buf[2].toLong() and 0xFF) shl 8) or
+            ((buf[3].toLong() and 0xFF) shl 16) or
+            ((buf[4].toLong() and 0xFF) shl 24)
+        if (dict == 0L || (dict and (dict - 1L)) != 0L) return false
+        for (i in 5 until 13) if (buf[i] != 0xFF.toByte()) return false
+        return true
+    }
+
+    private fun isLz4Lg(file: File): Boolean = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val limit = file.length()
+            var pos = 4L
+            val word = ByteArray(4)
+            while (pos + 4L <= limit) {
+                raf.seek(pos)
+                raf.readFully(word)
+                pos += 4L
+                val blockSize = (word[0].toLong() and 0xFF) or
+                    ((word[1].toLong() and 0xFF) shl 8) or
+                    ((word[2].toLong() and 0xFF) shl 16) or
+                    ((word[3].toLong() and 0xFF) shl 24)
+                if (pos + blockSize > limit) return true
+                pos += blockSize
+            }
+            false
+        }
+    }.getOrDefault(false)
 
     fun isAndroidBootImage(file: File): Boolean = runCatching {
         RandomAccessFile(file, "r").use { raf ->

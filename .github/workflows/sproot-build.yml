@@ -20,6 +20,7 @@ on:
       - '.github/workflows/sproot-build.yml'
       - 'quality/static/check_rc_template.py'
       - 'quality/static/check_apk_payload.py'
+      - 'app/src/test/**'
       - 'app/native.lock.json'
   workflow_dispatch:
     inputs:
@@ -46,6 +47,9 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" || true
           echo "--- installed ---"
           ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" || true
+      - name: Test in-place boot kernel backfill
+        run: ./gradlew :app:testDebugUnitTest --tests "com.sproot.manager.core.BootBackfillTest" --tests "com.sproot.manager.core.ElfCompressionTest" --console=plain
+
       - name: Fetch pinned native libs (app/native.lock.json, reproducible)
         env:
           GH_TOKEN: ${{ github.token }}

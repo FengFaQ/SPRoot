@@ -144,7 +144,6 @@ object PatchPipeline {
         var initBootSha: String? = null
         var initBootBytesOut = 0L
         var initBootRcInjected = false
-        var bootRcInjected = false
         var rcTarget = "boot"
         val initBootUriString = state.value.initBootSourceUri
 
@@ -190,9 +189,25 @@ object PatchPipeline {
                 finishFailure("镜像校验未通过", inputCap.detail, null)
                 return
             }
+            val layoutResult = BootBackfill.parseLayout(bootImg)
+            val bootLayout = layoutResult.layout
+            if (bootLayout == null) {
+                finishFailure(
+                    "boot.img 布局不受原地回填支持",
+                    (layoutResult.error ?: "无法解析 boot header") +
+                        "\n原地回填只支持 boot header v3/v4、page_size=4096，并保持输入镜像除 kernel 段外的所有字节（含 AVB footer/vbmeta）不变。",
+                    "AVB-LAYOUT",
+                )
+                return
+            }
+            AppLog.info(
+                TAG,
+                "boot 布局：header_version=${bootLayout.version} page_size=${bootLayout.pageSize} " +
+                    "kernel_offset=${bootLayout.kernelOffset} kernel_size=${bootLayout.kernelSize}",
+            )
 
-            stage(PatchStage.UNPACK, 12f, "magiskboot unpack")
-            val unpack = MagiskBoot.exec(context, listOf("unpack", "boot.img"), workDir!!) { line ->
+            stage(PatchStage.UNPACK, 12f, "magiskboot unpack -n")
+            val unpack = MagiskBoot.exec(context, listOf("unpack", "-n", "boot.img"), workDir!!) { line ->
                 AppLog.debug("magiskboot", line)
             }
             if (unpack.timedOut) {
@@ -203,7 +218,7 @@ object PatchPipeline {
                 finishFailure(
                     "解包失败（magiskboot exit=${unpack.exitCode}）",
                     buildString {
-                        append("命令：magiskboot unpack boot.img\n工作目录：${workDir!!.absolutePath}\n")
+                        append("命令：magiskboot unpack -n boot.img\n工作目录：${workDir!!.absolutePath}\n")
                         append("完整输出：\n")
                         append(unpack.lines.joinToString("\n").ifBlank { "<无输出>" })
                         append("\n\n提示：常见原因是镜像不是标准 boot.img（可能是 vendor_boot / init_boot），")
@@ -230,8 +245,34 @@ object PatchPipeline {
             kernel.copyTo(kernelOrig, overwrite = true)
             val origSha = sha256(kernelOrig)
             AppLog.info(TAG, "kernel.orig 备份完成 sha256=$origSha（repack 模板基准）")
+            if (bootLayout.kernelOffset < 0L || bootLayout.kernelSize <= 0L) {
+                finishFailure("boot kernel 布局非法", "kernel_offset=${bootLayout.kernelOffset} kernel_size=${bootLayout.kernelSize}", "AVB-LAYOUT")
+                return
+            }
+            val kernelOrigSize = kernelOrig.length()
+            val dtbFile = File(workDir, "kernel_dtb")
+            val dtbSize = if (dtbFile.isFile) dtbFile.length() else 0L
+            if (kernelOrigSize + dtbSize != bootLayout.kernelSize) {
+                finishFailure(
+                    "kernel 段长度与 boot header 不一致（无法原地回填）",
+                    "boot header kernel_size=${bootLayout.kernelSize} B；magiskboot unpack -n 产出 " +
+                        "kernel=$kernelOrigSize B" + (if (dtbSize > 0L) " + kernel_dtb=$dtbSize B" else "") + "。" +
+                        "只有 kernel 段（含附着的 kernel_dtb）与 header 严格等长时，才能只改内核字节并保留 AVB footer/vbmeta；已中止，未导出。",
+                    "AVB-LAYOUT",
+                )
+                return
+            }
 
             val compression = Elf.compressionFormat(kernelOrig)
+            if (!Elf.canRecompress(compression)) {
+                finishFailure(
+                    "内核压缩格式不支持原地回压（$compression）",
+                    "magiskboot 没有该格式的回压编码器，无法在不改变 ramdisk/vbmeta 偏移的前提下写回；" +
+                        "已在内核修补前中止，未导出。",
+                    "AVB-LAYOUT",
+                )
+                return
+            }
             val kernelRaw: File
             if (compression != null) {
                 stage(PatchStage.DECOMPRESS, 30f, "内核仍为 $compression 压缩，调用 magiskboot decompress")
@@ -252,9 +293,18 @@ object PatchPipeline {
                     return
                 }
             } else {
-                stage(PatchStage.DECOMPRESS, 30f, "内核未压缩，直接使用")
+                stage(PatchStage.DECOMPRESS, 30f, "内核未识别为压缩格式，按原样检查 Image 头")
                 kernelRaw = File(workDir, "kernel.raw")
                 kernelOrig.copyTo(kernelRaw, overwrite = true)
+                if (!Elf.isRawArm64Image(kernelRaw)) {
+                    finishFailure(
+                        "未识别的内核压缩格式",
+                        "kernel 段既不是可回压的已知压缩格式，也没有 arm64 Image 魔数（偏移 0x38 的 ARM\\x64）。" +
+                            "为避免把未解压的压缩流直接交给修补引擎，已中止。",
+                        "AVB-LAYOUT",
+                    )
+                    return
+                }
             }
             val rawSize = kernelRaw.length()
             val rawSha = sha256(kernelRaw)
@@ -270,7 +320,7 @@ object PatchPipeline {
                 PatchEngine.patch(
                     inFile = kernelRaw,
                     outFile = patched,
-            managerUid = android.os.Process.myUid(),
+                    managerUid = android.os.Process.myUid(),
                     jsonFile = jsonFile,
                     workDir = workDir!!,
                 )
@@ -333,6 +383,17 @@ object PatchPipeline {
                         "内核回压失败（magiskboot exit=${recompress.exitCode}）",
                         "格式=$compression\n完整输出：\n${recompress.lines.joinToString("\n").ifBlank { "<无输出>" }}",
                         null,
+                    )
+                    return
+                }
+                val compressedSize = kernel.length()
+                if (compressedSize != kernelOrigSize) {
+                    finishFailure(
+                        "回压后 kernel 长度变化，无法原地回填（布局/AVB 保护）",
+                        "原压缩 kernel 段=$kernelOrigSize B，回压后=$compressedSize B，差值=${compressedSize - kernelOrigSize} B。\n" +
+                            "原地回填要求 kernel 段字节长度严格不变，以便原样保留 ramdisk、内嵌 vbmeta、AVB footer 与分区布局；" +
+                            "压缩内核回压长度变化时无法在不改写 header/footer 的前提下写回。已中止，未导出任何产物。",
+                        "AVB-LAYOUT",
                     )
                     return
                 }
@@ -400,31 +461,38 @@ object PatchPipeline {
                         "rc_idempotent_hit=${rcResult!!.idempotentHit}",
                 )
 
-                val initRepack = MagiskBoot.exec(context, listOf("repack", "init_boot.img"), initWork) { line ->
-                    AppLog.debug("magiskboot", line)
-                }
-                if (initRepack.timedOut || initRepack.exitCode != 0) {
-                    finishFailure(
-                        "init_boot 重打包失败（magiskboot exit=${initRepack.exitCode}）",
-                        "完整输出：\n${initRepack.lines.joinToString("\n").ifBlank { "<无输出>" }}",
-                        null,
-                    )
-                    return
-                }
-                val initNew = File(initWork, "new-boot.img")
-                if (!initNew.isFile || initNew.length() == 0L) {
-                    finishFailure(
-                        "init_boot 重打包产物缺失",
-                        "magiskboot repack 成功但未生成 new-boot.img。目录内容：\n" +
-                            (initWork.listFiles()?.joinToString("\n") { it.name } ?: "<空>"),
-                        null,
-                    )
-                    return
-                }
                 val initPatched = File(initWork, "init_boot_patched.img")
-                initNew.copyTo(initPatched, overwrite = true)
+                val initAvbInput = Elf.readAvbFooter(initImg)
+                if (!initBootRcInjected) {
+                    initImg.copyTo(initPatched, overwrite = true)
+                    AppLog.info(
+                        TAG,
+                        "init_boot 未注入 rc（${rcResult?.reason}）→ 原样导出未修改的 init_boot；自启由 App 自引导（冷启动/BOOT_COMPLETED）负责",
+                    )
+                } else {
+                    val initRepack = MagiskBoot.exec(context, listOf("repack", "init_boot.img"), initWork) { line ->
+                        AppLog.debug("magiskboot", line)
+                    }
+                    if (initRepack.timedOut || initRepack.exitCode != 0) {
+                        finishFailure(
+                            "init_boot 重打包失败（magiskboot exit=${initRepack.exitCode}）",
+                            "完整输出：\n${initRepack.lines.joinToString("\n").ifBlank { "<无输出>" }}",
+                            null,
+                        )
+                        return
+                    }
+                    val initNew = File(initWork, "new-boot.img")
+                    if (!initNew.isFile || initNew.length() == 0L) {
+                        finishFailure(
+                            "init_boot 重打包产物缺失",
+                            "magiskboot repack 成功但未生成 new-boot.img。目录内容：\n" +
+                                (initWork.listFiles()?.joinToString("\n") { it.name } ?: "<空>"),
+                            null,
+                        )
+                        return
+                    }
+                    initNew.copyTo(initPatched, overwrite = true)
 
-                if (initBootRcInjected) {
                     val rcVerify = RcInject.verifyProduct(context, initPatched, initWork)
                     if (!rcVerify.ok) {
                         finishFailure(
@@ -435,68 +503,37 @@ object PatchPipeline {
                         return
                     }
                     AppLog.info(TAG, "init_boot 回读校验通过：${rcVerify.detail}")
-                } else {
-                    AppLog.info(
-                        TAG,
-                        "init_boot 未注入 rc（${rcResult?.reason}）→ 产物仍导出；自启由 App 自引导（冷启动/BOOT_COMPLETED）负责",
-                    )
-                }
 
-                val initAvb = checkAvb(initImg, initPatched, Elf.readAvbFooter(initImg))
-                if (!initAvb.ok) {
-                    if (initAvb.rollbackCandidate && initBootRcInjected) {
-                        AppLog.warn(TAG, "init_boot AVB-2 等长冲突：回滚 rc 注入并重新 repack")
-                        val rolledBack = RcInject.rollback(initWork, initRamdisk)
-                        if (!rolledBack) {
-                            finishFailure("init_boot AVB-2 冲突且无法回滚 rc 注入", initAvb.detail, "AVB-2")
-                            return
-                        }
+                    val initAvb = checkAvb(initImg, initPatched, initAvbInput)
+                    if (!initAvb.ok) {
+                        AppLog.warn(
+                            TAG,
+                            "init_boot 重打包后 AVB 校验未通过（${initAvb.describe} / ${initAvb.code}）：" +
+                                "保持严格 AVB 字节保留策略，回滚 rc 注入并导出未修改的 init_boot（boot 内核修补产物不受影响）",
+                        )
                         initBootRcInjected = false
                         rcResult = RcInject.Result(
                             injected = false,
                             target = "init_boot",
-                            reason = "avb_length_conflict",
+                            reason = "avb_repack_mismatch",
                             idempotentHit = false,
                             source = rcResult?.source ?: RcInject.TEMPLATE_SOURCE,
                         )
-                        state.value = state.value.copy(rcInjected = false, rcReason = "avb_length_conflict")
-                        val initRepack2 = MagiskBoot.exec(context, listOf("repack", "init_boot.img"), initWork) { line ->
-                            AppLog.debug("magiskboot", line)
-                        }
-                        if (initRepack2.timedOut || initRepack2.exitCode != 0) {
-                            finishFailure(
-                                "回滚 rc 后 init_boot 重新 repack 失败（magiskboot exit=${initRepack2.exitCode}）",
-                                "完整输出：\n${initRepack2.lines.joinToString("\n").ifBlank { "<无输出>" }}",
-                                "AVB-2",
-                            )
-                            return
-                        }
-                        val initNew2 = File(initWork, "new-boot.img")
-                        if (!initNew2.isFile) {
-                            finishFailure("回滚 rc 后 init_boot 产物缺失", "magiskboot repack 未生成 new-boot.img。", "AVB-2")
-                            return
-                        }
-                        initNew2.copyTo(initPatched, overwrite = true)
-                        val initAvbRetry = checkAvb(initImg, initPatched, Elf.readAvbFooter(initImg))
+                        state.value = state.value.copy(rcInjected = false, rcReason = "avb_repack_mismatch")
+                        initImg.copyTo(initPatched, overwrite = true)
+                        val initAvbRetry = checkAvb(initImg, initPatched, initAvbInput)
                         if (!initAvbRetry.ok) {
                             finishFailure(
-                                "init_boot ${initAvbRetry.describe}（${initAvbRetry.code}，回滚自启后仍未通过）",
+                                "init_boot 回滚为原始镜像后 AVB 校验仍失败",
                                 initAvbRetry.detail,
                                 initAvbRetry.code,
                             )
                             return
                         }
-                        AppLog.warn(TAG, "init_boot 已回滚自启，AVB 校验通过（${initAvbRetry.describe}）")
+                        AppLog.warn(TAG, "init_boot 已回滚 rc 注入并原样导出（footer/vbmeta 与原镜像一致）：${initAvbRetry.describe}")
                     } else {
-                        finishFailure(
-                            "init_boot ${initAvb.describe}（${initAvb.code}）",
-                            initAvb.detail,
-                            initAvb.code,
-                        )
-                        return
+                        AppLog.info(TAG, "init_boot AVB 元数据保留确认：${initAvb.describe}")
                     }
-                } else {
-                    AppLog.info(TAG, "init_boot AVB 校验通过：${initAvb.describe}")
                 }
                 initBootSha = sha256(initPatched)
                 initBootBytesOut = initPatched.length()
@@ -529,57 +566,55 @@ object PatchPipeline {
                 )
             } else {
                 rcTarget = "boot"
-                stage(PatchStage.REPACK, 86f, "尝试注入开机自启 rc（target=boot，init_boot 回退）")
-                rcResult = RcInject.inject(context, workDir, ramdisk.takeIf { it.isFile }, rcTarget)
-                bootRcInjected = rcResult?.injected == true
+                stage(PatchStage.REPACK, 86f, "检查 boot ramdisk 自启回退")
+                val skipReason = if (ramdisk.isFile && ramdisk.length() > 0L) {
+                    "boot ramdisk 存在：当前原地回填链不修改 ramdisk，自启由 App 自引导负责"
+                } else {
+                    "no_ramdisk"
+                }
+                rcResult = RcInject.Result(
+                    injected = false,
+                    target = rcTarget,
+                    reason = skipReason,
+                    idempotentHit = false,
+                    source = RcInject.TEMPLATE_SOURCE,
+                )
                 state.value = state.value.copy(
-                    rcInjected = rcResult!!.injected,
-                    rcTarget = rcResult!!.target,
-                    rcReason = rcResult!!.reason,
-                    rcSource = rcResult!!.source,
+                    rcInjected = false,
+                    rcTarget = rcTarget,
+                    rcReason = skipReason,
+                    rcSource = RcInject.TEMPLATE_SOURCE,
                 )
-                AppLog.info(
-                    TAG,
-                    "rc_injected=${rcResult!!.injected}, rc_target=${rcResult!!.target}, " +
-                        "rc_source=${rcResult!!.source}, rc_reason=${rcResult!!.reason}, " +
-                        "rc_idempotent_hit=${rcResult!!.idempotentHit}" +
-                        (if (rcResult!!.injected) {
-                            "（rc 已注入 ≠ 已开启自启：需 AP 部署完成并写入 /data/adb/sproot/key(0600) 后，开机才会拉起 AP daemon）"
-                        } else {
-                            "（不影响产物合规，可手动启动 AP）"
-                        }),
-                )
+                AppLog.warn(TAG, "跳过 boot ramdisk rc 注入：$skipReason")
             }
 
-            stage(PatchStage.REPACK, 88f, "magiskboot repack")
-            val repack = MagiskBoot.exec(context, listOf("repack", "boot.img"), workDir!!) { line ->
-                AppLog.debug("magiskboot", line)
-            }
-            if (repack.timedOut || repack.exitCode != 0) {
+            stage(PatchStage.REPACK, 88f, "原地回填 kernel（保留 boot 布局与 AVB）")
+            val newBoot = File(workDir, "new-boot.img")
+            val repackResult = BootBackfill.write(bootImg, kernel, dtbFile.takeIf { it.isFile && it.length() > 0L }, bootLayout, newBoot)
+            if (repackResult != null) {
                 finishFailure(
-                    "重打包失败（magiskboot exit=${repack.exitCode}）",
-                    "完整输出：\n${repack.lines.joinToString("\n").ifBlank { "<无输出>" }}",
-                    null,
+                    "boot.img 原地回填失败",
+                    repackResult + "\n已中止，未导出任何产物。工作目录：${workDir!!.absolutePath}",
+                    "AVB-LAYOUT",
                 )
                 return
             }
-            val newBoot = File(workDir, "new-boot.img")
             if (!newBoot.isFile || newBoot.length() == 0L) {
                 finishFailure(
                     "重打包产物缺失",
-                    "magiskboot repack 成功但未生成 new-boot.img。目录内容：\n" +
+                    "原地回填后未生成 new-boot.img。目录内容：\n" +
                         (workDir!!.listFiles()?.joinToString("\n") { it.name } ?: "<空>"),
                     null,
                 )
                 return
             }
 
-            stage(PatchStage.VERIFY, 90f, "回读 new-boot.img 校验补丁是否真实生效")
+            stage(PatchStage.VERIFY, 90f, "回读 new-boot.img 校验 kernel 与镜像其余字节")
             val verifyDir = File(workDir, "verify").apply {
                 check(mkdirs() || isDirectory) { "无法创建校验目录：${absolutePath}" }
             }
             newBoot.copyTo(File(verifyDir, "new-boot.img"), overwrite = true)
-            val verifyUnpack = MagiskBoot.exec(context, listOf("unpack", "new-boot.img"), verifyDir) { line ->
+            val verifyUnpack = MagiskBoot.exec(context, listOf("unpack", "-n", "new-boot.img"), verifyDir) { line ->
                 AppLog.debug("magiskboot", line)
             }
             if (verifyUnpack.timedOut || verifyUnpack.exitCode != 0) {
@@ -629,7 +664,7 @@ object PatchPipeline {
                 finishFailure(
                     "补丁未生效（T-12）：产物里的 kernel 不是修补后的 kernel",
                     buildString {
-                        append("这是最隐蔽的失败模式：magiskboot repack 会静默使用原始 kernel。\n\n")
+                        append("产物 kernel 段解压后与 kernel.patched 不一致（补丁未进入镜像）。\n\n")
                         append("回读 kernel sha256 = $verifySha\n")
                         append("期望（kernel.patched）= $patchedSha\n")
                         append("原始（kernel.orig/raw）= $rawSha\n")
@@ -640,71 +675,47 @@ object PatchPipeline {
                 )
                 return
             }
+            val segmentError = BootBackfill.verifyKernelSegment(newBoot, kernel, dtbFile.takeIf { it.isFile && it.length() > 0L }, bootLayout)
+            if (segmentError != null) {
+                finishFailure(
+                    "kernel 段（含 kernel_dtb）逐字节校验失败",
+                    segmentError + "\n已中止，未导出任何产物。",
+                    "T-12",
+                )
+                return
+            }
+            if (dtbSize > 0L) {
+                val verifyDtb = File(verifyDir, "kernel_dtb")
+                if (!verifyDtb.isFile || sha256(verifyDtb) != sha256(dtbFile)) {
+                    finishFailure(
+                        "回读 kernel_dtb 与原 DTB 不一致",
+                        "回读 kernel_dtb sha256=${if (verifyDtb.isFile) sha256(verifyDtb) else "<缺失>"}，原 DTB sha256=${sha256(dtbFile)}。已中止，未导出。",
+                        "T-12",
+                    )
+                    return
+                }
+            }
+            val kernelDiff = BootBackfill.verifyOnlyKernelChanged(bootImg, newBoot, bootLayout.kernelOffset, bootLayout.kernelSize)
+            if (kernelDiff != null) {
+                finishFailure(
+                    "boot.img 非 kernel 字节被改写（T-13）",
+                    kernelDiff + "\n原地回填必须只改变 kernel 段。已中止，未导出任何产物。",
+                    "T-13",
+                )
+                return
+            }
+            AppLog.info(TAG, "T-13 通过：除等长 kernel 段外，boot.img 所有字节均与输入一致")
             val avbInputFooter = Elf.readAvbFooter(bootImg)
             val avbCheck = checkAvb(bootImg, newBoot, avbInputFooter)
             if (!avbCheck.ok) {
-                if (avbCheck.rollbackCandidate && bootRcInjected) {
-                    AppLog.warn(TAG, "AVB-2 等长冲突：回滚 rc 注入并重新 repack（rc_injected=false, reason=avb_length_conflict）")
-                    val rolledBack = RcInject.rollback(workDir!!, File(workDir, "ramdisk.cpio"))
-                    if (rolledBack) {
-                        rcResult = RcInject.Result(
-                            injected = false,
-                            target = rcTarget,
-                            reason = "avb_length_conflict",
-                            idempotentHit = false,
-                            source = rcResult?.source ?: RcInject.TEMPLATE_SOURCE,
-                        )
-                        state.value = state.value.copy(rcInjected = false, rcReason = "avb_length_conflict")
-                        val repack2 = MagiskBoot.exec(context, listOf("repack", "boot.img"), workDir!!) { line ->
-                            AppLog.debug("magiskboot", line)
-                        }
-                        if (repack2.timedOut || repack2.exitCode != 0) {
-                            finishFailure(
-                                "回滚 rc 后重新 repack 失败（magiskboot exit=${repack2.exitCode}）",
-                                "完整输出：\n${repack2.lines.joinToString("\n").ifBlank { "<无输出>" }}",
-                                "AVB-2",
-                            )
-                            return
-                        }
-                        val readbackSha = kernelReadbackSha(context, workDir!!, compression)
-                        if (readbackSha != patchedSha) {
-                            finishFailure(
-                                "回滚 rc 后补丁未生效（T-12）",
-                                "回读 kernel sha256=$readbackSha，期望 kernel.patched=$patchedSha。已中止，未导出。",
-                                "T-12",
-                            )
-                            return
-                        }
-                        val avbRetry = checkAvb(bootImg, newBoot, avbInputFooter)
-                        state.value = state.value.copy(
-                            avbStatus = avbRetry.describe,
-                            avbFooterPresent = avbRetry.footerPresent,
-                            avbLengthEqual = avbRetry.lengthEqual,
-                            avbVbmetaEqual = avbRetry.vbmetaEqual,
-                        )
-                        if (!avbRetry.ok) {
-                            finishFailure(
-                                "${avbRetry.describe}（${avbRetry.code}，回滚自启后仍未通过）",
-                                avbRetry.detail,
-                                avbRetry.code,
-                            )
-                            return
-                        }
-                        AppLog.warn(TAG, "已回滚自启，产物 AVB 校验通过（${avbRetry.describe}）")
-                    } else {
-                        finishFailure("AVB-2 等长冲突且无法回滚 rc 注入", avbCheck.detail, "AVB-2")
-                        return
-                    }
-                } else {
-                    state.value = state.value.copy(
-                        avbStatus = avbCheck.describe,
-                        avbFooterPresent = avbCheck.footerPresent,
-                        avbLengthEqual = avbCheck.lengthEqual,
-                        avbVbmetaEqual = avbCheck.vbmetaEqual,
-                    )
-                    finishFailure("${avbCheck.describe}（${avbCheck.code}）", avbCheck.detail, avbCheck.code)
-                    return
-                }
+                state.value = state.value.copy(
+                    avbStatus = avbCheck.describe,
+                    avbFooterPresent = avbCheck.footerPresent,
+                    avbLengthEqual = avbCheck.lengthEqual,
+                    avbVbmetaEqual = avbCheck.vbmetaEqual,
+                )
+                finishFailure("${avbCheck.describe}（${avbCheck.code}）", avbCheck.detail, avbCheck.code)
+                return
             } else {
                 state.value = state.value.copy(
                     avbStatus = avbCheck.describe,
@@ -712,7 +723,7 @@ object PatchPipeline {
                     avbLengthEqual = avbCheck.lengthEqual,
                     avbVbmetaEqual = avbCheck.vbmetaEqual,
                 )
-                AppLog.info(TAG, "AVB 校验通过：${avbCheck.describe}")
+                AppLog.info(TAG, "AVB 元数据校验通过：${avbCheck.describe}")
             }
             stage(PatchStage.VERIFY, 92f, "回读校验通过：补丁已在产物中真实生效")
             val outSha = sha256(newBoot)
@@ -1032,32 +1043,13 @@ object PatchPipeline {
         return AvbCheck(
             ok = true,
             code = "AVB-OK",
-            describe = "AVB-1/2/3 通过（footer 保留、总长相等、vbmeta 区段逐字节一致）",
-            detail = "",
+            describe = "AVB 元数据原样保留（footer/vbmeta 逐字节一致；非签名摘要校验，需已解锁）",
+            detail = "原地修补不会重签 vbmeta 中的 hash descriptor；产物刷入要求 bootloader 已解锁或关闭 AVB 验证。",
             footerPresent = true,
             lengthEqual = true,
             vbmetaEqual = true,
             rollbackCandidate = false,
         )
-    }
-
-    private fun kernelReadbackSha(context: Context, workDir: File, compression: String?): String? {
-        return runCatching {
-            val dir = File(workDir, "verify2").apply {
-                check(mkdirs() || isDirectory) { "无法创建 verify2 目录" }
-            }
-            File(workDir, "new-boot.img").copyTo(File(dir, "new-boot.img"), overwrite = true)
-            val unpack = MagiskBoot.exec(context, listOf("unpack", "new-boot.img"), dir, 180_000) { }
-            if (unpack.exitCode != 0 || unpack.timedOut) return null
-            val kernel = File(dir, "kernel")
-            if (!kernel.isFile || kernel.length() == 0L) return null
-            if (compression == null) return sha256(kernel)
-            val dec = MagiskBoot.exec(context, listOf("decompress", "kernel", "kernel.check"), dir, 180_000) { }
-            if (dec.exitCode != 0 || dec.timedOut) return null
-            val check = File(dir, "kernel.check")
-            if (!check.isFile || check.length() == 0L) return null
-            sha256(check)
-        }.getOrNull()
     }
 
     private fun finishExportFailure(context: Context, t: Throwable, workDir: File?, stamp: String) {
@@ -1086,7 +1078,8 @@ object PatchPipeline {
         detail: String,
         code: String?,
         persistStatus: InstallState.Status = InstallState.Status.ERROR,
-    ) {        state.value = state.value.copy(
+    ) {
+        state.value = state.value.copy(
             stage = PatchStage.FAILED,
             running = false,
             errorTitle = title,

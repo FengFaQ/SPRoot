@@ -41,6 +41,11 @@ pub const SPROOT_SAFEMODE_FILE: &str = concatcp!(SPROOT_DIR, "safemode");
 pub const SPROOT_BOOT_COUNT_FILE: &str = concatcp!(SPROOT_DIR, "boot_count");
 pub const SPROOT_STATE_FILE: &str = concatcp!(SPROOT_DIR, "state.json");
 
+pub const SPROOT_HANDOFF_COMPAT_TOKEN: &str =
+    "SPROOTAutoAuthManagerToken000000000000000000000";
+
+const _: () = assert!(SPROOT_HANDOFF_COMPAT_TOKEN.len() == 47);
+
 pub const DEPLOY_INCOMPLETE_FILE: &str = concatcp!(SPROOT_DIR, "deploy_incomplete");
 
 pub const AVB_BOOT_CANDIDATES: [&str; 4] = [

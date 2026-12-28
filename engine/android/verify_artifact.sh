@@ -91,6 +91,7 @@ fi
 
 # ---------------- A7：T-12 强断言（合成 boot.img，无需真机样本）-----------------
 # 防止「repack 静默用原始 kernel / 只比长度不比内容」类回归。
+# A7 只测 C++ 引擎；App 的真实 Kotlin 实现由 BootBackfillTest 直接调用验证。
 # 强判据：repack 后**回读 kernel 段 sha256 必须等于 patch 输出 sha256**（不是只比长度）。
 if [[ -n "$QEMU" && -f "$EXEC" ]] && command -v python3 >/dev/null; then
   echo "--- A7 T-12 强断言（合成 boot.img：extract → mutate → repack → 回读 sha256）---"
@@ -143,20 +144,41 @@ SYNTH
     fail "A7b T-12 失败：repack 后回读 kernel != patch 输出（补丁被静默丢弃）"
   fi
   if python3 - "$T" <<'CHK'
-import sys, os
+import struct, sys, os
 d = sys.argv[1]
 a = open(os.path.join(d, 'boot.img'), 'rb').read()
-b = open(os.path.join(d, 'new-boot.img'), 'rb').read()
-ok = (len(a) == len(b)
-      and a[-64:-60] == b'AVBf' and b[-64:-60] == b'AVBf'
-      and a[-64:] == b[-64:]
-      and a[4096:4096 + 65536] != b[4096:4096 + 65536])
+b = bytearray(open(os.path.join(d, 'new-boot.img'), 'rb').read())
+k0, k1 = 4096, 4096 + 65536
+expected = a[:k0] + b[k0:k1] + a[k1:]
+ok = (len(a) == len(b) and bytes(b) == expected and b[-64:-60] == b'AVBf'
+      and a[k0:k1] != b[k0:k1])
 sys.exit(0 if ok else 1)
 CHK
   then
-    pass "A7c repack 产物等长 + AVBf footer 逐字节保留 + kernel 段确有改动"
+    pass "A7c repack 只改等长 kernel 段；其余字节、footer 与内嵌 vbmeta 全部保留"
   else
-    fail "A7c AVB/长度断言失败"
+    fail "A7c 非 kernel 字节被改写（AVB/布局铁律）"
+  fi
+  cp "$T/new-boot.img" "$T/new-vbmeta-tampered.img"
+  python3 - "$T/new-vbmeta-tampered.img" <<'NEG'
+import struct, sys
+p = sys.argv[1]
+b = bytearray(open(p, 'rb').read())
+orig_size, vbmeta_off, vbmeta_size = struct.unpack_from('>QQQ', b, len(b) - 64 + 12)
+assert vbmeta_off >= orig_size and vbmeta_off + vbmeta_size <= len(b) - 64
+b[vbmeta_off] ^= 1  # Embedded vbmeta, not padding: assert the real region was targeted.
+open(p, 'wb').write(b)
+NEG
+  if python3 - "$T/boot.img" "$T/new-vbmeta-tampered.img" <<'NEGCHK'
+import sys
+a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
+k0, k1 = 4096, 4096 + 65536
+sys.exit(0 if a[:k0] + b[k0:k1] + a[k1:] != b else 1)
+NEGCHK
+  then
+    pass "A7d C++ 对照夹具：真实 vbmeta 单字节篡改会被非 kernel 字节判据拒绝"
+  else
+    fail "A7d C++ 对照夹具的非 kernel 字节判据未变红（空断言）"
   fi
   python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$T"
 else

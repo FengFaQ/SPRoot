@@ -375,3 +375,12 @@
 - filldir64 root_key_guide/core、compat_filldir root_key_guide/core、audit_log_start 与 rc virtualize openat hook 在组装前调用该检查；失败返回0/不启用，由管线统一 fatal/禁用，不再把 PC 相对指令搬到 cave 错误执行。
 - do_execve 也尝试加入同检查，但 engine CI 的 --self-test-doexecve 未输出 DXRESULT 失败；已回退 do_execve 该检查，保留其余 hook 检查。1187/1188 为失败尝试，1189 回退后 engine workflow `51705709486` 成功。do_execve 的 restore 槽 PC 相对校验仍待查清自检失败原因后补回。
 - `v2-stable` → `3b68a90`（`run83-1190`）。
+
+## 第四十五轮 boot.img AVB-3 修复与 GhostLock 交接分析（未提交）
+
+- AVB-3 根因：`magiskboot repack` 会把 footer 的 `original_image_size` 重算为 `off.eof - off.header` 并重排 `vbmeta_offset`，`PatchPipeline.checkAvb` 严格要求输入/产物尾部 64B footer 逐字节一致，故在用户镜像上失败。
+- boot 流水线改为纯 Kotlin 原地回填：独立的 `BootBackfill` 校验 header v3/v4、`header_size` 1580/1584、4096 page、kernel/ramdisk/signature 边界；`magiskboot unpack -n` 保留原始 kernel 段字节；压缩识别区分 `lz4_lg`/`lz4_legacy` 并识别 `lzma`，`zstd/lzop` 因 magiskboot 无回压编码器在修补前明确失败（AVB-LAYOUT）；未识别压缩魔数时要求 arm64 Image 魔数（0x38 处 `ARM\x64`）存在，避免把未知压缩流直接交给引擎；回压后要求段长不变。`BootBackfill.write` 仅在 `kernel_offset` 处写入等长 kernel（含 `kernel_dtb`）；新增 `verifyKernelSegment` 全量比对产物 kernel 段 == `kernel || 原 kernel_dtb`，T-13 校验所有非 kernel 字节与输入一致，T-12 回读与 AVB-1/2/3 元数据保留校验不变。UI 文案明确 AVB 校验仅证明 footer/vbmeta 元数据原样保留（非 hash descriptor 摘要仍有效），刷入要求设备已解锁/关闭 AVB 验证。
+- init_boot：未注入 rc 时直接原样导出原镜像；注入 rc 后 magiskboot repack 产物若 AVB 校验失败，回滚 rc 并原样导出原始 init_boot（`rcReason=avb_repack_mismatch`），不再以不严格 AVB 交付。boot ramdisk 不注入 rc（原地回填链不修改 ramdisk）。
+- GhostLock/LSPrivilege 兼容分析（基于 `2c49b0b` 与 `dev` 分支）：SPRoot APK 因带 `libapd.so` 被 `ManagerScanner` 识别为 APatch 类候选；其 root 脚本走 `$KSUD late-load $KMI_ARG` 后轮询 `/proc/modules` 的 `kernelpatch`（dev 分支 RootManager DAEMON_ACK 为 `su`/`/sys/module/kernelsu`，且 launchOnly 无法生成 carrier）。SPRoot 无 kernelpatch.ko，也不应以伪造 `/proc/modules` 或日志标记冒充加载成功。
+- spd 新增 `sproot-handoff`（隐藏别名 `late-load`）：在外部临时 root 下校验 uid 0，未完整部署时复用有效现存 key 自动修复，仅全新部署使用兼容 token；已有 key 不可读/非法则报错而不覆盖。`daemon --detach` 就绪确认后才报告启动器确认，输出明确声明「不使用 KernelPatch 模块，root 由 boot 镜像内核补丁提供」；未伪造 GhostLock 成功标记，未修改 v1.1-FROZEN 契约或 root-exec 唯一入口。
+- 静态验证：check_kt_syntax/signatures/imports、kt_local_fn_order、check_device_crash_regressions、check_error_codes、check_licenses、check_ci_wiring、check_apd_capabilities --self-test/--verify-vs-source、bash -n verify_artifact.sh 全部通过。`BootBackfillTest`（含 kernel_dtb 损坏负样本）与 `ElfCompressionTest`（lz4_lg/legacy、lzma、拒绝 zstd/lzop 回压、裸 arm64 魔数）直接调用生产 Kotlin 组件，已接入 `sproot-build.yml` 的 `testDebugUnitTest`；`sproot-handoff`/`late-load` 解析测试由 `apd.yml` 的 `cargo test` 执行；A7 仅为 C++ 引擎对照，不代替 Kotlin 测试。按用户要求本机不执行实际编译和测试运行；Gradle、Cargo、真机与 GitHub 构建待工作流执行。

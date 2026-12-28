@@ -50,6 +50,11 @@ pub fn deploy(source: Option<PathBuf>) -> Result<()> {
         None => secret::read_key_file(Path::new(defs::SPROOT_KEY_FILE))
             .context("no key available (use --superkey-file)")?,
     };
+    deploy_with_key(source, &key)
+}
+
+pub fn deploy_with_key(source: Option<PathBuf>, key: &secret::SecretKey) -> Result<()> {
+    ensure!(supercall::is_root(), "deploy requires root (escalation failed)");
     let key_abi = abi_key(key.as_str())?;
 
     let source_dir = match source {
