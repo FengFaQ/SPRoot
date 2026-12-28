@@ -39,7 +39,7 @@ class ElfCompressionTest {
     }
 
     @Test fun recognizesLzmaAloneAndRejectsUnrecompressibleFormats() {
-        val lzma = byteArrayOf(0x5D, 0x00, 0x80, 0x00, 0x00) + ByteArray(8) { 0xFF.toByte() } + ByteArray(32) { 0x55 }
+        val lzma = byteArrayOf(0x5D, 0x00, 0x80.toByte(), 0x00, 0x00) + ByteArray(8) { 0xFF.toByte() } + ByteArray(32) { 0x55 }
         val lzmaFile = write("kernel.lzma", lzma)
         assertEquals("lzma", Elf.compressionFormat(lzmaFile))
         assertTrue(Elf.canRecompress("lzma"))
