@@ -220,7 +220,9 @@ def schema_checks(
 
 
 def run(root: str) -> int:
-    module_rs = os.path.join(root, "apd", "src", "module.rs")
+    module_rs = os.path.join(root, "spd", "src", "module.rs")
+    if not os.path.isfile(module_rs):
+        module_rs = os.path.join(root, "apd", "src", "module.rs")
     modules_kt = os.path.join(
         root, "app", "src", "main", "java", "com", "sproot", "manager", "core", "Modules.kt"
     )

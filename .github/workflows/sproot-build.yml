@@ -15,7 +15,6 @@ on:
       - 'settings.gradle.kts'
       - 'keystore/**'
       - 'app/src/**'
-      - 'apd/assets/**'
       - 'spd/assets/**'
       - '.github/workflows/sproot-build.yml'
       - 'quality/static/check_rc_template.py'
@@ -172,7 +171,7 @@ jobs:
       - name: Copy authoritative rc template into APK assets
         run: |
           set -eu
-          SRC=apd/assets/init.sproot.rc
+          SRC=spd/assets/init.sproot.rc
           DEST=app/src/main/assets/init.sproot.rc
           if [ ! -f "$SRC" ]; then echo "::error::缺少权威 rc 模板 $SRC"; exit 1; fi
           mkdir -p app/src/main/assets

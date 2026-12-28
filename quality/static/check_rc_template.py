@@ -40,7 +40,7 @@ import argparse
 import re
 import sys
 
-DEFAULT_RC = "apd/assets/init.sproot.rc"
+DEFAULT_RC = "spd/assets/init.sproot.rc"
 
 REQUIRED_SERVICE_DIRECTIVES = [
     "class",

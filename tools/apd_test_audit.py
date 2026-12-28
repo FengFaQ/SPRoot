@@ -126,7 +126,8 @@ def strip_literals_and_comments(src: str) -> str:
 
 def find_files(root: str) -> list[str]:
     out = []
-    for rel in (("apd", "src"), ("apd", "tests")):
+    pkg = "spd" if os.path.isdir(os.path.join(root, "spd", "src")) else "apd"
+    for rel in ((pkg, "src"), (pkg, "tests")):
         base = os.path.join(root, *rel)
         if not os.path.isdir(base):
             continue
@@ -187,7 +188,7 @@ def classify(test: dict) -> tuple[str, str]:
 
 
 EXPECTED_NON_HOST: dict[str, str] = {
-    "apd/src/deploy.rs::avb_probe_works_on_a_real_block_device": (
+    "spd/src/deploy.rs::avb_probe_works_on_a_real_block_device": (
         "需要真实块设备：用 loop device 挂一个合成 AVB 镜像，因为生产代码读的是 "
         "block device（st_size=0）而测试若只写普通文件就永远测不到"
         "「len < AVB_FOOTER_SIZE 恒成立」这个曾把 avb_ok 变成不可达的 bug。"
@@ -253,13 +254,13 @@ def self_test() -> int:
     tmp = os.path.abspath(".")
 
     fake_device = {
-        "file": os.path.join(tmp, "apd", "src", "deploy.rs"),
+        "file": os.path.join(tmp, "spd", "src", "deploy.rs"),
         "line": 1,
         "name": "avb_probe_works_on_a_real_block_device",
         "body": 'fn f() { if loop_device_available() { attach_loop(); } }',
     }
     fake_stranger = {
-        "file": os.path.join(tmp, "apd", "src", "module.rs"),
+        "file": os.path.join(tmp, "spd", "src", "module.rs"),
         "line": 2,
         "name": "brand_new_test_that_touches_the_device",
         "body": "fn f() { let p = getprop(\"sys.boot_completed\"); }",
@@ -321,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     root = os.path.abspath(args.root)
     files = find_files(root)
     if not files:
-        print("::error::找不到 apd/src 或 apd/tests")
+        print("::error::找不到 spd/src、spd/tests、apd/src 或 apd/tests")
         return 2
 
     all_tests: list[dict] = []
