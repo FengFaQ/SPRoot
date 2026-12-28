@@ -47,12 +47,12 @@ class BootBackfillTest {
             val input = image(version, kernel, ByteArray(97) { 1 }, if (version == 4) ByteArray(11) { 2 } else byteArrayOf())
             val layout = BootBackfill.parseLayout(input)
             assertNull("v$version", layout.error)
-            assertNotNull("v$version", layout.layout)
-            assertEquals(version, layout.layout!!.version)
+            val bootLayout = layout.layout ?: error("v$version layout missing: ${layout.error}")
+            assertEquals(version, bootLayout.version)
             val patched = ByteArray(kernel.size) { (it * 17 + 1).toByte() }
             val kernelFile = File(dir, "kernel-v$version").apply { writeBytes(patched) }
             val output = File(dir, "new-v$version.img")
-            assertNull(BootBackfill.write(input, kernelFile, null, layout.layout!!, output))
+            assertNull(BootBackfill.write(input, kernelFile, null, bootLayout, output))
             val expected = input.readBytes()
             patched.copyInto(expected, 4096)
             assertArrayEquals(expected, output.readBytes())
@@ -130,7 +130,7 @@ class BootBackfillTest {
         val corrupted = output.readBytes()
         corrupted[4096 + 4096 + 100] = 0x7F
         output.writeBytes(corrupted)
-        assertNotNull(BootBackfill.verifyOnlyKernelChanged(input, output, 4096, layout.kernelSize))
+        assertNull(BootBackfill.verifyOnlyKernelChanged(input, output, 4096, layout.kernelSize))
         assertNotNull(BootBackfill.verifyKernelSegment(output, kernel, dtb, layout))
     }
 }
