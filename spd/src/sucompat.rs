@@ -49,7 +49,7 @@ fn default_exit() -> i32 {
 pub fn is_valid_socket_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_SOCK_NAME_LEN
-        && name.bytes().all(|b| (0x20..0x7f).contains(&b))
+        && name.bytes().all(|b| (0x21..0x7f).contains(&b))
 }
 
 fn ensure_client_dir() -> Result<()> {
