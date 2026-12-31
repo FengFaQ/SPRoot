@@ -11,8 +11,8 @@ object AuthRepository {
     private const val TAG = "Auth"
 
     const val DEFAULT_STATE_NOTICE =
-        "白名单模式：默认拒绝所有应用的 root 请求，不会自动弹窗。只有在下方点开应用并手动设为「允许」，" +
-            "该应用才会被放行；随时可改回「拒绝」撤销"
+        "白名单模式：默认拒绝所有应用的 root 请求，且默认「排除模块影响」（不挂载任何模块）。" +
+            "点开应用手动设为「允许」后会放行 root 并自动取消模块排除；改回「拒绝」会恢复默认排除"
 
     data class ListResult(
         val ok: Boolean,
@@ -52,7 +52,9 @@ object AuthRepository {
         val merged = installed.map { app ->
             val auth = byUid[app.uid]
             if (auth == null) {
-                app
+                // Apps never seen in the auth table default to "exclude from modules"
+                // unless explicitly granted root.
+                app.copy(exclude = true)
             } else {
                 app.copy(
                     state = auth.state,

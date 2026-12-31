@@ -104,14 +104,72 @@ pub fn get_policy_main(args: &[String]) -> Result<SePolicy> {
     Ok(sepol)
 }
 
-pub fn apply_magisk_policy_live() -> Result<()> {
-    let mut sepol = get_policy_main(&["magiskpolicy".to_string(), "--live".to_string()])
-        .context("Cannot load policy")?;
+pub fn apply_sproot_rules(sepol: &mut SePolicy) {
     sepol.magisk_rules();
+
+    // KernelSU / APatch daemon bridge model: the resident daemon and root shells
+    // run in `magisk` (mlstrustedsubject + permissive), so an app of any category
+    // can connect to its abstract socket without MLS equivalence constraints.
+    sepol.typeattribute(&["magisk"], &["mlstrustedsubject"]);
+    sepol.permissive(&["magisk"]);
+    sepol.allow(&["init"], &["magisk"], &[], &[]);
+    sepol.allow(
+        &["domain"],
+        &["magisk"],
+        &["unix_stream_socket"],
+        &["read", "write", "connectto", "getopt", "getattr", "setopt", "shutdown"],
+    );
+    sepol.allow(
+        &["domain"],
+        &["domain"],
+        &["unix_stream_socket"],
+        &["read", "write", "getopt", "getattr", "shutdown"],
+    );
+    sepol.allow(
+        &["domain"],
+        &["magisk"],
+        &["process"],
+        &["sigchld", "sigkill", "signal", "getattr", "getpgid"],
+    );
+    sepol.allow(&["domain"], &["magisk"], &["fd"], &["use"]);
+    sepol.allow(
+        &["domain"],
+        &["magisk"],
+        &["fifo_file"],
+        &["write", "read", "open", "getattr"],
+    );
+    sepol.allow(
+        &["domain"],
+        &["magisk_file"],
+        &["file"],
+        &["read", "write", "open", "getattr", "map"],
+    );
+
+    // Public su client sits at /data/local/tmp/.sproot/su (shell_data_file).
+    // untrusted_app_all already grants r_dir_perms on shell_data_file:dir and
+    // r_file_perms on shell_data_file:file; what is missing is exec permission.
+    sepol.allow(
+        &["domain"],
+        &["shell_data_file"],
+        &["file"],
+        &["execute", "execute_no_trans", "read", "open", "getattr", "map"],
+    );
+}
+
+pub fn apply_sproot_policy_live() -> Result<()> {
+    // Do not pass --live here: execute_next would write the unmodified policy
+    // back to /sys/fs/selinux/load before our rules are added.
+    let mut sepol = get_policy_main(&["magiskpolicy".to_string()])
+        .context("Cannot load policy")?;
+    apply_sproot_rules(&mut sepol);
     sepol
         .to_file("/sys/fs/selinux/load")
         .context("Cannot apply policy")?;
     Ok(())
+}
+
+pub fn apply_magisk_policy_live() -> Result<()> {
+    apply_sproot_policy_live()
 }
 
 pub fn execute(cli: &Args) -> Result<()> {
@@ -149,7 +207,7 @@ fn execute_next(cli: &Args, sepol: &mut SePolicy) -> Result<()> {
     }
 
     if cli.magisk {
-        sepol.magisk_rules();
+        apply_sproot_rules(sepol);
     }
 
     for file in &cli.apply {

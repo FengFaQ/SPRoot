@@ -177,12 +177,18 @@ object ModuleRepository {
         )
     }
 
-    fun install(context: android.content.Context, superKey: String, zip: java.io.File): ModulesResult {
+    fun install(
+        context: android.content.Context,
+        superKey: String,
+        zip: java.io.File,
+        onOutputLine: ((String) -> Unit)? = null,
+    ): ModulesResult {
         val result = run(
             context,
             superKey,
             listOf("module", "install", zip.absolutePath, "--json"),
             timeoutSec = 300,
+            onOutputLine = onOutputLine,
         )
         val obj = MiniJson.objectOf(result.stdout)
         val serverOk = obj["ok"]?.toBooleanStrictOrNull()
@@ -310,11 +316,13 @@ object ModuleRepository {
         superKey: String,
         subCommand: List<String>,
         timeoutSec: Int,
+        onOutputLine: ((String) -> Unit)? = null,
     ): ApdClient.Result = ApdClient.apd(
         context = context,
         superKey = superKey,
         subCommand = subCommand,
         timeoutSec = timeoutSec,
+        onOutputLine = onOutputLine,
     )
 
     private fun keyHint(context: android.content.Context, result: ApdClient.Result): String? =

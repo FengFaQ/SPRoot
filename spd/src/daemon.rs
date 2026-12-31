@@ -382,9 +382,28 @@ fn run_with_ready(superkey: Option<SecretKey>, mut ready_fd: Option<RawFd>) -> R
 
     info!("[daemon] starting (pid={})", std::process::id());
 
+    // Root via root-exec inherits the caller's app mount namespace. Move to init's
+    // mount namespace (best effort) so late module mounts and spawned root shells
+    // land in the global namespace. Also switch into `magisk` domain BEFORE the
+    // auth socket is bound so the listening socket gets the magisk label
+    // (mlstrustedsubject) and apps of any category can connect.
+    if let Err(e) = utils::switch_mnt_ns(1) {
+        warn!("[daemon] switch to global mount ns failed (continuing): {e:#}");
+    }
+    crate::sucompat::ensure_runtime();
+    if let Err(e) = crate::sucompat::install_client_from_self() {
+        warn!("[daemon] install public su client failed: {e:#}");
+    }
+
     if let Err(e) = auth_list::prepare_storage() {
         warn!("[daemon] auth store prepare failed: {e:#}");
     }
+
+    // Fast swap of modules_update into modules happens before ready so the
+    // manager immediately stops showing pending-reboot; heavy module scripts
+    // run in a background thread after the ready byte (cannot block startup).
+    let late_post_fs_needed = std::panic::catch_unwind(event::on_late_post_fs_data_swap)
+        .unwrap_or(false);
 
     if let Err(e) = event::on_services(superkey.as_ref().map(SecretKey::as_str)) {
         warn!("[daemon] services stage failed: {e:#}");
@@ -433,6 +452,16 @@ fn run_with_ready(superkey: Option<SecretKey>, mut ready_fd: Option<RawFd>) -> R
         let byte = b'R';
         let _ = unsafe { libc::write(fd, &byte as *const u8 as *const libc::c_void, 1) };
         unsafe { libc::close(fd) };
+    }
+
+    if late_post_fs_needed {
+        let key = superkey.clone();
+        thread::spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                event::on_late_post_fs_data_scripts(key.as_ref().map(SecretKey::as_str));
+            }));
+            publish_subsystem_state();
+        });
     }
 
     info!(
@@ -499,6 +528,9 @@ pub fn ensure_socket_name() -> Result<String> {
     if let Ok(name) = std::fs::read_to_string(defs::AUTH_SOCK_FILE) {
         let name = name.trim();
         if !name.is_empty() {
+            if let Err(e) = crate::sucompat::write_public_socket_name(name) {
+                warn!("[daemon] public socket name publish failed: {e:#}");
+            }
             return Ok(name.to_string());
         }
     }
@@ -628,14 +660,31 @@ fn handle_client(fd: OwnedFd) -> Result<()> {
     let mut stream: UnixStream = fd.into();
 
     let uid = peer_uid(stream.as_raw_fd()).context("read peer credentials")?;
-    let request = read_request(&mut stream)?;
-    let cmd = request.trim();
-    if cmd.is_empty() {
+    let raw_request = read_request(&mut stream)?;
+    let trimmed = raw_request.trim();
+    if trimmed.is_empty() {
         return respond(&mut stream, false, "", "empty request", 2, "deny");
     }
 
+    let mut interactive = false;
+    let cmd = if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if value.get("interactive").and_then(|v| v.as_bool()) == Some(true) {
+            interactive = true;
+            String::from("<interactive>")
+        } else if let Some(cmd) = value.get("cmd").and_then(|v| v.as_str()) {
+            cmd.trim().to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+    if !interactive && cmd.is_empty() {
+        return respond(&mut stream, false, "", "empty command", 2, "deny");
+    }
+
     let decision = auth_list::authorize(Some(uid as i32));
-    auth_list::record_request(uid as i32, decision, Some(cmd));
+    auth_list::record_request(uid as i32, decision, Some(&cmd));
     match decision {
         auth_list::Decision::Allow => {}
         auth_list::Decision::Deny => {
@@ -650,7 +699,18 @@ fn handle_client(fd: OwnedFd) -> Result<()> {
         return respond(&mut stream, false, "", "su not deployed", 126, "allow");
     }
 
-    let (stdout, stderr, code) = match run_su(su, cmd, uid) {
+    if interactive {
+        stream.set_read_timeout(None).ok();
+        stream.set_write_timeout(None).ok();
+        respond_interactive_ack(&mut stream)?;
+        if let Err(e) = run_su_interactive(&mut stream, su, uid) {
+            warn!("[daemon] interactive su session for uid {uid} failed: {e:#}");
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return Ok(());
+    }
+
+    let (stdout, stderr, code) = match run_su(su, &cmd, uid) {
         Ok(tuple) => tuple,
         Err(e) => (String::new(), format!("{e:#}"), 1),
     };
@@ -680,13 +740,7 @@ fn read_request(stream: &mut UnixStream) -> Result<String> {
             Err(e) => return Err(e.into()),
         }
     }
-    let text = String::from_utf8_lossy(&buf).to_string();
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim()) {
-        if let Some(cmd) = value.get("cmd").and_then(|v| v.as_str()) {
-            return Ok(cmd.to_string());
-        }
-    }
-    Ok(text)
+    Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
 type Drain = (
@@ -822,6 +876,95 @@ fn respond(
     Ok(())
 }
 
+fn respond_interactive_ack(stream: &mut UnixStream) -> Result<()> {
+    let payload = serde_json::json!({
+        "ok": true,
+        "exit": 0,
+        "decision": "allow",
+        "interactive": true,
+    });
+    stream
+        .write_all(format!("{payload}\n").as_bytes())
+        .context("write interactive ack")?;
+    stream.flush().ok();
+    Ok(())
+}
+
+fn run_su_interactive(stream: &mut UnixStream, su: &Path, uid: u32) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+
+    let mut child = std::process::Command::new(su)
+        .env(supercall::REQUEST_UID_ENV, uid.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("spawn interactive {}", su.display()))?;
+
+    let stdout = child.stdout.take().context("interactive stdout")?;
+    let stderr = child.stderr.take().context("interactive stderr")?;
+    let mut child_stdin = child.stdin.take().context("interactive stdin")?;
+    let mut socket_out = stream.try_clone().context("clone socket for output")?;
+    let mut socket_in = stream.try_clone().context("clone socket for input")?;
+
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let pump = |mut pipe: Box<dyn io::Read + Send>| {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+    };
+    let _out_pump = pump(Box::new(stdout));
+    let _err_pump = pump(Box::new(stderr));
+    drop(tx);
+
+    let _writer_thread = thread::spawn(move || {
+        while let Ok(bytes) = rx.recv() {
+            if socket_out.write_all(&bytes).is_err() {
+                break;
+            }
+            let _ = socket_out.flush();
+        }
+        let _ = socket_out.shutdown(std::net::Shutdown::Write);
+    });
+
+    // stdin -> shell; detach cleanly when shell closes stdin or socket EOFs.
+    let _in_thread = thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match socket_in.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if child_stdin.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    let _ = child_stdin.flush();
+                }
+            }
+        }
+        drop(child_stdin);
+        let _ = socket_in.shutdown(std::net::Shutdown::Both);
+    });
+
+    // Do not join pipe pumps: background daemons spawned by the root shell may
+    // inherit stdout/stderr write ends and keep them open long after shell exit.
+    let _ = child.wait();
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    Ok(())
+}
+
 pub fn generate_socket_name() -> String {
     const HEX: &[u8] = b"0123456789abcdef";
     let mut bytes = [0u8; 12];
@@ -846,6 +989,9 @@ pub fn write_socket_name(name: &str) -> Result<()> {
     std::fs::write(path, name)?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
+    if let Err(e) = crate::sucompat::write_public_socket_name(name) {
+        warn!("[daemon] write public socket name failed (non-fatal): {e:#}");
+    }
     Ok(())
 }
 

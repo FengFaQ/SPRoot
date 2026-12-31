@@ -208,27 +208,53 @@ fun ModulePager(
         installing = true
         installRaw = null
         installError = null
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        actionLogTitle = "模块安装终端"
+        actionLogText = "正在准备安装…\n"
+        actionLogFailed = false
+        actionLogRunning = true
         Thread {
-            runCatching {
+            val appendLog: (String) -> Unit = { line ->
+                mainHandler.post { actionLogText = actionLogText + line + "\n" }
+            }
+            try {
                 val name = queryDisplayName(appContext, uri) ?: "module.zip"
                 val target = java.io.File(appContext.cacheDir, "module-upload-${System.currentTimeMillis()}.zip")
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
                     target.outputStream().use { out -> input.copyTo(out) }
                 } ?: throw IllegalStateException("无法读取所选文件")
                 zipName = name
+                mainHandler.post { actionLogTitle = "安装终端：$name" }
                 val error = ModuleRepository.validateZip(target)
                 if (error != null) {
                     target.delete()
                     installError = "校验失败：$error"
                     installing = false
+                    mainHandler.post {
+                        actionLogText = actionLogText + "[!] 校验失败：$error\n"
+                        actionLogFailed = true
+                        actionLogRunning = false
+                    }
                     showToast(appContext, installError ?: "")
                     return@Thread
                 }
                 AppLog.info("Modules", "已选择模块包：$name（${Capabilities.formatBytes(target.length())}）")
-                val r = ModuleRepository.install(appContext, k, target)
+                appendLog("模块包：$name（${Capabilities.formatBytes(target.length())}）")
+                val r = ModuleRepository.install(appContext, k, target, onOutputLine = appendLog)
                 installRaw = "exit=${r.exitCode}：${r.message}\n" +
                     (r.rawStdout.takeIf { it.isNotBlank() }?.let { "[stdout]\n$it" } ?: "") +
                     (r.rawStderr.takeIf { it.isNotBlank() }?.let { "\n[stderr]\n$it" } ?: "")
+                mainHandler.post {
+                    if (r.ok) {
+                        actionLogText = actionLogText + "\n[✓] ${r.message}\n"
+                        actionLogFailed = false
+                    } else {
+                        actionLogText = actionLogText + "\n[!] 安装失败（exit=${r.exitCode}）：${r.message}\n" +
+                            (r.rawStderr.takeIf { it.isNotBlank() }?.let { "[stderr]\n$it\n" } ?: "")
+                        actionLogFailed = true
+                    }
+                    actionLogRunning = false
+                }
                 if (r.ok) {
                     target.delete()
                     zipName = null
@@ -237,12 +263,18 @@ fun ModulePager(
                     installError = r.message
                     showToast(appContext, "模块安装失败：${r.message}")
                 }
-            }.onFailure {
-                installError = "安装异常：${it.javaClass.simpleName}: ${it.message}"
+            } catch (t: Throwable) {
+                installError = "安装异常：${t.javaClass.simpleName}: ${t.message}"
+                mainHandler.post {
+                    actionLogText = actionLogText + "[!] 安装异常：${t.javaClass.simpleName}: ${t.message}\n"
+                    actionLogFailed = true
+                    actionLogRunning = false
+                }
                 showToast(appContext, installError ?: "")
-                AppLog.error("Modules", "安装模块失败", it)
+                AppLog.error("Modules", "安装模块失败", t)
+            } finally {
+                installing = false
             }
-            installing = false
         }.start()
     }
 

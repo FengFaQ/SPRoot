@@ -133,14 +133,45 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 	std::memcpy(empty_root_key_buf, kAuthToken, sizeof(kAuthToken));
 	std::memcpy(empty_root_key_buf + 32, &manager_uid, sizeof(manager_uid));
 
+	// sucompat 路径（KSU/APatch 路线）：/system/bin/su 在 do_execve 汇聚点被原地改写
+	// 为 SPRoot su 客户端路径。必须与 spd/src/defs.rs 的 SU_CLIENT_PATH 严格一致。
+	// 只改 filename->name 指向缓冲区里的字符串内容（getname_flags 的 iname 位于 4096B
+	// names_cache 分配内，27B 目标路径 + NUL 完全放得下），绝不改 name 指针本身，
+	// 因此后续 alloc_bprm/lookup 用新路径、putname 仍安全释放原指针。
+	// 布局固定：0..47 认证块，48..51 原首指令 restore 槽（入口 b 落在 +48），
+	// 52..55 `b label_code` 跳过内嵌字符串数据，56..71 su_path(15B+NUL 填充至 16B)，
+	// 72..99 client(27B+填充至 28B)；所有数据块起点均 4 字节对齐以满足 ADR。
+	constexpr char kSuPath[] = "/system/bin/su";
+	constexpr char kSuClientPath[] = "/data/local/tmp/.sproot/su";
+	static_assert(sizeof(kSuPath) == 15, "kSuPath must be 14 chars + NUL");
+	static_assert(sizeof(kSuClientPath) == 27, "kSuClientPath must be 26 chars + NUL");
+	static_assert(ROOT_KEY_LEN == 48, "auth block is 48 bytes; restore slot sits at offset 48");
+	uint8_t su_path_padded[16] = { 0 };
+	uint8_t client_path_padded[28] = { 0 };
+	std::memcpy(su_path_padded, kSuPath, sizeof(kSuPath));
+	std::memcpy(client_path_padded, kSuClientPath, sizeof(kSuClientPath));
+
 	size_t restore_insn_offset = 0;
-	std::vector<uint8_t> bytes = assemble_aarch64([=, &restore_insn_offset](asmjit::a64::Assembler* a) {
+	int su_data_offset = 0;
+	int client_data_offset = 0;
+	std::vector<uint8_t> bytes = assemble_aarch64([=, &restore_insn_offset, &su_data_offset, &client_data_offset](asmjit::a64::Assembler* a) {
 		Label label_end = a->newLabel();
 		Label label_cycle_name = a->newLabel();
+		Label label_sucompat = a->newLabel();
+		Label label_su_cycle = a->newLabel();
+		Label label_su_write = a->newLabel();
+		Label label_code = a->newLabel();
 		int key_start = a->offset();
 		a->embed((const uint8_t*)empty_root_key_buf, sizeof(empty_root_key_buf));
 		restore_insn_offset = a->offset();
 		a->mov(x0, x0);
+		a->b(label_code);
+		su_data_offset = a->offset();
+		a->embed(su_path_padded, sizeof(su_path_padded));
+		client_data_offset = a->offset();
+		a->embed(client_path_padded, sizeof(client_path_padded));
+		a->bind(label_code);
+
 		a->mov(x11, Imm(uint64_t(-MAX_ERRNO)));
 		a->cmp(a64::x(m_doexecve_reg_param.do_execve_filename_reg), x11);
 		a->b(CondCode::kCS, label_end);
@@ -158,7 +189,8 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 		a->ldrb(w14, ptr(x11).post(1));
 		a->ldrb(w15, ptr(x12).post(1));
 		a->cmp(w14, w15);
-		a->b(CondCode::kNE, label_end);
+		// struct filename* 形态才做 sucompat（single_char_ptr 无法安全内核实写，跳过）
+		a->b(CondCode::kNE, m_doexecve_reg_param.is_single_char_ptr ? label_end : label_sucompat);
 		a->cbnz(w15, label_cycle_name);
 		emit_get_current(a, x12);
 		if (manager_uid != 0) {
@@ -206,6 +238,33 @@ size_t PatchDoExecve::patch_do_execve(const SymbolRegion& hook_func_start_region
 		}
 
 		a->str(wzr, ptr(x12, task_struct_seccomp_offset));
+		// 提权分支结束：跳过 sucompat 块，直接去 label_end 跳回原函数+4。
+		a->b(label_end);
+
+		if (!m_doexecve_reg_param.is_single_char_ptr) {
+			// sucompat：filename->name == "/system/bin/su" 时原地覆写为客户端路径。
+			// 注意 x11/x12 在 token 比较循环中已 post-increment，这里必须重读。
+			a->bind(label_sucompat);
+			a->ldr(x11, ptr(a64::x(m_doexecve_reg_param.do_execve_filename_reg)));
+			a->cbz(x11, label_end);
+			int su_path_adr = su_data_offset - a->offset();
+			aarch64_asm_adr_x(a, x12, su_path_adr);
+			a->bind(label_su_cycle);
+			a->ldrb(w14, ptr(x11).post(1));
+			a->ldrb(w15, ptr(x12).post(1));
+			a->cmp(w14, w15);
+			a->b(CondCode::kNE, label_end);
+			a->cbnz(w15, label_su_cycle);
+
+			// 命中 /system/bin/su：把客户端路径逐字节（含 NUL）写入原 name 缓冲区。
+			a->ldr(x14, ptr(a64::x(m_doexecve_reg_param.do_execve_filename_reg)));
+			int client_path_adr = client_data_offset - a->offset();
+			aarch64_asm_adr_x(a, x12, client_path_adr);
+			a->bind(label_su_write);
+			a->ldrb(w15, ptr(x12).post(1));
+			a->strb(w15, ptr(x14).post(1));
+			a->cbnz(w15, label_su_write);
+		}
 		a->bind(label_end);
 		aarch64_asm_b(a, (int32_t)(hook_jump_back_addr - (hook_func_start_addr + a->offset())));
 		std::cout << print_aarch64_asm(a) << std::endl;

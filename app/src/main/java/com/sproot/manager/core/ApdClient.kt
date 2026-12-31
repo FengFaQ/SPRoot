@@ -83,6 +83,7 @@ object ApdClient {
         sContext: String? = null,
         timeoutSec: Int? = null,
         outputLineLimit: Int = 2000,
+        onOutputLine: ((String) -> Unit)? = null,
     ): Result {
         require(command.isNotEmpty()) { "root-exec 需要目标命令" }
         return rootLock.withLockCompat {
@@ -124,6 +125,7 @@ object ApdClient {
                                 if (captured < outputLineLimit) {
                                     stdout.append(line).append('\n')
                                     AppLog.debug(TAG, "stdout| $line")
+                                    onOutputLine?.let { cb -> runCatching { cb(line) } }
                                     captured++
                                 } else {
                                     truncated.set(true)
@@ -140,6 +142,7 @@ object ApdClient {
                                 if (captured < outputLineLimit) {
                                     stderr.append(line).append('\n')
                                     AppLog.warn(TAG, "stderr| $line")
+                                    onOutputLine?.let { cb -> runCatching { cb(line) } }
                                     captured++
                                 } else {
                                     truncated.set(true)
@@ -213,6 +216,7 @@ object ApdClient {
         uid: Int? = null,
         sContext: String? = null,
         timeoutSec: Int? = null,
+        onOutputLine: ((String) -> Unit)? = null,
     ): Result = rootExec(
         context = context,
         superKey = superKey,
@@ -220,6 +224,7 @@ object ApdClient {
         uid = uid,
         sContext = sContext,
         timeoutSec = timeoutSec,
+        onOutputLine = onOutputLine,
     )
 
     fun bundledApdVersion(context: Context): Map<String, String> = runCatching {

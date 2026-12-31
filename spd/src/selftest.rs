@@ -615,6 +615,27 @@ pub fn run(json: bool) -> Result<()> {
     };
     checks.push(su_check);
 
+    let su_client_check = if deployed {
+        let path = Path::new(defs::SU_CLIENT_PATH);
+        let executable = is_executable(path);
+        let dir_ok = mode_of(Path::new(defs::SU_CLIENT_DIR)) == Some(0o755);
+        Check::new(
+            "su_client",
+            executable && dir_ok,
+            false,
+            format!(
+                "{} executable={} dir_mode={:?} sock_file={}",
+                defs::SU_CLIENT_PATH,
+                executable,
+                mode_of(Path::new(defs::SU_CLIENT_DIR)),
+                Path::new(defs::SU_CLIENT_SOCK_FILE).is_file()
+            ),
+        )
+    } else {
+        Check::pending("su_client", "first-boot self-check")
+    };
+    checks.push(su_client_check);
+
     for (name, path, want) in [
         ("dir_sproot", defs::SPROOT_DIR, 0o700u32),
         ("dir_ap", defs::WORKING_DIR, 0o700),

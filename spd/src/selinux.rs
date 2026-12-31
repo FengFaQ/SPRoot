@@ -11,7 +11,7 @@ pub unsafe fn setcon_raw(con: &std::ffi::CStr) -> io::Result<()> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    let bytes = con.to_bytes_with_nul();
+    let bytes = con.to_bytes();
     let mut off = 0usize;
     while off < bytes.len() {
         let n = unsafe {

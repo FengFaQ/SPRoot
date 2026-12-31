@@ -123,6 +123,7 @@ fn classify_install_error(err: &anyhow::Error) -> i32 {
 fn say(quiet: bool, msg: &str) {
     if quiet {
         log::info!("{msg}");
+        eprintln!("{msg}");
     } else {
         println!("{msg}");
     }
@@ -144,6 +145,7 @@ fn exec_install_script(
     command
         .args(["sh", "-c", &install_script])
         .envs(get_common_script_envs(Some(module_id)))
+        .env("BOOTMODE", "true")
         .env("OUTFD", "1")
         .env("ZIPFILE", realpath)
         .process_group(0);

@@ -19,7 +19,7 @@ use crate::{
     utils,
 };
 
-const TABLE_VERSION: u32 = 2;
+const TABLE_VERSION: u32 = 3;
 
 const PROTECTED_UIDS: [i32; 1] = [0];
 
@@ -107,7 +107,8 @@ impl AuthEntry {
             request_count: 0,
             to_uid: 0,
             sctx: String::new(),
-            exclude: false,
+            // Unauthorised apps are excluded from module mounts by default.
+            exclude: true,
         }
     }
 
@@ -204,6 +205,17 @@ fn decide(protected: bool, table_valid: bool, state: Option<AuthState>) -> Decis
     }
 }
 
+fn normalize_exclude_defaults(entries: &mut BTreeMap<i32, AuthEntry>) -> usize {
+    let mut rewritten = 0usize;
+    for entry in entries.values_mut() {
+        if entry.state != AuthState::Allow && !entry.exclude {
+            entry.exclude = true;
+            rewritten += 1;
+        }
+    }
+    rewritten
+}
+
 fn normalize_legacy_entries(entries: &mut BTreeMap<i32, AuthEntry>) -> usize {
     let mut rewritten = 0usize;
     for entry in entries.values_mut() {
@@ -298,6 +310,7 @@ struct Loaded {
     valid: bool,
     migrated: bool,
     normalized_ask_rows: usize,
+    normalized_exclude_default: usize,
 }
 
 fn store_exists() -> bool {
@@ -316,11 +329,23 @@ fn load_store() -> Loaded {
                         "[auth] whitelist migration: {normalized_ask_rows} legacy ask row(s) -> deny"
                     );
                 }
+                let normalized_exclude_default = if store.version < TABLE_VERSION {
+                    let n = normalize_exclude_defaults(&mut entries);
+                    if n > 0 {
+                        info!(
+                            "[auth] exclude default migration: {n} non-allow row(s) -> exclude=true"
+                        );
+                    }
+                    n
+                } else {
+                    0
+                };
                 Loaded {
                     entries,
                     valid: true,
                     migrated: false,
                     normalized_ask_rows,
+                    normalized_exclude_default,
                 }
             }
             Err(e) => {
@@ -333,6 +358,7 @@ fn load_store() -> Loaded {
                     valid: false,
                     migrated: false,
                     normalized_ask_rows: 0,
+                    normalized_exclude_default: 0,
                 }
             }
         },
@@ -354,6 +380,7 @@ fn load_store() -> Loaded {
                     valid: true,
                     migrated: true,
                     normalized_ask_rows: 0,
+                    normalized_exclude_default: 0,
                 }
             } else if legacy.configs.is_empty() && !legacy.valid {
                 warn!("[auth] legacy config unparseable; refusing to treat as valid empty table");
@@ -362,6 +389,7 @@ fn load_store() -> Loaded {
                     valid: false,
                     migrated: false,
                     normalized_ask_rows: 0,
+                    normalized_exclude_default: 0,
                 }
             } else {
                 Loaded {
@@ -369,6 +397,7 @@ fn load_store() -> Loaded {
                     valid: true,
                     migrated: false,
                     normalized_ask_rows: 0,
+                    normalized_exclude_default: 0,
                 }
             }
         }
@@ -382,6 +411,7 @@ fn load_store() -> Loaded {
                 valid: false,
                 migrated: false,
                 normalized_ask_rows: 0,
+                normalized_exclude_default: 0,
             }
         }
     }
@@ -764,6 +794,29 @@ pub fn stats() -> AuthStats {
 }
 
 
+fn default_exclude_for_state(state: AuthState) -> bool {
+    state != AuthState::Allow
+}
+
+fn apply_state_change(entry: &mut AuthEntry, state: Option<AuthState>, exclude: Option<bool>, now: u64) {
+    if let Some(state) = state {
+        entry.state = state;
+        if state == AuthState::Allow {
+            entry.touch_grant(now);
+            // Granting root automatically cancels module exclusion.
+            if exclude.is_none() {
+                entry.exclude = default_exclude_for_state(state);
+            }
+        } else if exclude.is_none() {
+            // Denying/revoking restores the default module exclusion.
+            entry.exclude = default_exclude_for_state(state);
+        }
+    }
+    if let Some(exclude) = exclude {
+        entry.exclude = exclude;
+    }
+}
+
 fn apply_change(uid: i32, state: Option<AuthState>, exclude: Option<bool>) -> Result<Change> {
     ensure!(uid >= 0, "uid must be >= 0 (got {uid})");
     require_any_change(state, exclude)?;
@@ -782,15 +835,7 @@ fn apply_change(uid: i32, state: Option<AuthState>, exclude: Option<bool>) -> Re
     if entry.package.is_none() {
         entry.package = package;
     }
-    if let Some(state) = state {
-        entry.state = state;
-        if state == AuthState::Allow {
-            entry.touch_grant(now);
-        }
-    }
-    if let Some(exclude) = exclude {
-        entry.exclude = exclude;
-    }
+    apply_state_change(entry, state, exclude, now);
     let new_state = entry.state;
     let new_exclude = entry.exclude;
     let package = entry.package.clone();
@@ -959,7 +1004,7 @@ pub fn refresh_allow_list() {
         warn!("[auth] packages.list unreadable/empty, skipping prune (fail-open)");
     }
 
-    if loaded.migrated || loaded.normalized_ask_rows > 0 || entries.len() != before || moved > 0 {
+    if loaded.migrated || loaded.normalized_ask_rows > 0 || loaded.normalized_exclude_default > 0 || entries.len() != before || moved > 0 {
         if let Err(e) = save(&entries) {
             error!("[auth] refresh save failed: {e:#}");
             return;
@@ -978,7 +1023,7 @@ pub fn prepare_storage() -> Result<()> {
             defs::AUTH_LIST_FILE
         );
     }
-    if loaded.migrated || loaded.normalized_ask_rows > 0 || !store_exists() {
+    if loaded.migrated || loaded.normalized_ask_rows > 0 || loaded.normalized_exclude_default > 0 || !store_exists() {
         save(&loaded.entries)?;
         if loaded.migrated {
             record_event(
@@ -1246,5 +1291,32 @@ mod tests {
         assert!(json.contains("\"exclude\":true"));
         assert!(json.contains("\"previous_exclude\":false"));
         assert!(json.contains("\"state\":\"allow\""));
+    }
+
+    #[test]
+    fn default_exclude_applies_to_new_and_denied_apps() {
+        let fresh = AuthEntry::new(10100);
+        assert_eq!(fresh.state, AuthState::Deny);
+        assert!(fresh.exclude, "new/unauthorised apps are module-excluded by default");
+        assert!(!default_exclude_for_state(AuthState::Allow));
+        assert!(default_exclude_for_state(AuthState::Deny));
+    }
+
+    #[test]
+    fn granting_cancels_exclude_and_denying_restores_it() {
+        let mut entry = AuthEntry::new(10100);
+        assert!(entry.exclude);
+        apply_state_change(&mut entry, Some(AuthState::Allow), None, 42);
+        assert_eq!(entry.state, AuthState::Allow);
+        assert!(!entry.exclude, "granting root must cancel module exclusion");
+        assert_eq!(entry.last_grant_at, Some(42));
+        apply_state_change(&mut entry, Some(AuthState::Deny), None, 43);
+        assert_eq!(entry.state, AuthState::Deny);
+        assert!(entry.exclude, "revoking root must restore module exclusion");
+        // Explicit exclude still overrides the default link.
+        apply_state_change(&mut entry, Some(AuthState::Allow), Some(true), 44);
+        assert!(entry.exclude, "explicit exclude=true must be respected");
+        apply_state_change(&mut entry, None, Some(false), 45);
+        assert!(!entry.exclude, "explicit exclude=false must be respected");
     }
 }

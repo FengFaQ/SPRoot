@@ -350,6 +350,18 @@ pub fn run() -> Result<()> {
     if arg0_base == "su" {
         return crate::apd::root_shell();
     }
+    // Kernel sucompat redirect rewrites the exec path to SU_CLIENT_PATH while
+    // preserving caller argv[0]; if a caller passed a custom argv[0] (e.g. "sh"),
+    // still dispatch non-root executions of the client binary to root_shell.
+    if unsafe { libc::getuid() } != 0 {
+        let is_su_client_exe = std::fs::read_link("/proc/self/exe")
+            .ok()
+            .map(|p| p == std::path::Path::new(defs::SU_CLIENT_PATH))
+            .unwrap_or(false);
+        if is_su_client_exe {
+            return crate::apd::root_shell();
+        }
+    }
     if arg0_base == "resetprop" {
         let all_args: Vec<String> = std::env::args().collect();
         crate::resetprop::resetprop_main(&all_args)

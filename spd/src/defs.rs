@@ -89,6 +89,13 @@ pub const APATCH_PACKAGE_CONFIG_HEADER: &str = "pkg,exclude,allow,uid,to_uid,sct
 
 pub const AUTH_SOCK_FILE: &str = concatcp!(BINARY_DIR, ".su.sock");
 
+// Public sucompat client location. Must match engine/src/patch_do_execve.cpp
+// kSuClientPath ("/data/local/tmp/.sproot/su"), which is rewritten from
+// "/system/bin/su" by the do_execve hook.
+pub const SU_CLIENT_DIR: &str = "/data/local/tmp/.sproot/";
+pub const SU_CLIENT_PATH: &str = "/data/local/tmp/.sproot/su";
+pub const SU_CLIENT_SOCK_FILE: &str = "/data/local/tmp/.sproot/sock";
+
 pub const SCRIPT_TIMEOUT_SECS: u64 = 60;
 
 pub const POST_FS_DATA_BUDGET_SECS: u64 = 90;

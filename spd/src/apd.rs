@@ -143,6 +143,39 @@ pub fn root_shell() -> Result<()> {
         return Ok(());
     }
 
+    // Non-root caller: the kernel sucompat redirect sent us here (or the app
+    // invoked a copy of apd named `su`). Never trust SPROOT_REQUEST_UID from an
+    // unprivileged environment — delegate authorization to the daemon via
+    // SO_PEERCRED on the abstract socket.
+    if unsafe { libc::getuid() } != 0 {
+        let mut cmd: Option<String> = matches.opt_str("c");
+        if cmd.is_none() {
+            let mut free = matches.free.clone();
+            if !free.is_empty() && free[0] == "-" {
+                free.remove(0);
+            }
+            // `su [user] [args...]` positional form (e.g. `su root id`).
+            if !free.is_empty() {
+                let first_is_user = free[0].parse::<u32>().is_ok() || free[0] == "root";
+                if first_is_user {
+                    free.remove(0);
+                }
+                if !free.is_empty() {
+                    cmd = Some(free.join(" "));
+                }
+            }
+        }
+        if let Some(ref c) = cmd
+            && c.trim().is_empty()
+        {
+            std::process::exit(1);
+        }
+        match crate::sucompat::client_main(cmd) {
+            std::result::Result::Ok(code) => std::process::exit(code),
+            Err(_) => std::process::exit(1),
+        }
+    }
+
     let shell = matches.opt_str("s").unwrap_or("/system/bin/sh".to_string());
     let mut is_login = matches.opt_present("l");
     let preserve_env = matches.opt_present("p");

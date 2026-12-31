@@ -1511,6 +1511,38 @@ static int self_test_doexecve_contract() {
               "manager_uid == 0 must keep the legacy key comparison path");
     }
 
+    {
+        // sucompat（/system/bin/su -> SPRoot 公共客户端）内嵌断言：
+        // blob 必须同时包含原路径、目标客户端路径，且偏移 48 的 restore 槽不被数据覆盖。
+        std::vector<char> buf = make_base_buf();
+        place_func(buf, 0x1000, 0x100, PACIASP, RET);
+        KernelSymbolOffset sym = mk_sym(0x1000, 0x400, 0x1000, 0x400);
+        PatchBase base(buf, 4, {});
+        PatchDoExecve pe(base, sym);
+        std::vector<patch_bytes_data> out;
+        SymbolRegion region{ 0x200, 0x300 };
+        const size_t n = pe.patch_do_execve(region, 0x838, 0x900, out, 0x1234, 4);
+        std::string blob_bytes;
+        for (const auto& item : out) {
+            if (item.write_addr != 0x200) continue;
+            std::vector<uint8_t> b(item.str_bytes.length() / 2);
+            hex2bytes((uint8_t*)item.str_bytes.c_str(), b.data());
+            blob_bytes.assign(reinterpret_cast<const char*>(b.data()), b.size());
+        }
+        check("dx_sucompat_blob_produced", n > 0 && n <= region.size && blob_bytes.size() == n,
+              "do_execve blob 必须在 0x300 cave 预算内成功生成");
+        check("dx_sucompat_embeds_su_path",
+              blob_bytes.find(std::string("/system/bin/su\0", 15)) != std::string::npos,
+              "sucompat blob 必须内嵌 /system/bin/su");
+        check("dx_sucompat_embeds_client_path",
+              blob_bytes.find(std::string("/data/local/tmp/.sproot/su\0", 27)) != std::string::npos,
+              "sucompat blob 必须内嵌公共 su 客户端路径");
+        const bool restore_slot_ok = blob_bytes.size() > 52 &&
+            blob_bytes[48] != '\0' && std::string(blob_bytes.data(), 16) == "SPROOTAutoAuthMa";
+        check("dx_sucompat_auth_block_and_restore_intact", restore_slot_ok,
+              "blob 偏移 0 认证块与偏移 48 restore 槽布局必须保持");
+    }
+
     std::cout << "DXRESULT " << (failures == 0 ? "PASS" : "FAIL")
               << " " << std::to_string(total - failures) << "/" << std::to_string(total) << " cases\n";
     return failures == 0 ? OK : 1;

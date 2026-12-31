@@ -212,10 +212,13 @@ fun AuthPager(
     }
 
     fun applyState(uid: Int, state: AuthState) {
+        // Granting root cancels module exclusion; denying restores the default exclusion.
         snapshot = snapshot?.let { current ->
-            current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(state = state) else it })
+            current.copy(apps = current.apps.map {
+                if (it.uid == uid) it.copy(state = state, exclude = state != AuthState.ALLOW) else it
+            })
         }
-        detail = detail?.takeIf { it.uid == uid }?.copy(state = state) ?: detail
+        detail = detail?.takeIf { it.uid == uid }?.copy(state = state, exclude = state != AuthState.ALLOW) ?: detail
     }
 
     fun toggle(app: AuthApp, allow: Boolean) {
@@ -229,11 +232,11 @@ fun AuthPager(
         snapshot = snapshot?.let { current ->
             current.copy(
                 apps = current.apps.map {
-                    if (it.uid == uid) it.copy(state = target) else it
+                    if (it.uid == uid) it.copy(state = target, exclude = target != AuthState.ALLOW) else it
                 },
             )
         }
-        detail = detail?.takeIf { it.uid == uid }?.copy(state = target) ?: detail
+        detail = detail?.takeIf { it.uid == uid }?.copy(state = target, exclude = target != AuthState.ALLOW) ?: detail
         Thread {
             try {
                 val r = runCatching {
@@ -981,9 +984,9 @@ private fun AuthDetailPager(
                             enabled = !busy,
                             title = "排除模块影响",
                             summary = if (app.exclude) {
-                                "该应用不挂载任何模块（Zygisk exclude 语义）；授权状态不受影响"
+                                "默认：未授权应用不挂载任何模块（Zygisk exclude 语义）；授予 root 后自动取消"
                             } else {
-                                "当前会挂载已启用模块；打开后该应用看不到任何模块改动"
+                                "当前会挂载已启用模块（已授予 root 时自动取消排除）；打开后该应用看不到任何模块改动"
                             },
                         )
                     }

@@ -20,6 +20,7 @@ mod selinux;
 mod selftest;
 mod restorecon;
 mod sepolicy;
+mod sucompat;
 mod supercall;
 mod utils;
 fn main() -> anyhow::Result<()> {

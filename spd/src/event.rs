@@ -125,7 +125,7 @@ pub fn on_post_data_fs(superkey: Option<&str>) -> Result<()> {
                 "[post-fs-data] policy load took {:.3}s",
                 sepol_started.elapsed().as_secs_f64()
             );
-            sepol.magisk_rules();
+            crate::sepolicy::apply_sproot_rules(&mut sepol);
             let apply_started = std::time::Instant::now();
             let applied = sepol.to_file("/sys/fs/selinux/load");
             let apply_elapsed = apply_started.elapsed();
@@ -604,6 +604,107 @@ pub fn start_uid_listener() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Fast half of late post-fs-data: swap `modules_update` into `modules` so
+/// installed modules stop reporting "pending reboot". Returns true when a
+/// catch-up was needed (caller must then schedule [on_late_post_fs_data_scripts]).
+pub fn on_late_post_fs_data_swap() -> bool {
+    if bootstate::post_fs_data_ran_this_boot() {
+        info!("[late-post-fs-data] post-fs-data already ran this boot; skipping");
+        return false;
+    }
+    info!("[late-post-fs-data] post-fs-data was not observed this boot; swapping staged modules");
+    utils::umask(0);
+    bootstate::mark_post_fs_data_ran_this_boot();
+
+    if utils::has_magisk() {
+        warn!("Magisk detected, skip late post-fs-data!");
+        return false;
+    }
+    if let Err(e) = assets::ensure_binaries() {
+        warn!("ensure_binaries failed: {e} — continuing with degraded module support");
+    }
+    if Path::new(defs::MODULE_UPDATE_DIR).exists() {
+        match module::handle_updated_modules() {
+            Ok(()) => {
+                if let Err(e) = fs::remove_dir_all(defs::MODULE_UPDATE_DIR) {
+                    warn!("cannot clean modules_update: {e}");
+                }
+            }
+            Err(e) => {
+                warn!(
+                    "handle_updated_modules failed: {e} — modules_update is KEPT so the \
+                     staged module versions are not lost; they will be retried next boot"
+                );
+            }
+        }
+    }
+    let _ = fs::remove_file(Path::new(defs::WORKING_DIR).join(defs::UPDATE_FILE_NAME));
+    true
+}
+
+/// Heavy half of late post-fs-data: run module scripts, mount hooks and prop loads.
+/// Safe to run after the daemon reports ready; deliberately skips early-boot
+/// SELinux policy injection.
+pub fn on_late_post_fs_data_scripts(superkey: Option<&str>) {
+    info!("[late-post-fs-data] running late post-fs-data scripts");
+    utils::umask(0);
+    if utils::is_safe_mode(superkey) {
+        warn!("safe mode, skip late post-fs-data module activation");
+        if let Err(e) = module::disable_all_modules() {
+            warn!("disable all modules failed: {}", e);
+        }
+        return;
+    }
+    if let Ok(failed) = crate::module_config::clear_all_temp_configs()
+        && !failed.is_empty()
+    {
+        warn!(
+            "clear temp configs: {} file(s) survived and keep overriding their module: {}",
+            failed.len(),
+            failed.join(", ")
+        );
+    }
+    let budget = StageBudget::new("late-post-fs-data", defs::POST_FS_DATA_BUDGET_SECS);
+    let mut skipped_by_budget = 0usize;
+    if let Err(e) = module::prune_modules_bounded(Some(std::time::Instant::now() + budget.remaining())) {
+        warn!("prune modules failed: {}", e);
+    }
+    if let Err(e) = restorecon::restorecon() {
+        warn!("restorecon failed: {}", e);
+    }
+    if module::load_sepolicy_rule_bounded(Some(std::time::Instant::now() + budget.remaining())).is_err() {
+        warn!("load sepolicy.rule failed");
+    }
+    let mount_timeout = budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS);
+    if let Err(e) = metamodule::exec_mount_script_bounded(defs::MODULE_DIR, mount_timeout) {
+        warn!("execute metamodule mount failed: {e}");
+    }
+    if budget.has_budget() {
+        if let Err(e) = exec_stage_budgeted("post-fs-data", &budget, &mut skipped_by_budget, true) {
+            warn!("exec post-fs-data scripts failed: {}", e);
+        }
+        match budget.timeout_for_script(defs::SCRIPT_TIMEOUT_SECS) {
+            Some(t) => if let Err(e) =
+                lua::exec_stage_lua_bounded("post-fs-data", true, superkey.unwrap_or(""), Some(t))
+            {
+                warn!("Failed to exec post-fs-data lua: {}", e);
+            },
+            None => {
+                skipped_by_budget += 1;
+                warn!("[late-post-fs-data] budget exhausted before lua");
+            }
+        }
+        if let Err(e) = module::load_system_prop() {
+            warn!("load system.prop failed: {}", e);
+        }
+        run_stage_budgeted("post-mount", superkey, true, &budget, &mut skipped_by_budget);
+    } else {
+        warn!("[late-post-fs-data] budget exhausted, skipping module scripts");
+    }
+    let _ = env::set_current_dir("/");
+    info!("{}", budget.summary(skipped_by_budget));
 }
 
 #[cfg(test)]

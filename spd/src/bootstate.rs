@@ -22,12 +22,39 @@ fn write_count(count: u32) {
     }
 }
 
-pub fn post_fs_data_start() -> u32 {
-    const BOOT_ID_FILE: &str = "/data/adb/sproot/boot_id";
-    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+pub fn boot_id_path() -> &'static str {
+    "/data/adb/sproot/boot_id"
+}
+
+pub fn current_boot_id() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .unwrap_or_default()
         .trim()
-        .to_string();
+        .to_string()
+}
+
+pub fn post_fs_data_ran_this_boot() -> bool {
+    let boot_id = current_boot_id();
+    if boot_id.is_empty() {
+        return false;
+    }
+    fs::read_to_string(boot_id_path())
+        .map(|s| s.trim() == boot_id)
+        .unwrap_or(false)
+}
+
+pub fn mark_post_fs_data_ran_this_boot() {
+    let boot_id = current_boot_id();
+    if boot_id.is_empty() {
+        return;
+    }
+    let _ = fs::create_dir_all(defs::SPROOT_DIR);
+    let _ = fs::write(boot_id_path(), &boot_id);
+}
+
+pub fn post_fs_data_start() -> u32 {
+    const BOOT_ID_FILE: &str = "/data/adb/sproot/boot_id";
+    let boot_id = current_boot_id();
     if !boot_id.is_empty()
         && fs::read_to_string(BOOT_ID_FILE).map(|s| s.trim() == boot_id).unwrap_or(false)
     {
@@ -37,10 +64,7 @@ pub fn post_fs_data_start() -> u32 {
     }
     let count = read_count().saturating_add(1);
     write_count(count);
-    if !boot_id.is_empty() {
-        let _ = fs::create_dir_all(defs::SPROOT_DIR);
-        let _ = fs::write(BOOT_ID_FILE, &boot_id);
-    }
+    mark_post_fs_data_ran_this_boot();
     info!("[bootstate] boot attempt #{count}");
 
     if count >= BOOT_COUNT_THRESHOLD

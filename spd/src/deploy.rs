@@ -118,6 +118,12 @@ pub fn deploy_with_key(source: Option<PathBuf>, key: &secret::SecretKey) -> Resu
 
     info!("[deploy] step 7/10: hidden su deployment");
     let (hidden_file, hidden_dir) = install_su(key_abi.as_str(), &apd_src)?;
+    if let Err(e) = crate::sucompat::install_client_from_file(&apd_src) {
+        warn!("[deploy] public su client install failed (sucompat unavailable): {e:#}");
+    }
+    crate::sepolicy::apply_sproot_policy_live()
+        .map_err(|e| warn!("[deploy] live sepolicy rules failed: {e:#}"))
+        .ok();
 
     info!("[deploy] step 8/10: allow list");
     init_allow_list()?;
@@ -155,6 +161,7 @@ pub fn undeploy(keep_modules: bool) -> Result<()> {
         }};
     }
     rm!(concat_path(defs::BINARY_DIR, "su"));
+    crate::sucompat::remove_client();
 
     let mut hidden_dirs: Vec<String> = Vec::new();
     if let Some(state) = read_state() {
@@ -1103,6 +1110,15 @@ fn smoke_check() -> Result<()> {
             "smoke check failed: {} missing",
             path.display()
         );
+    }
+    let client_path = Path::new(defs::SU_CLIENT_PATH);
+    if !client_path.is_file() {
+        warn!("[deploy] public su client {} missing", client_path.display());
+    } else {
+        let mode = fs::metadata(client_path)?.permissions().mode() & 0o777;
+        if mode != 0o755 {
+            warn!("[deploy] public su client mode {mode:o} != 755");
+        }
     }
     let mode = fs::metadata(defs::SPROOT_KEY_FILE)?.permissions().mode() & 0o777;
     ensure!(mode == 0o600, "key file mode {mode:o} != 600");
