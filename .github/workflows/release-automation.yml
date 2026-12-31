@@ -262,7 +262,7 @@ jobs:
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           LABEL: ${{ steps.meta.outputs.label }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
         run: |
           set -euo pipefail
           OUT="${{ steps.stage.outputs.staged }}"
@@ -272,12 +272,15 @@ jobs:
               --prerelease \
               --notes-file "$OUT/CHANGELOG-${LABEL}.md"
           else
-            gh release create "$TAG" \
+            if ! gh release create "$TAG" \
               --target "${{ steps.meta.outputs.sha }}" \
               --title "SPRoot $TAG (${{ steps.meta.outputs.date }})" \
               --draft \
               --prerelease \
-              --notes-file "$OUT/CHANGELOG-${LABEL}.md"
+              --notes-file "$OUT/CHANGELOG-${LABEL}.md"; then
+              echo "::warning::GITHUB_TOKEN 在 API 手动触发的下游 workflow_run 中无创建 Release 权限（GitHub 平台策略 403）。请通过 push 推送触发自动发布，或在仓库 Secrets 配置 RELEASE_PAT，或手动触发 release-automation。"
+              exit 0
+            fi
           fi
           find "$OUT" -type f ! -name 'CHANGELOG*' -exec gh release upload "$TAG" --clobber {} +
           PRESENT=$(gh release view "$TAG" --json assets --jq '.assets[].name')
