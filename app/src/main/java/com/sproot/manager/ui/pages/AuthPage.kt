@@ -63,6 +63,7 @@ import com.sproot.manager.core.ApdClient
 import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.AuthApp
 import com.sproot.manager.core.AuthLogEntry
+import com.sproot.manager.core.AuthOpResult
 import com.sproot.manager.core.AuthRepository
 import com.sproot.manager.core.AuthState
 import com.sproot.manager.core.SecretStore
@@ -242,7 +243,7 @@ fun AuthPager(
                         AuthRepository.revoke(appContext, key, uid)
                     }
                 }.getOrElse {
-                    AuthOpResultUi(false, "授权操作异常：${it.javaClass.simpleName}: ${it.message}")
+                    AuthOpResult(false, true, "授权操作异常：${it.javaClass.simpleName}: ${it.message}")
                 }
                 MAIN_HANDLER.post {
                     actionMsg = r.message
@@ -254,8 +255,6 @@ fun AuthPager(
             }
         }.start()
     }
-
-    private data class AuthOpResultUi(val ok: Boolean, val message: String)
 
     fun setExclude(app: AuthApp, exclude: Boolean) {
         val uid = app.uid
@@ -271,7 +270,7 @@ fun AuthPager(
         Thread {
             try {
                 val r = runCatching { AuthRepository.setExclude(appContext, key, uid, exclude) }
-                    .getOrElse { AuthOpResultUi(false, "设置异常：${it.message}") }
+                    .getOrElse { AuthOpResult(false, true, "设置异常：${it.message}") }
                 MAIN_HANDLER.post {
                     actionMsg = r.message
                     if (!r.ok) {
