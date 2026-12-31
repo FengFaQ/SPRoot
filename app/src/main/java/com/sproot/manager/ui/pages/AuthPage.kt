@@ -152,6 +152,7 @@ fun AuthPager(
 
     var snapshot by remember { mutableStateOf<AuthRepository.UnifiedResult?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var pendingReload by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var searchStatus by remember { mutableStateOf(SearchStatus(label = "搜索应用")) }
     var sortType by remember {
@@ -167,7 +168,6 @@ fun AuthPager(
     var busyUids by remember { mutableStateOf(setOf<Int>()) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
     var showSystemApps by remember { mutableStateOf(UiPrefs.loadAuthShowSystemApps(context)) }
-    val latestShowSystemApps = rememberUpdatedState(showSystemApps)
 
     val scrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
@@ -175,23 +175,34 @@ fun AuthPager(
     val backdrop = rememberBlurBackdrop(enableBlur)
 
     fun load() {
-        if (loading) return
+        if (loading) {
+            pendingReload = true
+            return
+        }
         loading = true
+        val showSys = showSystemApps
         Thread {
-            val r = runCatching {
-                AuthRepository.unifiedList(appContext, key, includeSystemApps = latestShowSystemApps.value)
-            }.getOrElse {
-                AuthRepository.UnifiedResult(
-                    ok = false,
-                    authOk = false,
-                    message = "读取授权列表异常：${it.javaClass.simpleName}: ${it.message}",
-                    apps = emptyList(),
-                )
+            try {
+                val r = runCatching {
+                    AuthRepository.unifiedList(appContext, key, includeSystemApps = showSys)
+                }.getOrElse {
+                    AuthRepository.UnifiedResult(
+                        ok = false,
+                        authOk = false,
+                        message = "读取授权列表异常：${it.javaClass.simpleName}: ${it.message}",
+                        apps = emptyList(),
+                    )
+                }
+                snapshot = r
+                detail = detail?.let { open -> r.apps.firstOrNull { it.uid == open.uid } ?: open }
+                if (!r.ok) AppLog.error("Auth", "授权状态读取异常：${r.message}")
+            } finally {
+                loading = false
+                if (pendingReload) {
+                    pendingReload = false
+                    load()
+                }
             }
-            snapshot = r
-            detail = detail?.let { open -> r.apps.firstOrNull { it.uid == open.uid } ?: open }
-            loading = false
-            if (!r.authOk) AppLog.error("Auth", "授权状态读取失败：${r.message}")
         }.start()
     }
 
@@ -476,39 +487,49 @@ fun AuthPager(
                 ) {
                     if (!probed || (loading && apps.isEmpty())) {
                         item { CenterText("正在读取已安装应用…") }
-                    } else if (visibleGroups.isEmpty()) {
-                        item {
-                            EmptyAuthState(
-                                searchEmpty = query.isNotBlank(),
-                            )
-                        }
                     } else {
-                        items(visibleGroups, key = { it.uid }, contentType = { "group" }) { group ->
-                            val expanded = expandedUids.value.contains(group.uid)
-                            Column {
-                                GroupItem(
-                                    group = group,
-                                    onToggleExpand = {
-                                        if (group.apps.size > 1) {
-                                            expandedUids.value = if (expanded) {
-                                                expandedUids.value - group.uid
-                                            } else {
-                                                expandedUids.value + group.uid
-                                            }
-                                        }
-                                    },
-                                    onOpenDetail = { detail = group.primary },
+                        snapshot?.takeIf { !it.ok }?.let { failed ->
+                            item {
+                                TopNotice(
+                                    message = failed.message + "\n可下拉刷新重试",
+                                    error = true,
                                 )
-                                AnimatedVisibility(
-                                    visible = expanded && group.apps.size > 1,
-                                    enter = expandVertically() + fadeIn(),
-                                    exit = shrinkVertically() + fadeOut(),
-                                ) {
-                                    Column {
-                                        group.apps.forEach { app ->
-                                            SimpleAppItem(app = app)
+                            }
+                        }
+                        if (visibleGroups.isEmpty()) {
+                            item {
+                                EmptyAuthState(
+                                    searchEmpty = query.isNotBlank(),
+                                )
+                            }
+                        } else {
+                            items(visibleGroups, key = { it.uid }, contentType = { "group" }) { group ->
+                                val expanded = expandedUids.value.contains(group.uid)
+                                Column {
+                                    GroupItem(
+                                        group = group,
+                                        onToggleExpand = {
+                                            if (group.apps.size > 1) {
+                                                expandedUids.value = if (expanded) {
+                                                    expandedUids.value - group.uid
+                                                } else {
+                                                    expandedUids.value + group.uid
+                                                }
+                                            }
+                                        },
+                                        onOpenDetail = { detail = group.primary },
+                                    )
+                                    AnimatedVisibility(
+                                        visible = expanded && group.apps.size > 1,
+                                        enter = expandVertically() + fadeIn(),
+                                        exit = shrinkVertically() + fadeOut(),
+                                    ) {
+                                        Column {
+                                            group.apps.forEach { app ->
+                                                SimpleAppItem(app = app)
+                                            }
+                                            Spacer(Modifier.height(6.dp))
                                         }
-                                        Spacer(Modifier.height(6.dp))
                                     }
                                 }
                             }

@@ -189,6 +189,38 @@ data class HomeSnapshot(
     companion object {
         fun load(context: android.content.Context): HomeSnapshot {
             val engine = runCatching { PatchEngine.status(context) }.getOrNull()
+            val current = InstallState.load(context)
+            if (current.status != InstallState.Status.ACTIVE &&
+                current.status != InstallState.Status.PATCHING
+            ) {
+                runCatching {
+                    val probe = com.sproot.manager.core.ApdSelfTest.run(context, timeoutSec = 10)
+                    if (probe.stage == "daemon_ready") {
+                        InstallState.markActiveDetected(
+                            context,
+                            "内核补丁与 AP 守护已就绪（stage=${probe.stage}）",
+                        )
+                    } else {
+                        val key = com.sproot.manager.core.SecretStore.get(context).readRootKey()
+                        val idResult = key?.let {
+                            com.sproot.manager.core.ApdClient.rootExec(
+                                context,
+                                it,
+                                listOf("/system/bin/id", "-u"),
+                                timeoutSec = 5,
+                            )
+                        }
+                        if (idResult != null && idResult.ok && idResult.stdout.trim() == "0") {
+                            InstallState.markActiveDetected(
+                                context,
+                                "内核补丁已生效（管理器 root-exec uid=0；AP 自检=${probe.stage}）",
+                            )
+                        }
+                    }
+                }.onFailure {
+                    com.sproot.manager.core.AppLog.warn("Home", "首页状态实时探测失败：${it.message}")
+                }
+            }
             return HomeSnapshot(
                 install = InstallState.load(context),
                 engine = engine,

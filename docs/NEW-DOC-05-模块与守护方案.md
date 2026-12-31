@@ -153,7 +153,8 @@
     "update_pending": false,
     "metamodule": false,
     "remove": false,
-    "action": false
+    "action": false,
+    "web": false
   }
 ]
 ```
@@ -171,6 +172,7 @@
 | `metamodule` | bool | `module.prop` 有 `metamodule=1` 或 `metamodule=true` | `false` | v1.1 |
 | `remove` | bool | 有 `remove` 标志文件 → 已排期在下次重启时删除（此时正确动作是 **撤销卸载**，不是再次卸载） | `false` | v1.1 |
 | `action` | bool | 模块目录有 `action.sh` 或 `<id>.lua` → `module action <id>` 有东西可跑 | `false` | v1.1 |
+| `web` | bool | 模块目录存在 `webroot/index.html` → 可打开模块 WebUI（与 APatch/KSU 约定一致） | `false` | v1.1 |
 
 **v1.1 增补只做加法**：v1.0 的 8 个键名字/顺序/语义全部不变，老客户端解析不受影响。三个新键都由**同一趟目录扫描**顺带算出（不增加 I/O），存在的原因都是「管理器无法从冻结字段推导」：
 

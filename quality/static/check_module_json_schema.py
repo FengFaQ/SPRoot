@@ -53,6 +53,7 @@ EXPECTED_KEYS: tuple[str, ...] = (
     "metamodule",
     "remove",
     "action",
+    "web",
 )
 
 V11_KEYS: tuple[str, ...] = ("metamodule", "remove", "action")

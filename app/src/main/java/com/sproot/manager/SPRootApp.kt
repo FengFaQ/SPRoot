@@ -29,13 +29,8 @@ class SPRootApp : Application() {
             }
         }.onFailure { android.util.Log.e("SPRootApp", "PATCHING 过期调和失败", it) }
         Thread {
-            val status = com.sproot.manager.core.InstallState.load(this).status
-            if (status == com.sproot.manager.core.InstallState.Status.UNPATCHED) {
-                runCatching { DaemonBootstrap.ensure(this, "cold_start_unpatched") }
-                    .onFailure { AppLog.warn("App", "冷启动 root 请求/自引导异常（不影响使用）：${it.message}") }
-            } else {
-                AppLog.info("App", "启动状态=${status.name}，跳过主动 root 请求")
-            }
+            runCatching { DaemonBootstrap.ensure(this, "cold_start") }
+                .onFailure { AppLog.warn("App", "冷启动自引导/状态探测异常（不影响使用）：${it.message}") }
         }.apply { isDaemon = true }.start()
     }
 }

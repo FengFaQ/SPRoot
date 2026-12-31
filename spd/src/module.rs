@@ -1671,7 +1671,7 @@ fn _list_modules(path: &str) -> Vec<HashMap<String, String>> {
         let enabled = !path.join(defs::DISABLE_FILE_NAME).exists();
         let update = path.join(defs::UPDATE_FILE_NAME).exists();
         let remove = path.join(defs::REMOVE_FILE_NAME).exists();
-        let web = path.join(defs::MODULE_WEB_DIR).exists();
+        let web = path.join(defs::MODULE_WEB_DIR).join("index.html").is_file();
         let id = module_prop_map.get("id").map(|s| s.as_str()).unwrap_or("");
         let id_lua_file = format!("{}.lua", id);
         let action = path.join(defs::MODULE_ACTION_SH).exists() || path.join(&id_lua_file).exists();
@@ -1725,6 +1725,7 @@ pub fn list_modules_json() -> Result<()> {
         let metamodule = metamodule::is_metamodule(&props);
         let has_action = path.join(defs::MODULE_ACTION_SH).exists()
             || path.join(format!("{id}.lua")).exists();
+        let has_web = path.join(defs::MODULE_WEB_DIR).join("index.html").is_file();
         let version_code: i64 = props
             .get("versionCode")
             .and_then(|v| v.trim().parse::<i64>().ok())
@@ -1742,6 +1743,7 @@ pub fn list_modules_json() -> Result<()> {
             "metamodule": metamodule,
             "remove": remove_pending,
             "action": has_action,
+            "web": has_web,
         }));
     }
 

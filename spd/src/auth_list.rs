@@ -337,19 +337,30 @@ fn load_store() -> Loaded {
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let legacy = package::read_ap_package_config_validated();
+            let legacy = if Path::new(defs::APATCH_PACKAGE_CONFIG).exists() {
+                package::read_package_config_at(defs::APATCH_PACKAGE_CONFIG)
+            } else {
+                package::read_package_config_at(defs::ALLOW_LIST_FILE)
+            };
             if legacy.valid && !legacy.configs.is_empty() {
                 let entries: Vec<AuthEntry> = migrate_legacy(&legacy.configs);
                 info!(
-                    "[auth] migrated {} legacy csv row(s) from {} into {}",
+                    "[auth] migrated {} legacy csv row(s) into {}",
                     entries.len(),
-                    defs::ALLOW_LIST_FILE,
                     defs::AUTH_LIST_FILE
                 );
                 Loaded {
                     entries: entries.into_iter().map(|e| (e.uid, e)).collect(),
                     valid: true,
                     migrated: true,
+                    normalized_ask_rows: 0,
+                }
+            } else if legacy.configs.is_empty() && !legacy.valid {
+                warn!("[auth] legacy config unparseable; refusing to treat as valid empty table");
+                Loaded {
+                    entries: BTreeMap::new(),
+                    valid: false,
+                    migrated: false,
                     normalized_ask_rows: 0,
                 }
             } else {

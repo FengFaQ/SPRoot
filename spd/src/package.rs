@@ -50,63 +50,67 @@ fn is_blank_record(record: &csv::StringRecord) -> bool {
     record.iter().all(|f| f.trim().is_empty())
 }
 
-pub fn read_ap_package_config_validated() -> PackageConfigRead {
-    let max_retry = 5;
-    for _ in 0..max_retry {
-        let file = match File::open(defs::ALLOW_LIST_FILE) {
-            Ok(file) => file,
-            Err(e) => {
-                warn!("Error opening allow_list: {}", e);
-                thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-        };
-
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .trim(csv::Trim::All)
-            .flexible(true)
-            .from_reader(file);
-        let mut package_configs = Vec::new();
-        let mut success = true;
-
-        for record in reader.records() {
-            let record = match record {
-                Ok(record) => record,
-                Err(e) => {
-                    warn!("Error reading CSV record: {}", e);
-                    success = false;
-                    break;
-                }
-            };
-            if is_blank_record(&record) {
-                continue;
-            }
-            if is_header_record(&record) {
-                continue;
-            }
-            match record.deserialize::<PackageConfig>(None) {
-                Ok(mut config) => {
-                    if config.pkg.starts_with('\u{FEFF}') {
-                        config.pkg = strip_bom(&config.pkg).to_owned();
-                    }
-                    package_configs.push(config)
-                }
-                Err(e) => {
-                    warn!("Error deserializing record: {}", e);
-                    success = false;
-                    break;
-                }
-            }
-        }
-
-        if success {
+pub fn read_package_config_at(path: &str) -> PackageConfigRead {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return PackageConfigRead {
-                configs: package_configs,
+                configs: Vec::new(),
                 valid: true,
             };
         }
-        thread::sleep(Duration::from_secs(1));
+        Err(e) => {
+            warn!("Error opening package config {}: {}", path, e);
+            return PackageConfigRead {
+                configs: Vec::new(),
+                valid: false,
+            };
+        }
+    };
+
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .trim(csv::Trim::All)
+        .flexible(true)
+        .from_reader(file);
+    let mut package_configs = Vec::new();
+    for record in reader.records() {
+        let record = match record {
+            Ok(record) => record,
+            Err(e) => {
+                warn!("Error reading CSV record: {}", e);
+                return PackageConfigRead { configs: Vec::new(), valid: false };
+            }
+        };
+        if is_blank_record(&record) || is_header_record(&record) {
+            continue;
+        }
+        match record.deserialize::<PackageConfig>(None) {
+            Ok(mut config) => {
+                if config.pkg.starts_with('\u{FEFF}') {
+                    config.pkg = strip_bom(&config.pkg).to_owned();
+                }
+                package_configs.push(config);
+            }
+            Err(e) => {
+                warn!("Error deserializing record: {}", e);
+                return PackageConfigRead { configs: Vec::new(), valid: false };
+            }
+        }
+    }
+    PackageConfigRead { configs: package_configs, valid: true }
+}
+
+pub fn read_ap_package_config_validated() -> PackageConfigRead {
+    let max_retry = 3;
+    for attempt in 0..max_retry {
+        let result = read_package_config_at(defs::ALLOW_LIST_FILE);
+        if result.valid {
+            return result;
+        }
+        if attempt + 1 < max_retry {
+            thread::sleep(Duration::from_millis(20));
+        }
     }
     PackageConfigRead {
         configs: Vec::new(),

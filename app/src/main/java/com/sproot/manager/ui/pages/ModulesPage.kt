@@ -285,6 +285,10 @@ fun ModulePager(
         }.start()
     }
 
+    fun openWebUi(module: ModuleInfo) {
+        context.startActivity(ModuleWebUiActivity.intent(appContext, module.id, module.name))
+    }
+
     fun runModuleAction(module: ModuleInfo) {
         val k = key ?: return
         if (actionLogRunning) return
@@ -362,6 +366,7 @@ fun ModulePager(
             onUninstall = { confirmUninstall = detail },
             onUndoUninstall = { undoUninstallModule(detail) },
             onRunAction = { runModuleAction(detail) },
+            onOpenWebUi = { openWebUi(detail) },
         )
         ConfirmDialog(
             show = confirmUninstall != null,
@@ -592,6 +597,7 @@ fun ModulePager(
                                     onUninstall = { detailModule = currentModuleState.value },
                                     onUndoUninstall = { undoUninstallModule(currentModuleState.value) },
                                     onRunAction = { runModuleAction(currentModuleState.value) },
+                                    onOpenWebUi = { openWebUi(currentModuleState.value) },
                                 )
                             }
                         }
@@ -633,6 +639,7 @@ fun ModulePager(
                             onUninstall = { detailModule = currentModuleState.value },
                             onUndoUninstall = { undoUninstallModule(currentModuleState.value) },
                             onRunAction = { runModuleAction(currentModuleState.value) },
+                            onOpenWebUi = { openWebUi(currentModuleState.value) },
                         )
                     }
                 }
@@ -650,6 +657,7 @@ private fun ModuleItem(
     onUninstall: () -> Unit,
     onUndoUninstall: () -> Unit,
     onRunAction: () -> Unit,
+    onOpenWebUi: () -> Unit,
 ) {
     val secondaryContainer = colorScheme.secondaryContainer.copy(alpha = 0.8f)
     val metaBg = colorScheme.tertiaryContainer.copy(alpha = 0.6f)
@@ -733,6 +741,34 @@ private fun ModuleItem(
         )
 
         Row {
+            if (module.enabled && !module.removePending && !module.updatePending && module.hasWebUi) {
+                IconButton(
+                    minHeight = 35.dp,
+                    minWidth = 35.dp,
+                    onClick = onOpenWebUi,
+                    backgroundColor = secondaryContainer,
+                    enabled = enabled,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            modifier = Modifier.size(20.dp),
+                            imageVector = MiuixIcons.Symbol.OuterScreenApps.toImageVector(),
+                            tint = actionIconTint,
+                            contentDescription = "WebUI",
+                        )
+                        Text(
+                            modifier = Modifier.padding(start = 3.dp, end = 4.dp),
+                            text = "WebUI",
+                            color = actionIconTint,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                        )
+                    }
+                }
+            }
             if (module.enabled && !module.removePending && !module.updatePending && module.hasAction) {
                 IconButton(
                     minHeight = 35.dp,
@@ -962,6 +998,7 @@ private fun ModuleDetailPager(
     onUninstall: () -> Unit,
     onUndoUninstall: () -> Unit,
     onRunAction: () -> Unit,
+    onOpenWebUi: () -> Unit,
 ) {
     val context = LocalContext.current
     val scrollBehavior = MiuixScrollBehavior()
@@ -1089,6 +1126,24 @@ private fun ModuleDetailPager(
                             onCheckedChange = onToggle,
                             enabled = enabled,
                         )
+                        if (module.hasWebUi) {
+                            ArrowPreference(
+                                title = "打开 WebUI",
+                                summary = "在内置 WebView 中加载模块 webroot/index.html（兼容 window.ksu 接口）",
+                                startAction = {
+                                    Icon(
+                                        imageVector = MiuixIcons.Symbol.OuterScreenApps.toImageVector(),
+                                        contentDescription = null,
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(end = 12.dp)
+                                            .size(24.dp),
+                                    )
+                                },
+                                onClick = { onOpenWebUi() },
+                                enabled = module.enabled && !module.removePending,
+                            )
+                        }
                         if (module.hasAction) {
                             ArrowPreference(
                                 title = "运行 action",

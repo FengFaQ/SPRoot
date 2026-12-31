@@ -13,6 +13,7 @@ data class ModuleInfo(
     val metamodule: Boolean = false,
     val removePending: Boolean = false,
     val hasAction: Boolean = false,
+    val hasWebUi: Boolean = false,
 ) {
     val strikethrough: Boolean get() = removePending
 
@@ -33,6 +34,8 @@ data class ModuleInfo(
                 map.bool("remove_pending", default = false),
             hasAction = map.bool("action", default = false) ||
                 map.bool("has_action", default = false),
+            hasWebUi = map.bool("web", default = false) ||
+                map.bool("has_webui", default = false),
         )
 
         private fun Map<String, String>.bool(key: String, default: Boolean): Boolean =
@@ -124,7 +127,36 @@ object ModuleRepository {
             }
         }
         AppLog.info(TAG, "模块列表：${parsed.size} 个")
-        return ModulesResult(true, 0, "共 ${parsed.size} 个模块", parsed, stdout, result.stderr)
+        val enriched = enrichWebUi(context, superKey, parsed)
+        return ModulesResult(true, 0, "共 ${enriched.size} 个模块", enriched, stdout, result.stderr)
+    }
+
+    private fun enrichWebUi(
+        context: android.content.Context,
+        superKey: String,
+        modules: List<ModuleInfo>,
+    ): List<ModuleInfo> {
+        if (modules.isEmpty()) return modules
+        val script = "for d in /data/adb/modules/*/webroot/index.html; do " +
+            "[ -f \"\$d\" ] || continue; " +
+            "d=\$(dirname \"\$d\"); b=\$(basename \"\$d\"); echo \"\$b\"; done"
+        val probe = runCatching {
+            ApdClient.rootExec(
+                context = context,
+                superKey = superKey,
+                command = listOf("/system/bin/sh", "-c", script),
+                timeoutSec = 10,
+            )
+        }.getOrNull()
+        if (probe == null || !probe.ok) {
+            AppLog.warn(TAG, "WebUI webroot 兜底扫描未完成（保留 apd 字段结果）")
+            return modules
+        }
+        val ids = probe.stdout.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        return modules.map { m ->
+            val flag = m.hasWebUi || m.id in ids
+            if (flag != m.hasWebUi) m.copy(hasWebUi = flag) else m
+        }
     }
 
     fun setEnabled(context: android.content.Context, superKey: String, moduleId: String, enable: Boolean): ModulesResult {

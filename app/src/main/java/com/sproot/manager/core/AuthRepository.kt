@@ -41,8 +41,10 @@ object AuthRepository {
         superKey: String?,
         includeSystemApps: Boolean = false,
     ): UnifiedResult {
+        var enumError: String? = null
         val installed = runCatching { installedUserApps(context, includeSystemApps) }.getOrElse { error ->
             AppLog.error(TAG, "枚举已安装应用失败", error)
+            enumError = "${error.javaClass.simpleName}: ${error.message}"
             emptyList()
         }
         val authResult = list(context, superKey)
@@ -70,10 +72,17 @@ object AuthRepository {
                 .thenBy { it.label.lowercase() },
         )
         AppLog.info(TAG, "统一授权列表：已安装=${installed.size} apd=${authResult.apps.size} 合并=${all.size}")
+        val allOk = authResult.ok && enumError == null
         return UnifiedResult(
-            ok = installed.isNotEmpty() || authResult.ok,
+            ok = allOk,
             authOk = authResult.ok,
-            message = if (authResult.ok) "共 ${all.size} 个应用" else authResult.message,
+            message = when {
+                enumError != null -> "枚举已安装应用失败：$enumError（请检查应用列表可见性权限）"
+                !authResult.ok -> authResult.message
+                installed.isEmpty() && all.isNotEmpty() ->
+                    "仅显示授权表中的 ${all.size} 个应用（本机应用枚举为 0，若未开启「显示系统应用」属部分正常；否则请检查包可见性）"
+                else -> "共 ${all.size} 个应用（已安装 ${installed.size}，授权表 ${authResult.apps.size}）"
+            },
             apps = all,
         )
     }
