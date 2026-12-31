@@ -1,34 +1,34 @@
 {
   "_comment": "SPRoot Manager 原生二进制锁定表（可复现构建）。CI 只按本文件精确下载并校验 sha256，不在 latest artifact 上浮动。任何升级须显式修改本文件并单独 commit。",
-  "_updated": "2026-12-23",
+  "_updated": "2026-12-31",
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
-    "run_id": 51705709486,
+    "run_id": 52975304979,
     "file": "libskrootpatch.so",
     "target": "libskrootpatch.so",
-    "sha256": "534db38c80a6660be35b9bd74d70184f540a653ab6ff9c53fab5ba3f92658637",
-    "size": 3189152,
+    "sha256": "060382eed0c9052868a8617716ab5d367bd3b2131bd443e2790ee01fe87647f6",
+    "size": 3193392,
     "extra_assets": {
-      "ENGINE-META.txt": "6f9976cbf285b63992621cc1b9b3fedffca37f1ca9ffa59aa4f172111cd646c9",
-      "SYMBOLS-libskrootpatch.txt": "35f1c9caf281c55f8c94bd4c391fa0e26ad93dcc62c8f2fd87ea6e88babaae70",
-      "SHA256SUMS": "4c892c2e32ca0c75c63cc2e94f4b3064a63323ed3b723e619882c2c1682999d9"
+      "ENGINE-META.txt": "7e8f99486d2ff4e87ca8f792336560045b6a960fdcd6035a7c98053f6f1a5d99",
+      "SYMBOLS-libskrootpatch.txt": "a3282e5ea59b8b52022250b477ce1cc82b88a7a1bfb6c79de3e437c09645ce5c",
+      "SHA256SUMS": "ea49548a6da9f486e4b154b73fbf77c12aa5074ccbabcd5d511e0324464e9f0a"
     },
-    "commit": "0e68170a5cbd9a2e78d3a3c0dee5de20115f27ed",
-    "version": "0e68170"
+    "commit": "764d5264551f2781a6a3cf33a477fe34b128fb48",
+    "version": "764d526"
   },
   "apd": {
     "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
     "artifact": "apd-aarch64-latest",
-    "run_id": 52909777885,
+    "run_id": 52975983923,
     "file": "libapd-arm64.so",
     "target": "libapd.so",
-    "sha256": "666d785ad75a17e5f5cafe92291dadc2bae7d8a172d02258c16ab7bbdf76312e",
-    "size": 2241392,
-    "commit": "929a668445a2dbe34eeec70b643af1b88f84b6a8",
-    "version": "929a668",
+    "sha256": "90222594b500ad4cb5e99c338a33b32b945632fd5f07f1a3b03ec963be9ad701",
+    "size": 2282040,
+    "commit": "1de7635120af4c9de7d391d8c7693dd6b8d79e3c",
+    "version": "1de7635",
     "extra_assets": {
-      "apd-version.txt": "3c59b640552a116bc5cb6a83065faf2083371279bc0be9efd61192f6e4c05029",
+      "apd-version.txt": "72c53be6295f1211e59a35d1976d2352a9d61bd8843e575c2798d5cae1d0f2db",
       "apd-capabilities.txt": "f0ad8ad9082b754e4b6315a38a087b06579f957da4b9e41b5c68d279e98ae29b"
     }
   },
