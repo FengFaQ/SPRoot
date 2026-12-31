@@ -189,38 +189,7 @@ data class HomeSnapshot(
     companion object {
         fun load(context: android.content.Context): HomeSnapshot {
             val engine = runCatching { PatchEngine.status(context) }.getOrNull()
-            val current = InstallState.load(context)
-            if (current.status != InstallState.Status.ACTIVE &&
-                current.status != InstallState.Status.PATCHING
-            ) {
-                runCatching {
-                    val probe = com.sproot.manager.core.ApdSelfTest.run(context, timeoutSec = 10)
-                    if (probe.stage == "daemon_ready") {
-                        InstallState.markActiveDetected(
-                            context,
-                            "内核补丁与 AP 守护已就绪（stage=${probe.stage}）",
-                        )
-                    } else {
-                        val key = com.sproot.manager.core.SecretStore.get(context).readRootKey()
-                        val idResult = key?.let {
-                            com.sproot.manager.core.ApdClient.rootExec(
-                                context,
-                                it,
-                                listOf("/system/bin/id", "-u"),
-                                timeoutSec = 5,
-                            )
-                        }
-                        if (idResult != null && idResult.ok && idResult.stdout.trim() == "0") {
-                            InstallState.markActiveDetected(
-                                context,
-                                "内核补丁已生效（管理器 root-exec uid=0；AP 自检=${probe.stage}）",
-                            )
-                        }
-                    }
-                }.onFailure {
-                    com.sproot.manager.core.AppLog.warn("Home", "首页状态实时探测失败：${it.message}")
-                }
-            }
+            reconcileInstallStatus(context)
             return HomeSnapshot(
                 install = InstallState.load(context),
                 engine = engine,
@@ -229,6 +198,58 @@ data class HomeSnapshot(
                 seccomp = readSeccompStatus(),
                 loaded = true,
             )
+        }
+
+        @Volatile private var lastProbeAtMs: Long = 0L
+        @Volatile private var probeInFlight: Boolean = false
+
+        private fun reconcileInstallStatus(context: android.content.Context) {
+            val now = System.currentTimeMillis()
+            synchronized(this) {
+                if (probeInFlight) return
+                if (now - lastProbeAtMs in 0..15_000L) return
+                probeInFlight = true
+            }
+            try {
+                val current = InstallState.load(context)
+                if (current.status == InstallState.Status.PATCHING || current.status == InstallState.Status.ERROR) return
+                val key = runCatching { com.sproot.manager.core.SecretStore.get(context).readRootKey() }.getOrNull() ?: return
+                val idResult = runCatching {
+                    com.sproot.manager.core.ApdClient.rootExec(
+                        context, key, listOf("/system/bin/id", "-u"), timeoutSec = 5,
+                    )
+                }.getOrNull()
+                val rootOk = idResult != null && idResult.ok && idResult.stdout.trim() == "0"
+                if (!rootOk) {
+                    if (current.status == InstallState.Status.ACTIVE) {
+                        InstallState.markUnpatchedDetected(context, "当前内核未开放管理器提权（可能已刷回原厂镜像）")
+                    }
+                    lastProbeAtMs = now
+                    return
+                }
+                // Root works on the running kernel. If a patched artifact was exported BEFORE this
+                // boot, treat as pending-reboot/unflashed rather than active until reboot.
+                val bootAtWallMs = now - android.os.SystemClock.elapsedRealtime()
+                val exportedBeforeBoot = current.updatedAt <= bootAtWallMs
+                if (current.status == InstallState.Status.PATCHED_PENDING_FLASH &&
+                    current.updatedAt > 0L && !exportedBeforeBoot
+                ) {
+                    lastProbeAtMs = now
+                    return
+                }
+                val probe = runCatching {
+                    com.sproot.manager.core.ApdSelfTest.run(context, timeoutSec = 8)
+                }.getOrNull()
+                val stage = probe?.stage ?: "unknown"
+                InstallState.markActiveDetected(
+                    context,
+                    if (stage == "daemon_ready") "内核补丁与 AP 守护已就绪（stage=$stage）"
+                    else "内核补丁已生效（管理器 root-exec uid=0；AP 自检=$stage）",
+                )
+                lastProbeAtMs = System.currentTimeMillis()
+            } finally {
+                synchronized(this) { probeInFlight = false }
+            }
         }
 
         private fun readSelinuxStatus(): String = runCatching {

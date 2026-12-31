@@ -23,6 +23,7 @@ import com.sproot.manager.BuildConfig
 import com.sproot.manager.core.ApdClient
 import com.sproot.manager.core.AppLog
 import com.sproot.manager.core.Capabilities
+import com.sproot.manager.core.InstallState
 import com.sproot.manager.core.PatchEngine
 import com.sproot.manager.core.SecretStore
 import com.sproot.manager.ui.component.bottombar.LocalRailCenterObstructionStart
@@ -94,7 +95,10 @@ fun SettingsPager(
                     if (r.stdout.isNotBlank()) append("\n").append(r.stdout.trim())
                     if (r.stderr.isNotBlank()) append("\nstderr: ").append(r.stderr.trim())
                 }
-                if (r.ok) AppLog.warn("Settings", "已卸载 SPRoot（保留模块数据）")
+                if (r.ok) {
+                    runCatching { InstallState.save(appContext, InstallState.Snapshot()) }
+                    AppLog.warn("Settings", "已卸载 SPRoot（保留模块数据），安装状态已重置")
+                }
                 else AppLog.error("Settings", "卸载 SPRoot 失败：exit=${r.exitCode}")
                 undeploying = false
             }.start()

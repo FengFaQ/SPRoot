@@ -142,10 +142,38 @@ object InstallState {
 
     @Synchronized
     fun markActiveDetected(context: Context, evidence: String) {
+        val current = load(context)
+        if (current.status == Status.PATCHING) {
+            AppLog.warn(TAG, "当前处于修补中（PATCHING），忽略并发 ACTIVE 写入")
+            return
+        }
+        if ((current.status == Status.PATCHED_PENDING_FLASH || current.status == Status.FLASHED_PENDING_REBOOT) &&
+            current.updatedAt > 0L
+        ) {
+            val bootAtWallMs = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+            if (current.updatedAt > bootAtWallMs) {
+                AppLog.info(TAG, "本次开机内刚导出/写入的镜像尚未刷入重启，保持 ${current.status} 不标记为 ACTIVE")
+                return
+            }
+        }
         save(
             context,
-            load(context).copy(
+            current.copy(
                 status = Status.ACTIVE,
+                updatedAt = System.currentTimeMillis(),
+                note = evidence.take(200),
+            ),
+        )
+    }
+
+    @Synchronized
+    fun markUnpatchedDetected(context: Context, evidence: String) {
+        val current = load(context)
+        if (current.status == Status.PATCHING) return
+        save(
+            context,
+            current.copy(
+                status = Status.UNPATCHED,
                 updatedAt = System.currentTimeMillis(),
                 note = evidence.take(200),
             ),
@@ -178,6 +206,24 @@ object InstallState {
             ),
         )
         AppLog.warn(TAG, "PATCHING 过期调和：updatedAt=${snap.updatedAt} 超过阈值，已降级 UNPATCHED")
+        return true
+    }
+
+    @Synchronized
+    fun reconcileOrphanedPatching(context: Context, processAlive: Boolean, staleThresholdMs: Long = 2 * 60 * 1000L): Boolean {
+        val snap = load(context)
+        if (snap.status != Status.PATCHING || snap.updatedAt <= 0L) return false
+        val ageMs = System.currentTimeMillis() - snap.updatedAt
+        if (processAlive && ageMs <= staleThresholdMs) return false
+        save(
+            context,
+            snap.copy(
+                status = Status.ERROR,
+                updatedAt = System.currentTimeMillis(),
+                note = if (processAlive) "修补状态长时间未更新（超过 2 分钟无进度，可能已中断）" else "上次修补进程已退出，状态已调和",
+            ),
+        )
+        AppLog.warn(TAG, "PATCHING 状态调和：processAlive=$processAlive ageMs=$ageMs → ERROR")
         return true
     }
 

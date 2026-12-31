@@ -21,6 +21,8 @@ object PatchPipeline {
 
     private val busy = AtomicBoolean(false)
 
+    fun isRunning(): Boolean = state.value.running || busy.get()
+
     @Volatile
     private var appContext: Context? = null
 
@@ -387,16 +389,22 @@ object PatchPipeline {
                     return
                 }
                 val compressedSize = kernel.length()
-                if (compressedSize != kernelOrigSize) {
+                val dtbNow = if (dtbFile.isFile) dtbFile.length() else 0L
+                if (compressedSize + dtbNow > bootLayout.kernelSlotBytes) {
                     finishFailure(
-                        "回压后 kernel 长度变化，无法原地回填（布局/AVB 保护）",
-                        "原压缩 kernel 段=$kernelOrigSize B，回压后=$compressedSize B，差值=${compressedSize - kernelOrigSize} B。\n" +
-                            "原地回填要求 kernel 段字节长度严格不变，以便原样保留 ramdisk、内嵌 vbmeta、AVB footer 与分区布局；" +
-                            "压缩内核回压长度变化时无法在不改写 header/footer 的前提下写回。已中止，未导出任何产物。",
+                        "回压后 kernel 超出原页槽位容量（布局/AVB 保护）",
+                        "原 kernel 页槽位容量=${bootLayout.kernelSlotBytes} B，回压后 kernel=$compressedSize B" +
+                            (if (dtbNow > 0L) " + DTB=$dtbNow B" else "") + "，超出槽位会覆盖 ramdisk/signature。" +
+                            "已中止，未导出任何产物。",
                         "AVB-LAYOUT",
                     )
                     return
                 }
+                AppLog.info(
+                    TAG,
+                    "回压长度：原=$kernelOrigSize B，新=$compressedSize B（差值=${compressedSize - kernelOrigSize}），" +
+                        "在原 ${bootLayout.kernelSlotBytes} B 页槽位内安全回填，ramdisk/vbmeta/footer 偏移不变",
+                )
             } else {
                 stage(PatchStage.RECOMPRESS, 84f, "覆盖 kernel ← kernel.patched")
                 patched.copyTo(kernel, overwrite = true)
@@ -675,6 +683,16 @@ object PatchPipeline {
                 )
                 return
             }
+            val headerKs = BootBackfill.readHeaderKernelSize(newBoot)
+            val expectedKs = kernel.length() + (if (dtbSize > 0L) dtbSize else 0L)
+            if (headerKs != expectedKs) {
+                finishFailure(
+                    "产物 header kernel_size 字段不正确",
+                    "回读 header kernel_size=$headerKs，期望（kernel+DTB）=$expectedKs。已中止，未导出。",
+                    "T-12",
+                )
+                return
+            }
             val segmentError = BootBackfill.verifyKernelSegment(newBoot, kernel, dtbFile.takeIf { it.isFile && it.length() > 0L }, bootLayout)
             if (segmentError != null) {
                 finishFailure(
@@ -695,16 +713,22 @@ object PatchPipeline {
                     return
                 }
             }
-            val kernelDiff = BootBackfill.verifyOnlyKernelChanged(bootImg, newBoot, bootLayout.kernelOffset, bootLayout.kernelSize)
+            val kernelDiff = BootBackfill.verifyAllowedDiff(
+                bootImg,
+                newBoot,
+                bootLayout.kernelOffset,
+                bootLayout.kernelSlotBytes,
+                headerKernelSizeChangedAllowed = true,
+            )
             if (kernelDiff != null) {
                 finishFailure(
-                    "boot.img 非 kernel 字节被改写（T-13）",
-                    kernelDiff + "\n原地回填必须只改变 kernel 段。已中止，未导出任何产物。",
+                    "boot.img 非 kernel 区域字节被改写（T-13）",
+                    kernelDiff + "\n原地回填只允许改动 header kernel_size 与 kernel 页槽位。已中止，未导出任何产物。",
                     "T-13",
                 )
                 return
             }
-            AppLog.info(TAG, "T-13 通过：除等长 kernel 段外，boot.img 所有字节均与输入一致")
+            AppLog.info(TAG, "T-13 通过：除 kernel_size 字段与 kernel 页槽位外，boot.img 所有字节均与输入一致")
             val avbInputFooter = Elf.readAvbFooter(bootImg)
             val avbCheck = checkAvb(bootImg, newBoot, avbInputFooter)
             if (!avbCheck.ok) {

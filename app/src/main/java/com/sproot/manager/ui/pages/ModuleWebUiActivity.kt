@@ -83,8 +83,20 @@ class ModuleWebUiActivity : ComponentActivity() {
             setTextColor(0xFF111111.toInt())
             maxLines = 1
         }
+        val refreshBtn = TextView(this).apply {
+            text = "刷新"
+            textSize = 14f
+            setTextColor(0xFF1B6EF3.toInt())
+            setPadding(16, 0, 0, 0)
+            setOnClickListener {
+                statusView.text = "正在重新同步模块文件…"
+                statusView.visibility = android.view.View.VISIBLE
+                prepareSession()
+            }
+        }
         topBar.addView(backBtn)
-        topBar.addView(titleView)
+        topBar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(refreshBtn)
 
         statusView = TextView(this).apply {
             text = "正在加载模块 WebUI…"
@@ -174,16 +186,24 @@ class ModuleWebUiActivity : ComponentActivity() {
                 return@Thread
             }
             val root = "/data/adb/modules/$moduleId/webroot"
-            val check = ApdClient.rootExec(
+            val destDir = File(cacheDir, "webui-root-${System.nanoTime()}")
+            destDir.mkdirs()
+            val shCopy = "mkdir -p \"$2\" && cp -R \"$1\"/. \"$2\"/ && chmod -R u+rwX,go+rX \"$2\""
+            val copyRes = ApdClient.rootExec(
                 this,
                 key,
-                listOf("/system/bin/sh", "-c", "[ -f \"\$1\" ]", "sproot-webui", "$root/index.html"),
-                timeoutSec = 10,
+                command = listOf("/system/bin/sh", "-c", shCopy, "sproot-webui", root, destDir.absolutePath),
+                timeoutSec = 30,
             )
-            if (!check.ok) {
+            val idx = File(destDir, "index.html")
+            if (!copyRes.ok || !idx.isFile) {
+                destDir.deleteRecursively()
                 mainHandler.post { showError("模块 $moduleId 下未找到 webroot/index.html，或当前无 root 权限读取") }
                 return@Thread
             }
+            val previous = sessionDir
+            sessionDir = destDir
+            previous?.let { Thread { runCatching { it.deleteRecursively() } }.start() }
             sessionReady = true
             mainHandler.post {
                 webView.loadUrl("https://$WEB_HOST/")
@@ -212,7 +232,7 @@ class ModuleWebUiActivity : ComponentActivity() {
     }
 
     private fun serveModuleFile(rawPath: String): WebResourceResponse? {
-        val key = superKey ?: return errorResponse(401, "unauthorized")
+        val rootDir = sessionDir ?: return errorResponse(503, "session not ready")
         val rawDecoded = Uri.decode(rawPath)
         if (rawDecoded.contains("..") || rawPath.contains("..")) {
             return errorResponse(400, "bad path")
@@ -222,24 +242,16 @@ class ModuleWebUiActivity : ComponentActivity() {
         if (rel.contains('\u0000') || rel.contains('\\') || rel.startsWith('/')) {
             return errorResponse(400, "bad path")
         }
-        val norm = java.nio.file.Paths.get(rel).normalize().toString().replace('\\', '/')
-        if (norm.startsWith("..") || norm.startsWith("/")) {
-            return errorResponse(400, "bad path")
+        val rootCanonical = runCatching { rootDir.canonicalFile }.getOrNull()
+            ?: return errorResponse(500, "cache dir error")
+        val target = runCatching { File(rootCanonical, rel).canonicalFile }.getOrNull()
+            ?: return errorResponse(400, "bad path")
+        if (target.path != rootCanonical.path && !target.path.startsWith(rootCanonical.path + File.separator)) {
+            return errorResponse(403, "forbidden")
         }
-        val remote = "/data/adb/modules/$moduleId/webroot/$norm"
-        val tmp = File(cacheDir, "webui-fetch-${System.nanoTime()}-${fetchCounter.incrementAndGet()}.bin")
         return try {
-            val shCmd = "cp \"\$1\" \"\$2\" && chmod 0644 \"\$2\""
-            val cp = ApdClient.rootExec(
-                this,
-                key,
-                command = listOf("/system/bin/sh", "-c", shCmd, "sproot-webui", remote, tmp.absolutePath),
-                timeoutSec = 20,
-            )
-            if (!cp.ok || !tmp.isFile) {
-                return errorResponse(404, "not found")
-            }
-            val bytes = tmp.readBytes()
+            if (!target.isFile) return errorResponse(404, "not found")
+            val bytes = target.readBytes()
             val ext = rel.substringAfterLast('.', "").lowercase()
             val mime = mimeFor(ext)
             val encoding = if (mime.startsWith("text/") || mime in TEXT_LIKE_MIMES) "utf-8" else null
@@ -256,10 +268,8 @@ class ModuleWebUiActivity : ComponentActivity() {
                 ByteArrayInputStream(bytes),
             )
         } catch (t: Throwable) {
-            AppLog.warn("WebUI", "读取模块资源失败 ($rel): ${t.message}")
+            AppLog.warn("WebUI", "读取缓存资源失败 ($rel): ${t.message}")
             errorResponse(500, t.message ?: "io error")
-        } finally {
-            runCatching { if (tmp.exists()) tmp.delete() }
         }
     }
 
@@ -367,6 +377,86 @@ class ModuleWebUiActivity : ComponentActivity() {
             }.start()
         }
 
+        private fun emitChildStream(cbName: String, stream: String, text: String) {
+            if (!CALLBACK_NAME_REGEX.matches(cbName)) return
+            val js = "(function(){try{var c=window[$cbName];if(c&&c.$stream&&c.$stream.emit){c.$stream.emit('data',${JSONObject.quote(text)});}}catch(e){}})()"
+            evalJs(js)
+        }
+
+        private fun emitChildExit(cbName: String, code: Int) {
+            if (!CALLBACK_NAME_REGEX.matches(cbName)) return
+            evalJs("(function(){try{var c=window[$cbName];if(c&&c.emit){c.emit('exit',$code);}}catch(e){}})()")
+        }
+
+        private fun emitChildError(cbName: String, message: String, code: Int) {
+            if (!CALLBACK_NAME_REGEX.matches(cbName)) return
+            val q = JSONObject.quote(message)
+            evalJs("(function(){try{var c=window[$cbName];if(c&&c.emit){var e=new Error($q);e.exitCode=$code;c.emit('error',e);}}catch(e){}})()")
+        }
+
+        @JavascriptInterface
+        fun spawn(command: String, argsJson: String?, options: String?, callbackObjName: String) {
+            Thread {
+                if (!CALLBACK_NAME_REGEX.matches(callbackObjName)) return@Thread
+                val key = superKey
+                if (key.isNullOrBlank()) {
+                    emitChildStream(callbackObjName, "stderr", "manager root key unavailable\n")
+                    emitChildError(callbackObjName, "manager root key unavailable", 1)
+                    emitChildExit(callbackObjName, 1)
+                    return@Thread
+                }
+                val cmdWithArgs = buildString {
+                    append(command)
+                    if (!argsJson.isNullOrBlank() && argsJson.trim() != "null") {
+                        runCatching {
+                            val arr = org.json.JSONArray(argsJson)
+                            for (i in 0 until arr.length()) {
+                                append(' ').append(shellQuote(arr.getString(i)))
+                            }
+                        }.onFailure { emitChildError(callbackObjName, "invalid args json", 2) }
+                    }
+                }
+                var script = cmdWithArgs
+                if (!options.isNullOrBlank() && options.trim() != "null") {
+                    runCatching {
+                        val opts = JSONObject(options)
+                        val prefix = StringBuilder()
+                        val cwd = opts.optString("cwd")
+                        if (cwd.isNotBlank()) prefix.append("cd ").append(shellQuote(cwd)).append("; ")
+                        val env = opts.optJSONObject("env")
+                        if (env != null) {
+                            val keys = env.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$"))) {
+                                    prefix.append("export ").append(k).append('=').append(shellQuote(env.optString(k))).append("; ")
+                                }
+                            }
+                        }
+                        script = prefix.toString() + script
+                    }
+                }
+                val r = runCatching {
+                    ApdClient.rootExec(
+                        this@ModuleWebUiActivity,
+                        key,
+                        command = listOf("/system/bin/sh", "-c", script),
+                        timeoutSec = 300,
+                        outputLineLimit = 5000,
+                    )
+                }.getOrNull()
+                if (r == null) {
+                    emitChildError(callbackObjName, "process exec failed", 1)
+                    emitChildExit(callbackObjName, 1)
+                } else {
+                    if (r.stdout.isNotBlank()) emitChildStream(callbackObjName, "stdout", r.stdout.trimEnd('\n') + "\n")
+                    if (r.stderr.isNotBlank()) emitChildStream(callbackObjName, "stderr", r.stderr)
+                    if (r.exitCode != 0) emitChildError(callbackObjName, r.stderr.ifBlank { "exit code ${r.exitCode}" }, r.exitCode)
+                    emitChildExit(callbackObjName, r.exitCode)
+                }
+            }.start()
+        }
+
         @JavascriptInterface
         fun toast(msg: String) {
             mainHandler.post {
@@ -399,6 +489,8 @@ class ModuleWebUiActivity : ComponentActivity() {
         }
     }
 
+    private var sessionDir: File? = null
+
     override fun onDestroy() {
         sessionReady = false
         if (this::webView.isInitialized) {
@@ -406,6 +498,8 @@ class ModuleWebUiActivity : ComponentActivity() {
             runCatching { webView.stopLoading() }
             runCatching { webView.destroy() }
         }
+        sessionDir?.let { dir -> Thread { runCatching { dir.deleteRecursively() } }.start() }
+        sessionDir = null
         super.onDestroy()
     }
 
@@ -417,27 +511,8 @@ class ModuleWebUiActivity : ComponentActivity() {
         private val CALLBACK_NAME_REGEX = Regex("^[A-Za-z_$][A-Za-z0-9_$.]*$")
         private val TEXT_LIKE_MIMES = setOf("application/javascript", "application/json", "image/svg+xml")
 
-        private val BRIDGE_COMPAT_JS = """
-            (function() {
-                try {
-                    if (window.ksu && !window.apatch) {
-                        window.apatch = {
-                            exec: function(cmd, cb) {
-                                if (typeof cb === 'function') {
-                                    var fn = '__sprootApCb_' + Math.random().toString(36).slice(2);
-                                    window[fn] = function(code, stdout, stderr) {
-                                        try { cb({errno: code, code: code, stdout: stdout, stderr: stderr}); } finally { delete window[fn]; }
-                                    };
-                                    window.ksu.exec(String(cmd), fn);
-                                } else {
-                                    return window.ksu.exec(String(cmd));
-                                }
-                            },
-                            toast: function(m) { window.ksu.toast(String(m)); }
-                        };
-                    }
-                } catch (e) { console.error(e); }
-            })();
+        private val BRIDGE_COMPAT_JS = """""
+            // KernelSU and APatch both expose window.ksu; nothing extra required.
         """.trimIndent()
 
         fun intent(context: Context, moduleId: String, moduleName: String): Intent {

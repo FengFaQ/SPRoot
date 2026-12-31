@@ -235,19 +235,27 @@ fun AuthPager(
         detail = detail?.takeIf { it.uid == uid }?.copy(state = target) ?: detail
         Thread {
             try {
-                val r = if (allow) {
-                    AuthRepository.setState(appContext, key, uid, AuthState.ALLOW)
-                } else {
-                    AuthRepository.revoke(appContext, key, uid)
+                val r = runCatching {
+                    if (allow) {
+                        AuthRepository.setState(appContext, key, uid, AuthState.ALLOW)
+                    } else {
+                        AuthRepository.revoke(appContext, key, uid)
+                    }
+                }.getOrElse {
+                    AuthOpResultUi(false, "授权操作异常：${it.javaClass.simpleName}: ${it.message}")
                 }
-                actionMsg = r.message
-                if (!r.ok) showToast(appContext, r.message)
-                if (r.ok) applyState(uid, target) else load()
+                MAIN_HANDLER.post {
+                    actionMsg = r.message
+                    if (!r.ok) showToast(appContext, r.message)
+                    if (r.ok) applyState(uid, target) else load()
+                }
             } finally {
                 MAIN_HANDLER.post { busyUids = busyUids - uid }
             }
         }.start()
     }
+
+    private data class AuthOpResultUi(val ok: Boolean, val message: String)
 
     fun setExclude(app: AuthApp, exclude: Boolean) {
         val uid = app.uid
@@ -262,16 +270,19 @@ fun AuthPager(
         detail = detail?.takeIf { it.uid == uid }?.copy(exclude = exclude) ?: detail
         Thread {
             try {
-                val r = AuthRepository.setExclude(appContext, key, uid, exclude)
-                actionMsg = r.message
-                if (!r.ok) showToast(appContext, r.message)
-                if (r.ok) {
-                    snapshot = snapshot?.let { current ->
-                        current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(exclude = exclude) else it })
+                val r = runCatching { AuthRepository.setExclude(appContext, key, uid, exclude) }
+                    .getOrElse { AuthOpResultUi(false, "设置异常：${it.message}") }
+                MAIN_HANDLER.post {
+                    actionMsg = r.message
+                    if (!r.ok) {
+                        showToast(appContext, r.message)
+                        load()
+                    } else {
+                        snapshot = snapshot?.let { current ->
+                            current.copy(apps = current.apps.map { if (it.uid == uid) it.copy(exclude = exclude) else it })
+                        }
+                        detail = detail?.takeIf { it.uid == uid }?.copy(exclude = exclude) ?: detail
                     }
-                    detail = detail?.takeIf { it.uid == uid }?.copy(exclude = exclude) ?: detail
-                } else {
-                    load()
                 }
             } finally {
                 MAIN_HANDLER.post { busyUids = busyUids - uid }

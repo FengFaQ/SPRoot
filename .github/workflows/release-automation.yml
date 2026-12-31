@@ -72,11 +72,6 @@ jobs:
             BUILD_RUN="${{ github.event.workflow_run.run_number }}"
           fi
           test -n "$SHA" || { echo "::error::目标 commit 为空"; exit 1; }
-          # 编译号（run 数字）优先取该次 APK 构建标题中的 run<数字>（如 API 触发的 run88），否则用 GitHub 分配的 run_number
-          RUN_NAME=$(gh api "/repos/$REPO/actions/runs/$APK_RUN_ID" --jq '.name' 2>/dev/null || true)
-          if echo "$RUN_NAME" | grep -qE '^run[0-9]+$'; then
-            BUILD_RUN="${RUN_NAME#run}"
-          fi
           git cat-file -e "${SHA}^{commit}" || { echo "::error::本地缺少目标 commit $SHA 的对象"; exit 1; }
           # 提交版本号：优先目标 commit 的纯数字 subject，否则沿祖先回溯最近的纯数字提交。
           COMMIT_VER=$(git show -s --format=%s "$SHA" | grep -E '^[0-9]+$' || true)

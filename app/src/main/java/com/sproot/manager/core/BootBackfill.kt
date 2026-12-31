@@ -3,7 +3,7 @@ package com.sproot.manager.core
 import java.io.File
 import java.io.RandomAccessFile
 
-/** In-place v3/v4 kernel replacement: every byte outside the kernel segment is immutable. */
+/** In-place v3/v4 kernel slot replacement preserving ramdisk, vbmeta, footer and total length. */
 internal object BootBackfill {
     internal data class BootLayout(
         val version: Int,
@@ -13,7 +13,9 @@ internal object BootBackfill {
         val kernelSize: Long,
         val ramdiskOffset: Long,
         val ramdiskSize: Long,
-    )
+    ) {
+        val kernelSlotBytes: Long get() = alignUp(kernelSize, pageSize)
+    }
 
     internal data class BootLayoutResult(val layout: BootLayout?, val error: String?)
 
@@ -96,13 +98,28 @@ internal object BootBackfill {
         BootLayoutResult(null, "读取 boot header 失败：${t.javaClass.simpleName}: ${t.message}")
     }
 
+    fun headerKernelSize(layout: BootLayout): Long = layout.kernelSize
+
+
+    /**
+     * Writes the patched kernel (and original attached DTB when present) into the original
+     * page-aligned kernel slot. Only header.kernel_size and [kernelOffset, kernelOffset + slotSize)
+     * may differ from input; every other byte (ramdisk, signature, vbmeta, footer, padding) is untouched.
+     */
     fun write(input: File, kernelFile: File, kernelDtb: File?, layout: BootLayout, output: File): String? {
         val dtbBytes = kernelDtb?.length() ?: 0L
-        if (kernelFile.length() + dtbBytes != layout.kernelSize) {
-            return "原地回填 kernel 长度不符：boot header kernel_size=${layout.kernelSize} B，" +
-                "待写入 kernel=${kernelFile.length()} B" +
-                (if (dtbBytes > 0L) " + kernel_dtb=$dtbBytes B" else "") + "。"
+        val kernelLen = kernelFile.length()
+        if (kernelLen <= 0L) return "待写入 kernel 为空"
+        val dtbStart = kernelLen
+        val occupied = dtbStart + dtbBytes
+        val newKernelSize = occupied
+        if (occupied > layout.kernelSlotBytes) {
+            return "回压后 kernel 超出原页槽位：kernel=${kernelLen} B" +
+                (if (dtbBytes > 0L) " + 对齐填充 + DTB=${dtbBytes} B" else "") +
+                "，共 $occupied B > 原 kernel 页槽位 ${layout.kernelSlotBytes} B。" +
+                "超出会覆盖 ramdisk/signature，已中止，未导出。"
         }
+        if (newKernelSize > 0xFFFFFFFFL) return "kernel_size 超出 u32 范围：$newKernelSize"
         if (output.exists() && !output.delete()) return "无法清理已有产物：${output.absolutePath}"
         return runCatching {
             input.inputStream().use { ins ->
@@ -112,6 +129,10 @@ internal object BootBackfill {
                 if (raf.length() != input.length()) {
                     return@runCatching "复制后长度不符：输入 ${input.length()} B，产物 ${raf.length()} B"
                 }
+                raf.seek(8L)
+                val ks = newKernelSize.toInt()
+                raf.write(byteArrayOf(ks.toByte(), (ks ushr 8).toByte(), (ks ushr 16).toByte(), (ks ushr 24).toByte()))
+
                 raf.seek(layout.kernelOffset)
                 val buf = ByteArray(1 shl 16)
                 fun copyIn(file: File) {
@@ -124,10 +145,19 @@ internal object BootBackfill {
                     }
                 }
                 copyIn(kernelFile)
-                if (kernelDtb != null && dtbBytes > 0L) copyIn(kernelDtb)
-                val end = layout.kernelOffset + layout.kernelSize
-                if (raf.length() != input.length() || end > raf.length()) {
-                    return@runCatching "写入后产物长度异常：${raf.length()} B（期望 ${input.length()} B）"
+                if (dtbBytes > 0L) copyIn(kernelDtb!!)
+                // Zero-fill the rest of the original kernel slot so no stale kernel bytes survive.
+                val slotEnd = layout.kernelOffset + layout.kernelSlotBytes
+                val pos = raf.filePointer
+                val zeroBuf = ByteArray(4096)
+                var remaining = slotEnd - pos
+                while (remaining > 0L) {
+                    val n = minOf(remaining, zeroBuf.size.toLong()).toInt()
+                    raf.write(zeroBuf, 0, n)
+                    remaining -= n
+                }
+                if (raf.length() != input.length()) {
+                    return@runCatching "写入后产物总长异常：${raf.length()} B（期望 ${input.length()} B）"
                 }
                 raf.fd.sync()
             }
@@ -138,21 +168,32 @@ internal object BootBackfill {
         }
     }
 
+    /** Reads back header.kernel_size from the output image. */
+    fun readHeaderKernelSize(image: File): Long? = runCatching {
+        RandomAccessFile(image, "r").use { raf ->
+            raf.seek(8)
+            val b = ByteArray(4)
+            raf.readFully(b)
+            (b[0].toLong() and 0xFF) or ((b[1].toLong() and 0xFF) shl 8) or
+                ((b[2].toLong() and 0xFF) shl 16) or ((b[3].toLong() and 0xFF) shl 24)
+        }
+    }.getOrNull()
+
     fun verifyKernelSegment(
         image: File,
         kernelFile: File,
         kernelDtb: File?,
         layout: BootLayout,
     ): String? {
-        val expectedBytes = kernelFile.length() + (kernelDtb?.length() ?: 0L)
-        if (expectedBytes != layout.kernelSize) {
-            return "期望 kernel 段长度=$expectedBytes 与 boot header kernel_size=${layout.kernelSize} 不符"
+        val expectedHeaderSize = readHeaderKernelSize(image)
+            ?: return "无法读取产物 header kernel_size"
+        val kernelLen = kernelFile.length()
+        val expected = kernelLen + (kernelDtb?.length() ?: 0L)
+        if (expectedHeaderSize != expected) {
+            return "产物 header kernel_size=$expectedHeaderSize 与期望 $expected 不一致"
         }
         return runCatching {
             RandomAccessFile(image, "r").use { img ->
-                if (layout.kernelOffset + layout.kernelSize > img.length()) {
-                    return@runCatching "产物 kernel 段越界"
-                }
                 val buf = ByteArray(64 * 1024)
                 var position = layout.kernelOffset
                 fun compareFile(file: File): String? {
@@ -165,7 +206,7 @@ internal object BootBackfill {
                             img.readFully(disk)
                             for (i in 0 until n) {
                                 if (disk[i] != buf[i]) {
-                                    return "kernel 段在文件偏移 $position 不一致（相对段起点 +${position - layout.kernelOffset}）"
+                                    return "kernel 负载在文件偏移 $position 不一致"
                                 }
                             }
                             position += n
@@ -174,25 +215,48 @@ internal object BootBackfill {
                     return null
                 }
                 compareFile(kernelFile)?.let { return@runCatching it }
-                if (kernelDtb != null && kernelDtb.length() > 0L) {
-                    compareFile(kernelDtb)?.let { return@runCatching "kernel_dtb 不匹配：$it" }
+                val dtbLen = kernelDtb?.length() ?: 0L
+                if (dtbLen > 0L) {
+                    compareFile(kernelDtb!!)?.let { return@runCatching "kernel_dtb 不匹配：$it" }
                 }
-                if (position != layout.kernelOffset + layout.kernelSize) {
-                    return@runCatching "kernel 段只写入到 $position，未到段尾 ${layout.kernelOffset + layout.kernelSize}"
+                val slotEnd = layout.kernelOffset + layout.kernelSlotBytes
+                val tail = ByteArray(4096)
+                while (position < slotEnd) {
+                    val n = minOf(slotEnd - position, tail.size.toLong()).toInt()
+                    img.seek(position)
+                    img.readFully(tail, 0, n)
+                    for (i in 0 until n) {
+                        if (tail[i] != 0.toByte()) return@runCatching "kernel 槽位尾部填充非 0（偏移 ${position + i}）"
+                    }
+                    position += n
                 }
                 null
             }
         }.getOrElse { "kernel 段逐字节比对失败：${it.javaClass.simpleName}: ${it.message}" }
     }
 
+    /**
+     * Verifies that outside [kernelStart, kernelEnd) and the 4-byte header kernel_size field [8, 12),
+     * every byte of output equals input. When kernel_size itself is unchanged, also pass exact size.
+     */
     fun verifyOnlyKernelChanged(input: File, output: File, kernelStart: Long, kernelBytes: Long): String? {
-        if (kernelBytes <= 0L) return "kernel 长度非法：$kernelBytes"
+        return verifyAllowedDiff(input, output, kernelStart, kernelBytes, headerKernelSizeChangedAllowed = false)
+    }
+
+    fun verifyAllowedDiff(
+        input: File,
+        output: File,
+        kernelStart: Long,
+        kernelSlotBytes: Long,
+        headerKernelSizeChangedAllowed: Boolean,
+    ): String? {
+        if (kernelSlotBytes <= 0L) return "kernel 槽位长度非法：$kernelSlotBytes"
         if (kernelStart < 0L || kernelStart >= input.length()) return "kernel 段起点非法：$kernelStart"
         if (input.length() != output.length()) {
             return "输入 ${input.length()} B，产物 ${output.length()} B，必须严格等长"
         }
-        val kernelEnd = kernelStart + kernelBytes
-        if (kernelEnd > input.length()) return "kernel 段越界：[$kernelStart, $kernelEnd)"
+        val kernelEnd = kernelStart + kernelSlotBytes
+        if (kernelEnd > input.length()) return "kernel 槽位越界：[$kernelStart, $kernelEnd)"
         return runCatching {
             RandomAccessFile(input, "r").use { a ->
                 RandomAccessFile(output, "r").use { b ->
@@ -208,8 +272,9 @@ internal object BootBackfill {
                         for (i in 0 until count) {
                             val absolute = offset + i
                             if (absolute in kernelStart until kernelEnd) continue
+                            if (headerKernelSizeChangedAllowed && absolute in 8L until 12L) continue
                             if (left[i] != right[i]) {
-                                return@runCatching "首个非 kernel 差异：文件绝对偏移 $absolute（0x${absolute.toString(16)}）"
+                                return@runCatching "首个非允许区域差异：文件绝对偏移 $absolute（0x${absolute.toString(16)}）"
                             }
                         }
                         offset += count

@@ -81,7 +81,15 @@ pub fn deploy_with_key(source: Option<PathBuf>, key: &secret::SecretKey) -> Resu
     install_file(&apd_src, Path::new(defs::DAEMON_PATH), 0o755)?;
 
     info!("[deploy] step 3/10: busybox");
-    let busybox_src = find_component(&source_dir, "busybox")?;
+    let busybox_src = find_component(&source_dir, "busybox").or_else(|err| {
+        let existing = PathBuf::from(&concat_path(defs::BINARY_DIR, "busybox"));
+        if existing.is_file() {
+            warn!("[deploy] busybox not in source dir ({}); reusing {}", err, existing.display());
+            Ok(existing)
+        } else {
+            Err(err)
+        }
+    })?;
     install_file(
         &busybox_src,
         &concat_path(defs::BINARY_DIR, "busybox"),

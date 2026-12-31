@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit
 class BootReceiver : BroadcastReceiver() {
 
     companion object {
-        const val BOOT_BUDGET_MS = 8_000L
+        const val BOOT_BUDGET_MS = 35_000L
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -21,13 +21,13 @@ class BootReceiver : BroadcastReceiver() {
             val finished = AtomicBoolean(false)
             Thread {
                 try {
-                    runCatching { DaemonBootstrap.ensure(context, "boot_completed", startAttempts = 1) }
+                    runCatching { DaemonBootstrap.ensure(context, "boot_completed", startAttempts = 6) }
                         .onFailure { AppLog.warn("Boot", "开机自引导失败：${it.message}") }
                 } finally {
                     finished.set(true)
                     done.countDown()
                 }
-            }.apply { isDaemon = true }.start()
+            }.apply { isDaemon = false }.start()
             Thread {
                 val inTime = done.await(BOOT_BUDGET_MS, TimeUnit.MILLISECONDS)
                 if (!inTime && !finished.get()) {

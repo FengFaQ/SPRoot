@@ -41,7 +41,7 @@ class BootBackfillTest {
         return File(dir, "boot-v$version.img").apply { writeBytes(data) }
     }
 
-    @Test fun acceptsV3AndV4AndBackfillsOnlyKernel() {
+    @Test fun acceptsV3AndV4AndBackfillsWithinKernelSlot() {
         for (version in 3..4) {
             val kernel = ByteArray(8192) { (it * 17).toByte() }
             val input = image(version, kernel, ByteArray(97) { 1 }, if (version == 4) ByteArray(11) { 2 } else byteArrayOf())
@@ -60,17 +60,56 @@ class BootBackfillTest {
         }
     }
 
-    @Test fun backfillsKernelAndAttachedDtb() {
+    @Test fun compressedKernelResizeKeepsRamdiskVbmetaAndFooterBytes() {
+        val kernel = ByteArray(6000) { 7 }
+        val ramdisk = ByteArray(1000) { 9 }
+        val input = image(4, kernel, ramdisk, ByteArray(64) { 3 })
+        val before = input.readBytes()
+        val layout = BootBackfill.parseLayout(input).layout!!
+        // Shrink and also grow the compressed payload (both smaller than the 8192-byte slot).
+        for (newSize in intArrayOf(5200, 7900)) {
+            val payload = ByteArray(newSize) { 21 }
+            val kernelFile = File(dir, "compressed-$newSize").apply { writeBytes(payload) }
+            val output = File(dir, "out-$newSize.img")
+            assertNull(BootBackfill.write(input, kernelFile, null, layout, output))
+            assertEquals(newSize.toLong(), BootBackfill.readHeaderKernelSize(output))
+            assertNull(BootBackfill.verifyKernelSegment(output, kernelFile, null, layout))
+            assertNull(
+                BootBackfill.verifyAllowedDiff(
+                    input, output, layout.kernelOffset, layout.kernelSlotBytes, headerKernelSizeChangedAllowed = true,
+                )
+            )
+            // Everything from ramdisk_offset to EOF (ramdisk, signature, vbmeta, AVB footer) must be byte-identical.
+            assertArrayEquals(
+                before.copyOfRange(layout.ramdiskOffset.toInt(), before.size),
+                output.readBytes().copyOfRange(layout.ramdiskOffset.toInt(), before.size),
+            )
+        }
+    }
+
+    @Test fun rejectsKernelOverflowBeyondOriginalSlotWithoutOutput() {
+        val input = image(4, ByteArray(5000) { 1 }, ByteArray(300) { 2 })
+        val layout = BootBackfill.parseLayout(input).layout!!
+        val kernel = File(dir, "huge-kernel").apply { writeBytes(ByteArray(9000)) }
+        val output = File(dir, "should-not-exist.img")
+        assertNotNull(BootBackfill.write(input, kernel, null, layout, output))
+        assertTrue(!output.exists())
+    }
+
+    @Test fun backfillsKernelAndAttachedDtbContiguously() {
         val originalKernel = ByteArray(4096) { 3 }
         val originalDtb = ByteArray(512) { 4 }
         val input = image(4, originalKernel + originalDtb)
         val layout = BootBackfill.parseLayout(input).layout!!
-        val kernel = File(dir, "kernel").apply { writeBytes(ByteArray(4096) { 5 }) }
+        assertEquals(4608L, layout.kernelSize)
+        val kernel = File(dir, "kernel").apply { writeBytes(ByteArray(4100) { 5 }) }
         val dtb = File(dir, "kernel_dtb").apply { writeBytes(originalDtb) }
         val output = File(dir, "new.img")
         assertNull(BootBackfill.write(input, kernel, dtb, layout, output))
-        assertNull(BootBackfill.verifyOnlyKernelChanged(input, output, 4096, 4608))
-        assertArrayEquals(originalDtb, output.readBytes().copyOfRange(8192, 8704))
+        assertEquals(4100L + 512L, BootBackfill.readHeaderKernelSize(output))
+        assertNull(BootBackfill.verifyKernelSegment(output, kernel, dtb, layout))
+        val outBytes = output.readBytes()
+        assertArrayEquals(originalDtb, outBytes.copyOfRange(4096 + 4100, 4096 + 4100 + 512))
     }
 
     @Test fun rejectsBadMagicVersionHeaderAndTruncation() {
@@ -90,15 +129,15 @@ class BootBackfillTest {
 
     @Test fun detectsEveryImmutableImageRegion() {
         val input = image(4, ByteArray(65536) { 7 }, ByteArray(100) { 8 }, ByteArray(32) { 9 })
-        val layout = BootBackfill.parseLayout(input).layout!!
         val original = input.readBytes()
         val output = File(dir, "tampered.img")
-        for (offset in listOf(0, 4095, 4096 + 65536, original.size - 100, original.size - 64, original.size - 1)) {
+        for (offset in listOf(0, 8, 12, 4095, 4096 + 65536, original.size - 100, original.size - 64, original.size - 1)) {
             val changed = original.copyOf().also { it[offset] = (it[offset].toInt() xor 1).toByte() }
             output.writeBytes(changed)
             val error = BootBackfill.verifyOnlyKernelChanged(input, output, 4096, 65536)
-            assertNotNull("offset=$offset", error)
-            assertTrue(error!!.contains("$offset"))
+            assertNotNull("strict offset=$offset", error)
+            val allowed = BootBackfill.verifyAllowedDiff(input, output, 4096, 65536, headerKernelSizeChangedAllowed = offset in 8..11)
+            if (offset in 8..11) assertNull(allowed) else assertNotNull(allowed)
         }
         output.writeBytes(original)
         assertNull(BootBackfill.verifyOnlyKernelChanged(input, output, 4096, 65536))
@@ -107,10 +146,10 @@ class BootBackfillTest {
         assertNotNull(BootBackfill.verifyOnlyKernelChanged(input, output, 4096, original.size.toLong()))
     }
 
-    @Test fun rejectsWrongKernelLengthWithoutProducingOutput() {
+    @Test fun rejectsEmptyKernelWithoutProducingOutput() {
         val input = image(4, ByteArray(4096) { 1 })
         val layout = BootBackfill.parseLayout(input).layout!!
-        val kernel = File(dir, "short-kernel").apply { writeBytes(ByteArray(4095)) }
+        val kernel = File(dir, "empty-kernel").apply { writeBytes(ByteArray(0)) }
         val output = File(dir, "new.img")
         assertNotNull(BootBackfill.write(input, kernel, null, layout, output))
         assertTrue(!output.exists())
@@ -130,7 +169,7 @@ class BootBackfillTest {
         val corrupted = output.readBytes()
         corrupted[4096 + 4096 + 100] = 0x7F
         output.writeBytes(corrupted)
-        assertNull(BootBackfill.verifyOnlyKernelChanged(input, output, 4096, layout.kernelSize))
+        assertNull(BootBackfill.verifyOnlyKernelChanged(input, output, 4096, layout.kernelSlotBytes))
         assertNotNull(BootBackfill.verifyKernelSegment(output, kernel, dtb, layout))
     }
 }

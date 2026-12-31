@@ -51,8 +51,8 @@ object ApdClient {
     fun deployedApd(): File = File(DEPLOYED_APD_PATH)
 
     fun apdBinary(context: Context): File {
-        val deployed = deployedApd()
-        return if (deployed.isFile) deployed else apdBootstrap(context)
+        val bundled = apdBootstrap(context)
+        return if (bundled.isFile) bundled else deployedApd()
     }
 
     fun status(context: Context): CapabilityItem {
@@ -149,7 +149,7 @@ object ApdClient {
                     }
                 }.apply { isDaemon = true; start() }
 
-                val outerTimeout = ((timeoutSec ?: 60) + 15) * 1000L
+                val outerTimeout = ((timeoutSec ?: 60) + 5) * 1000L
                 val finished = runCatching { process.waitFor(outerTimeout, TimeUnit.MILLISECONDS) }
                     .getOrDefault(false)
                 if (!finished) {

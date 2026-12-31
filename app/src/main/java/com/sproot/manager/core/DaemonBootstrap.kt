@@ -83,8 +83,10 @@ object DaemonBootstrap {
         when (probe.stage) {
             "daemon_ready" -> {
                 markInstalled(context, probe)
-                syncDeployedBinaryIfSkewed(context)
-                return save(context, Result(State.RUNNING, "AP 守护已在运行", probe.stage, now))
+                val synced = syncDeployedBinaryIfSkewed(context)
+                if (!synced) {
+                    return save(context, Result(State.RUNNING, "AP 守护已在运行", probe.stage, now))
+                }
             }
             "undeployed", "no_ap_binary", "needs_repair" -> {
                 val autoKey = runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
@@ -118,12 +120,6 @@ object DaemonBootstrap {
             )
         }
 
-        if (!File(DEPLOYED_DAEMON).isFile) {
-            return save(
-                context,
-                Result(State.NOT_DEPLOYED, "AP 未部署（$DEPLOYED_DAEMON 不存在）", effectiveProbe.stage, now),
-            )
-        }
         val key = runCatching { SecretStore.get(context).readRootKey() }
             .getOrNull()
             ?: runCatching { SecretStore.get(context).getOrCreateRootKey() }.getOrNull()
@@ -131,60 +127,65 @@ object DaemonBootstrap {
             return save(context, Result(State.FAILED, "管理器自动认证初始化失败：请重新打开管理器后重试", probe.stage, now))
         }
 
-        val keyFile = writeKeyFile(context, key)
-        var proc: Process? = null
-        var lastProbe: ApdSelfTest.Result = effectiveProbe
-        try {
-            val argv = listOf(
-                ApdClient.apdBootstrap(context).absolutePath,
-                "--superkey-file", keyFile.absolutePath,
-                "root-exec", "--timeout", "25", "--",
-                DEPLOYED_DAEMON, "--superkey-file", DEPLOYED_KEY, "daemon", "--detach",
+        // /data/adb is mode 0700: never stat it as the plain App UID. Check existence and
+        // start the daemon exclusively via ApdClient.rootExec (serialized on rootLock).
+        val daemonExists = runCatching {
+            ApdClient.rootExec(context, key, listOf("/system/bin/sh", "-c", "[ -x \"\$1\" ]", "sproot-boot", DEPLOYED_DAEMON), timeoutSec = 8)
+        }.getOrNull()?.ok == true
+        if (!daemonExists && effectiveProbe.stage != "deployed") {
+            // escalate via bundled libapd.so root-exec (already proven by ApdSelfTest if not escalation_failed)
+            return save(
+                context,
+                Result(State.NOT_DEPLOYED, "AP 未部署（$DEPLOYED_DAEMON 不存在，自检=${effectiveProbe.stage}）", effectiveProbe.stage, now),
             )
-            AppLog.info(TAG, "启动 AP 守护（source=$source）：apd root-exec -- $DEPLOYED_DAEMON ... daemon")
-            val builder = ProcessBuilder(argv)
-            val devNull = File("/dev/null")
-            builder.redirectOutput(ProcessBuilder.Redirect.to(devNull))
-            builder.redirectError(ProcessBuilder.Redirect.to(devNull))
-            proc = builder.start()
+        }
 
-            // 即使调用方只给一次机会（BootReceiver），也给分离守护足够的上线窗口；
-            // 固定 400ms 单次探测会把仍在执行 service 脚本的守护误判为 FAILED。
-            repeat(startAttempts.coerceIn(1, 12)) { index ->
-                Thread.sleep(300)
-                val p = runCatching { ApdSelfTest.run(context, timeoutSec = PROBE_TIMEOUT_SEC) }.getOrNull() ?: return@repeat
+        return try {
+            AppLog.info(TAG, "通过 root-exec 启动 AP 守护（source=$source）：$DEPLOYED_DAEMON daemon --detach")
+            val startRes = ApdClient.rootExec(
+                context,
+                key,
+                listOf(DEPLOYED_DAEMON, "--superkey-file", DEPLOYED_KEY, "daemon", "--detach"),
+                timeoutSec = if (startAttempts <= 2) 18 else 25,
+            )
+            AppLog.info(TAG, "daemon --detach 返回 exit=${startRes.exitCode} timedOut=${startRes.timedOut}")
+
+            val attempts = startAttempts.coerceIn(1, 12)
+            var lastProbe: ApdSelfTest.Result = effectiveProbe
+            repeat(attempts) { index ->
+                if (index > 0 || attempts == 1) Thread.sleep(if (attempts == 1) 200L else 400L)
+                val p = runCatching { ApdSelfTest.run(context, timeoutSec = 3) }.getOrNull() ?: return@repeat
                 lastProbe = p
                 if (p.stage == "daemon_ready") {
                     markInstalled(context, p)
                     return save(context, Result(State.STARTED, "已自引导启动 AP 守护（pid 见自检）", p.stage, System.currentTimeMillis()))
                 }
-                if (p.stage == "escalation_failed" || p.stage == "no_ap_binary") {
+                if (p.stage == "no_ap_binary") {
                     return save(context, Result(State.NOT_DEPLOYED, p.stageLabel, p.stage, System.currentTimeMillis()))
                 }
             }
-            return save(
+            if (startRes.ok && startAttempts == 1) {
+                markInstalled(context, effectiveProbe)
+            }
+            save(
                 context,
                 Result(
                     State.FAILED,
-                    "已尝试拉起 AP 守护，但自检仍为 ${lastProbe.stageLabel}（${lastProbe.summary}）；" +
-                        "下次启动/开机将自动重试",
+                    "已尝试拉起 AP 守护，自检=${lastProbe.stageLabel}，${startRes.describe()}",
                     lastProbe.stage,
                     System.currentTimeMillis(),
                 ),
             )
         } catch (t: Throwable) {
-            return save(
+            save(
                 context,
                 Result(
                     State.FAILED,
                     "拉起 AP 守护失败：${t.javaClass.simpleName}: ${t.message}",
-                    lastProbe.stage,
+                    effectiveProbe.stage,
                     System.currentTimeMillis(),
                 ),
             )
-        } finally {
-            runCatching { proc?.destroy() }
-            runCatching { if (keyFile.exists() && !keyFile.delete()) AppLog.warn(TAG, "临时密钥文件删除失败：${keyFile.absolutePath}") }
         }
     }
 
@@ -194,38 +195,34 @@ object DaemonBootstrap {
         }.onFailure { AppLog.warn(TAG, "写入 ACTIVE 状态失败（不影响运行）：${it.message}") }
     }
 
-    private fun syncDeployedBinaryIfSkewed(context: Context) {
+    private fun syncDeployedBinaryIfSkewed(context: Context): Boolean {
+        var synced = false
         runCatching {
-            val bundled = ApdClient.bundledApdVersion(context)["commit"]?.takeIf { it.isNotBlank() } ?: return
-            val key = SecretStore.get(context).readRootKey() ?: return
+            val bundled = ApdClient.bundledApdVersion(context)["commit"]?.takeIf { it.isNotBlank() }?.take(12)?.lowercase() ?: return false
+            val key = SecretStore.get(context).readRootKey() ?: return false
             val probe = ApdClient.rootExec(
                 context,
                 key,
                 listOf(DEPLOYED_DAEMON, "version", "--json"),
-                timeoutSec = 10,
+                timeoutSec = 8,
             )
-            val deployedCommit = if (probe.ok) MiniJson.string(probe.stdout, "commit") else null
+            val deployedCommit = if (probe.ok) MiniJson.string(probe.stdout, "commit")?.take(12)?.lowercase() else null
             if (deployedCommit != bundled) {
-                AppLog.info(TAG, "内置 apd (${bundled.take(8)}) 与已部署 (${deployedCommit?.take(8) ?: "未知"}) 不一致，自动重新部署更新")
+                AppLog.info(TAG, "内置 apd (${bundled}) 与已部署 (${deployedCommit ?: "未知"}) 不一致，自动重新部署更新")
                 val r = ApdClient.deployApd(context, key, context.applicationInfo.nativeLibraryDir)
                 if (!r.ok) {
                     AppLog.warn(TAG, "自动同步部署新 apd 失败：${r.describe()}")
+                    return false
                 }
+                // Restart the resident daemon so the new binary actually runs.
+                ApdClient.rootExec(context, key, listOf("/system/bin/killall", "-9", "apd"), timeoutSec = 5)
+                synced = true
             }
         }.onFailure {
             AppLog.warn(TAG, "同步检查已部署 apd 版本异常：${it.message}")
         }
+        return synced
     }
 
-    private fun writeKeyFile(context: Context, superKey: String): File {
-        val dir = File(context.filesDir, "exec-keys").apply { mkdirs() }
-        val file = File(dir, "bootstrap-${System.nanoTime()}.key")
-        file.writeText(superKey)
-        file.setReadable(false, false)
-        file.setWritable(false, false)
-        file.setExecutable(false, false)
-        file.setReadable(true, true)
-        file.setWritable(true, true)
-        return file
-    }
+
 }
