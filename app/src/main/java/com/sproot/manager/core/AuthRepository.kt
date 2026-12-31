@@ -286,7 +286,7 @@ object AuthRepository {
     ): ApdClient.Result = ApdClient.rootExec(
         context = context,
         superKey = superKey,
-        command = listOf(ApdClient.apdBinary(context).absolutePath) + args,
+        command = listOf(ApdClient.apdBootstrap(context).absolutePath) + args,
         timeoutSec = timeoutSec,
     )
 

@@ -20,16 +20,16 @@
   "apd": {
     "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
     "artifact": "apd-aarch64-latest",
-    "run_id": 51700190387,
+    "run_id": 52909777885,
     "file": "libapd-arm64.so",
     "target": "libapd.so",
-    "sha256": "28df4c064b14f5588e81d7f1e2ec00158cd1f666fd7193b5576f1b3ee5d4491b",
-    "size": 2239544,
-    "commit": "2ba6431538085056cdcba58d6ce7b7a8f43afc88",
-    "version": "2ba6431",
+    "sha256": "666d785ad75a17e5f5cafe92291dadc2bae7d8a172d02258c16ab7bbdf76312e",
+    "size": 2241392,
+    "commit": "929a668445a2dbe34eeec70b643af1b88f84b6a8",
+    "version": "929a668",
     "extra_assets": {
-      "apd-version.txt": "4eee5f6a07009dfe7518ac087ea17a4b36099e586ffc22b0e5f6291d79ceb41a",
-      "apd-capabilities.txt": "8e63fe526e4e2046345dbe91cfde5844ad4e16dfe0eddebe0e414b3cb54c384d"
+      "apd-version.txt": "3c59b640552a116bc5cb6a83065faf2083371279bc0be9efd61192f6e4c05029",
+      "apd-capabilities.txt": "f0ad8ad9082b754e4b6315a38a087b06579f957da4b9e41b5c68d279e98ae29b"
     }
   },
   "magiskboot": {

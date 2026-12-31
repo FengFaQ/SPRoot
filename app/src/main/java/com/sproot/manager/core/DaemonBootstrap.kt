@@ -83,6 +83,7 @@ object DaemonBootstrap {
         when (probe.stage) {
             "daemon_ready" -> {
                 markInstalled(context, probe)
+                syncDeployedBinaryIfSkewed(context)
                 return save(context, Result(State.RUNNING, "AP 守护已在运行", probe.stage, now))
             }
             "undeployed", "no_ap_binary", "needs_repair" -> {
@@ -191,6 +192,29 @@ object DaemonBootstrap {
         runCatching {
             InstallState.markActiveDetected(context, "AP 守护就绪（真实探测：stage=${probe.stage}）")
         }.onFailure { AppLog.warn(TAG, "写入 ACTIVE 状态失败（不影响运行）：${it.message}") }
+    }
+
+    private fun syncDeployedBinaryIfSkewed(context: Context) {
+        runCatching {
+            val bundled = ApdClient.bundledApdVersion(context)["commit"]?.takeIf { it.isNotBlank() } ?: return
+            val key = SecretStore.get(context).readRootKey() ?: return
+            val probe = ApdClient.rootExec(
+                context,
+                key,
+                listOf(DEPLOYED_DAEMON, "version", "--json"),
+                timeoutSec = 10,
+            )
+            val deployedCommit = if (probe.ok) MiniJson.string(probe.stdout, "commit") else null
+            if (deployedCommit != bundled) {
+                AppLog.info(TAG, "内置 apd (${bundled.take(8)}) 与已部署 (${deployedCommit?.take(8) ?: "未知"}) 不一致，自动重新部署更新")
+                val r = ApdClient.deployApd(context, key, context.applicationInfo.nativeLibraryDir)
+                if (!r.ok) {
+                    AppLog.warn(TAG, "自动同步部署新 apd 失败：${r.describe()}")
+                }
+            }
+        }.onFailure {
+            AppLog.warn(TAG, "同步检查已部署 apd 版本异常：${it.message}")
+        }
     }
 
     private fun writeKeyFile(context: Context, superKey: String): File {
