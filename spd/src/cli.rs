@@ -4,7 +4,7 @@ use crate::{
 };
 #[cfg(target_os = "android")]
 use android_logger::Config;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::Parser;
 #[cfg(target_os = "android")]
 use log::LevelFilter;
@@ -52,8 +52,14 @@ enum Commands {
     BootCompleted,
 
     /// Start SPRoot after an external temporary-root handoff (no KernelPatch module)
-    #[command(alias = "late-load", hide = true)]
     SprootHandoff,
+
+    /// Load / hand off SPRoot in KernelSU / APatch `late-load` compatible form
+    LateLoad {
+        /// KMI string accepted for KernelSU compatibility (ignored: SPRoot uses boot patch root)
+        #[arg(long)]
+        kmi: Option<String>,
+    },
 
     /// Start uid listener for synchronizing root list (manual/debug; the
     /// resident daemon hosts its own one)
@@ -354,9 +360,14 @@ pub fn run() -> Result<()> {
     // preserving caller argv[0]; if a caller passed a custom argv[0] (e.g. "sh"),
     // still dispatch non-root executions of the client binary to root_shell.
     if unsafe { libc::getuid() } != 0 {
-        let is_su_client_exe = std::fs::read_link("/proc/self/exe")
-            .ok()
-            .map(|p| p == std::path::Path::new(defs::SU_CLIENT_PATH))
+        let self_exe = std::fs::read_link("/proc/self/exe").ok();
+        let is_su_client_exe = self_exe
+            .as_deref()
+            .map(|p| {
+                p == std::path::Path::new(defs::SU_CLIENT_PATH)
+                    || p == std::path::Path::new("/system/bin/su")
+                    || p == std::path::Path::new("/system/xbin/su")
+            })
             .unwrap_or(false);
         if is_su_client_exe {
             return crate::apd::root_shell();
@@ -419,7 +430,9 @@ pub fn run() -> Result<()> {
 
         Commands::UidListener => event::start_uid_listener(),
 
-        Commands::SprootHandoff => run_sproot_handoff(),
+        Commands::SprootHandoff => crate::handoff::run_manager_handoff(None),
+
+        Commands::LateLoad { kmi } => crate::handoff::run_manager_handoff(kmi),
 
         Commands::Daemon { selftest, detach } => {
             if selftest {
@@ -600,37 +613,6 @@ pub fn run() -> Result<()> {
         log::error!("Error: {:?}", e);
     }
     result
-}
-
-fn run_sproot_handoff() -> Result<()> {
-    ensure!(supercall::is_root(), "sproot-handoff requires temporary root");
-    let deployed = PathBuf::from(defs::DAEMON_PATH).is_file()
-        && !deploy::deploy_is_incomplete()
-        && deploy::read_state().is_some();
-    let key = match secret::read_key_file(&PathBuf::from(defs::SPROOT_KEY_FILE)) {
-        Some(key) => key,
-        None => {
-            if deployed {
-                anyhow::bail!("sproot-handoff: deployed key is missing or unreadable");
-            }
-            if PathBuf::from(defs::SPROOT_KEY_FILE).exists() {
-                anyhow::bail!("sproot-handoff: existing key is invalid; refusing to overwrite it");
-            }
-            secret::SecretKey::new(defs::SPROOT_HANDOFF_COMPAT_TOKEN)
-        }
-    };
-    if !deployed {
-        let source = std::env::current_exe()
-            .context("cannot resolve SPRoot AP binary")?
-            .parent()
-            .map(PathBuf::from);
-        eprintln!("[sproot-handoff] SPRoot not fully deployed; deploying from {:?}", source);
-        deploy::deploy_with_key(source, &key)?;
-    }
-    daemon::run_detached(Some(key))?;
-    println!("[sproot-handoff] daemon startup acknowledged by detached launcher");
-    println!("sproot-handoff: no KernelPatch module is used; kernel boot-img patch owns root");
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -863,10 +845,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn handoff_accepts_canonical_name_and_hidden_late_load_alias() {
-        for name in ["sproot-handoff", "late-load"] {
-            let args = Args::try_parse_from(["apd", name]).expect("handoff command must parse");
-            assert!(matches!(args.command, Commands::SprootHandoff));
-        }
+    fn handoff_accepts_canonical_name_and_late_load_subcommand() {
+        let args = Args::try_parse_from(["apd", "sproot-handoff"]).expect("sproot-handoff parses");
+        assert!(matches!(args.command, Commands::SprootHandoff));
+
+        let plain = Args::try_parse_from(["apd", "late-load"]).expect("late-load parses");
+        assert!(matches!(plain.command, Commands::LateLoad { kmi: None }));
+
+        let kmi = Args::try_parse_from(["apd", "late-load", "--kmi", "android14-6.1"])
+            .expect("late-load --kmi parses");
+        assert!(matches!(
+            kmi.command,
+            Commands::LateLoad { kmi: Some(ref k) } if k == "android14-6.1"
+        ));
     }
 }

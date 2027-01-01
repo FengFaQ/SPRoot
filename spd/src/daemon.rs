@@ -394,6 +394,14 @@ fn run_with_ready(superkey: Option<SecretKey>, mut ready_fd: Option<RawFd>) -> R
     if let Err(e) = crate::sucompat::install_client_from_self() {
         warn!("[daemon] install public su client failed: {e:#}");
     }
+    // Make `/system/bin/su` (or `/system/xbin/su`) visible in the global mount
+    // namespace so tools that check for an existing su binary find SPRoot too.
+    if let Err(e) = std::panic::catch_unwind(|| {
+        crate::sucompat::install_standard_su_path_in_current_ns()
+    }) {
+        warn!("[daemon] standard su path mount panicked (ignored): {e:?}");
+    }
+    let _ = std::env::set_current_dir("/");
 
     if let Err(e) = auth_list::prepare_storage() {
         warn!("[daemon] auth store prepare failed: {e:#}");

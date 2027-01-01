@@ -131,6 +131,19 @@ pub fn apply_sproot_rules(sepol: &mut SePolicy) {
         &["process"],
         &["sigchld", "sigkill", "signal", "getattr", "getpgid"],
     );
+    // allow /proc/self/attr/current -> u:r:magisk:s0 (dyntransition) in enforcing mode
+    sepol.allow(
+        &["domain"],
+        &["magisk"],
+        &["process"],
+        &["dyntransition", "ptrace", "setcurrent"],
+    );
+    sepol.allow(
+        &["magisk"],
+        &["domain"],
+        &["process"],
+        &["dyntransition", "ptrace", "setcurrent"],
+    );
     sepol.allow(&["domain"], &["magisk"], &["fd"], &["use"]);
     sepol.allow(
         &["domain"],
@@ -153,6 +166,20 @@ pub fn apply_sproot_rules(sepol: &mut SePolicy) {
         &["shell_data_file"],
         &["file"],
         &["execute", "execute_no_trans", "read", "open", "getattr", "map"],
+    );
+    // Allow kernel/overlayfs to traverse our upper/work directories stored
+    // inside /data/adb/sproot (0700) when presenting /system/bin/su.
+    sepol.allow(
+        &["kernel"],
+        &["adb_data_file"],
+        &["dir"],
+        &["search", "read", "open", "getattr"],
+    );
+    sepol.allow(
+        &["domain"],
+        &["adb_data_file"],
+        &["dir"],
+        &["search"],
     );
 }
 

@@ -11,8 +11,8 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,10 +21,11 @@ use anyhow::{Context, Result, bail, ensure};
 use log::{info, warn};
 use serde::Deserialize;
 
-use crate::{defs, selinux, sepolicy};
+use crate::{defs, restorecon, selinux, sepolicy};
 
 pub const MAGISK_CONTEXT: &str = "u:r:magisk:s0";
 pub const SHELL_DATA_CON: &str = "u:object_r:shell_data_file:s0";
+pub const SYSTEM_FILE_CON: &str = "u:object_r:system_file:s0";
 const MAX_SOCK_NAME_LEN: usize = 100;
 const MAX_REPLY_BYTES: usize = 32 * 1024 * 1024;
 
@@ -132,6 +133,200 @@ pub fn install_client_from_self() -> Result<()> {
         .or_else(|_| std::env::current_exe())
         .context("resolve self executable")?;
     install_client_from_file(&exe)
+}
+
+/// Mount the public su client at `/system/bin/su` (overlay on `/system/bin`)
+/// or `/system/xbin/su` (tmpfs fallback on `/system/xbin`) in the **current**
+/// mount namespace. Uses the standard `system_file` label so ordinary apps
+/// (which already have `system_file` execute/search rules in stock sepolicy)
+/// can run it without any domain transition.
+///
+/// Caller must switch into the target mount namespace first.
+pub fn install_standard_su_path_in_current_ns() -> Option<String> {
+    if Path::new(defs::SU_CLIENT_PATH).is_file() {
+        match try_overlay_system_bin() {
+            Ok(p) => {
+                info!("[sucompat] su installed at {p} (overlay on /system/bin)");
+                return Some(p);
+            }
+            Err(e) => warn!("[sucompat] overlay on /system/bin failed: {e:#}"),
+        }
+    }
+    match try_tmpfs_xbin() {
+        Ok(p) => {
+            info!("[sucompat] su installed at {p} (tmpfs on /system/xbin)");
+            Some(p)
+        }
+        Err(e) => {
+            warn!("[sucompat] tmpfs su fallback on /system/xbin failed: {e:#}");
+            None
+        }
+    }
+}
+
+fn mount_is_ours(target: &str, fstype: &str, marker: &str) -> bool {
+    let tail_needle = format!(" - {fstype} {marker} ");
+    fs::read_to_string("/proc/self/mountinfo")
+        .map(|text| {
+            text.lines().any(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                fields.len() > 4
+                    && fields[4] == target
+                    && (line.contains(&tail_needle) || line.contains(marker))
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn unmount_our_overlay() {
+    for (target, marker) in [
+        ("/system/bin", "upperdir=/data/adb/sproot/su_upper"),
+        ("/system/xbin", "sproot_su"),
+    ] {
+        let ours = mount_is_ours(target, "overlay", marker)
+            || mount_is_ours(target, "tmpfs", marker);
+        if ours {
+            let cpath = match std::ffi::CString::new(target) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            unsafe {
+                libc::umount2(cpath.as_ptr(), libc::MNT_DETACH);
+            }
+        }
+    }
+}
+
+fn try_overlay_system_bin() -> Result<String> {
+    use std::ffi::CString;
+    let upper = format!("{}su_upper", defs::SPROOT_DIR);
+    let work = format!("{}su_work", defs::SPROOT_DIR);
+    for dir in [&upper, &work] {
+        fs::create_dir_all(dir).with_context(|| format!("create {dir}"))?;
+        set_owner_root(Path::new(dir));
+        // Upper root mode becomes /system/bin mode; must stay 0755.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+        let _ = restorecon::lsetfilecon(dir, SYSTEM_FILE_CON);
+    }
+
+    if let Ok(entries) = fs::read_dir(&upper) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.file_name().map(|n| n != "su").unwrap_or(true) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    let upper_su = format!("{upper}/su");
+    write_file_atomic(
+        Path::new(&upper_su),
+        &fs::read(defs::SU_CLIENT_PATH)?,
+        0o755,
+        SYSTEM_FILE_CON,
+    )?;
+    fs::set_permissions(&upper_su, fs::Permissions::from_mode(0o755))?;
+    restorecon::lsetfilecon(&upper_su, SYSTEM_FILE_CON)
+        .context("label upper su system_file")?;
+
+    unmount_our_overlay();
+
+    let target = c"/system/bin";
+    let opts = format!("lowerdir=/system/bin,upperdir={upper},workdir={work}");
+    let copts = CString::new(opts).unwrap();
+    let rc = unsafe {
+        libc::mount(
+            c"overlay".as_ptr(),
+            target.as_ptr(),
+            c"overlay".as_ptr(),
+            0,
+            copts.as_ptr() as *const libc::c_void,
+        )
+    };
+    if rc != 0 {
+        bail!("mount overlay /system/bin failed: {}", io::Error::last_os_error());
+    }
+    let sh_ok = fs::metadata("/system/bin/sh")
+        .map(|m| m.is_file() && m.mode() & 0o111 != 0)
+        .unwrap_or(false);
+    let su_ok = fs::metadata("/system/bin/su")
+        .map(|m| m.is_file() && m.mode() & 0o111 != 0)
+        .unwrap_or(false);
+    if !sh_ok || !su_ok {
+        unsafe {
+            libc::umount2(target.as_ptr(), libc::MNT_DETACH);
+        }
+        bail!("post-mount sanity failed (sh_ok={sh_ok}, su_ok={su_ok}); rolled back");
+    }
+    Ok("/system/bin/su".to_string())
+}
+
+fn try_tmpfs_xbin() -> Result<String> {
+    if !Path::new("/system/xbin").is_dir() {
+        bail!("/system/xbin does not exist");
+    }
+    unmount_our_overlay();
+    let target = c"/system/xbin";
+    let rc = unsafe {
+        libc::mount(
+            c"sproot_su".as_ptr(),
+            target.as_ptr(),
+            c"tmpfs".as_ptr(),
+            0,
+            c"mode=0755".as_ptr() as *const libc::c_void,
+        )
+    };
+    if rc != 0 {
+        bail!("mount tmpfs /system/xbin failed: {}", io::Error::last_os_error());
+    }
+    let dst = Path::new("/system/xbin/su");
+    write_file_atomic(dst, &fs::read(defs::SU_CLIENT_PATH)?, 0o755, SYSTEM_FILE_CON)?;
+    restorecon::lsetfilecon(dst, SYSTEM_FILE_CON).ok();
+    if dst.is_file() {
+        return Ok(dst.display().to_string());
+    }
+    unsafe {
+        libc::umount2(target.as_ptr(), libc::MNT_DETACH);
+    }
+    bail!("su not visible on /system/xbin after mount");
+}
+
+fn open_mnt_ns_file(path: &str) -> Option<std::fs::File> {
+    fs::File::open(path).ok()
+}
+
+fn setns_mnt(file: &std::fs::File) {
+    unsafe {
+        libc::setns(file.as_raw_fd(), libc::CLONE_NEWNS);
+    }
+}
+
+/// Switch into global (PID 1) mount namespace, mount su, then restore the
+/// caller's previous mount namespace. Used by `late-load` / `sproot-handoff`
+/// which also run daemon in the global mount namespace.
+pub fn install_standard_su_path_global() -> Option<String> {
+    let saved = open_mnt_ns_file("/proc/self/ns/mnt");
+    if let Some(global) = open_mnt_ns_file("/proc/1/ns/mnt") {
+        setns_mnt(&global);
+    }
+    let result = install_standard_su_path_in_current_ns();
+    if let Some(saved) = saved {
+        setns_mnt(&saved);
+    }
+    result
+}
+
+pub fn remove_standard_su_path() {
+    let saved = open_mnt_ns_file("/proc/self/ns/mnt");
+    if let Some(global) = open_mnt_ns_file("/proc/1/ns/mnt") {
+        setns_mnt(&global);
+    }
+    unmount_our_overlay();
+    if let Some(saved) = saved {
+        setns_mnt(&saved);
+    }
+    let _ = fs::remove_file(format!("{}su_upper/su", defs::SPROOT_DIR));
+    let _ = fs::remove_dir(format!("{}su_upper", defs::SPROOT_DIR));
+    let _ = fs::remove_dir(format!("{}su_work", defs::SPROOT_DIR));
 }
 
 pub fn remove_client() {

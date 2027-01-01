@@ -73,6 +73,7 @@ CLI_CONTRACT: dict[str, str] = {
     "boot-completed": "Trigger `boot-complete` event",
     "uid-listener": "Start uid listener for synchronizing root list",
     "sproot-handoff": "Start SPRoot after an external temporary-root handoff",
+    "late-load": "Load / hand off SPRoot in KernelSU / APatch",
     "daemon": "Resident daemon (init only)",
     "deploy": "First-install deployment",
     "undeploy": "Reverse of deploy: remove AP, hidden su, key and private state",

@@ -162,6 +162,7 @@ pub fn undeploy(keep_modules: bool) -> Result<()> {
     }
     rm!(concat_path(defs::BINARY_DIR, "su"));
     crate::sucompat::remove_client();
+    crate::sucompat::remove_standard_su_path();
 
     let mut hidden_dirs: Vec<String> = Vec::new();
     if let Some(state) = read_state() {

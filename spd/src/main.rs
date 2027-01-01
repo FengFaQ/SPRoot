@@ -7,6 +7,7 @@ mod daemon;
 mod defs;
 mod deploy;
 mod event;
+mod handoff;
 mod lua;
 mod metamodule;
 mod module;
