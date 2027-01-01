@@ -17,7 +17,14 @@ use std::path::PathBuf;
 // (they parse the second whitespace token as i32). Deliberate compatibility
 // layer — see `defs::APATCH_COMPAT_VERSION`. Our own version is reported by the
 // `version` subcommand (`VERSION_NAME` / `VERSION_CODE`, also `--json`).
-#[command(name = "apd", author, version = defs::APATCH_COMPAT_VERSION_STR, about = "SPRoot AP binary (module manager + resident daemon)", long_about = None)]
+#[command(
+    name = "apd",
+    author,
+    version = defs::APATCH_COMPAT_VERSION_STR,
+    long_version = defs::KSUD_COMPAT_LONG_VERSION,
+    about = "SPRoot AP binary (module manager + resident daemon)",
+    long_about = None
+)]
 struct Args {
     #[arg(
         short,
@@ -59,6 +66,25 @@ enum Commands {
         /// KMI string accepted for KernelSU compatibility (ignored: SPRoot uses boot patch root)
         #[arg(long)]
         kmi: Option<String>,
+        /// Allow shell (uid 2000) to obtain root via SPRoot su
+        #[arg(long = "allow-shell")]
+        allow_shell: bool,
+        /// Accepted for KernelSU `late-load` CLI compatibility
+        #[arg(long = "package-name")]
+        package_name: Option<String>,
+        /// Accepted for KernelSU `late-load` CLI compatibility
+        #[arg(long = "package-uid")]
+        package_uid: Option<u32>,
+        /// Accepted for KernelSU `late-load` CLI compatibility
+        #[arg(long = "package-appid")]
+        package_appid: Option<String>,
+    },
+
+    /// Install SPRoot manager environment from an existing root context (alias of handoff)
+    Install {
+        /// Accepted for `ksud install` CLI compatibility
+        #[arg(long)]
+        package_name: Option<String>,
     },
 
     /// Start uid listener for synchronizing root list (manual/debug; the
@@ -430,9 +456,24 @@ pub fn run() -> Result<()> {
 
         Commands::UidListener => event::start_uid_listener(),
 
-        Commands::SprootHandoff => crate::handoff::run_manager_handoff(None),
+        Commands::SprootHandoff => crate::handoff::run_manager_handoff(None, false),
 
-        Commands::LateLoad { kmi } => crate::handoff::run_manager_handoff(kmi),
+        Commands::LateLoad {
+            kmi,
+            allow_shell,
+            package_name: _,
+            package_uid: _,
+            package_appid: _,
+        } => crate::handoff::run_manager_handoff(kmi, allow_shell),
+
+        Commands::Install { package_name: _ } => {
+            if supercall::is_root() || supercall::escalate_manager() {
+                crate::handoff::run_manager_handoff(None, true)
+            } else {
+                eprintln!("install: requires uid 0 (run from temporary root or patched kernel)");
+                std::process::exit(125);
+            }
+        }
 
         Commands::Daemon { selftest, detach } => {
             if selftest {
@@ -850,13 +891,37 @@ mod tests {
         assert!(matches!(args.command, Commands::SprootHandoff));
 
         let plain = Args::try_parse_from(["apd", "late-load"]).expect("late-load parses");
-        assert!(matches!(plain.command, Commands::LateLoad { kmi: None }));
+        assert!(matches!(
+            plain.command,
+            Commands::LateLoad {
+                kmi: None,
+                allow_shell: false,
+                package_name: None,
+                ..
+            }
+        ));
 
-        let kmi = Args::try_parse_from(["apd", "late-load", "--kmi", "android14-6.1"])
-            .expect("late-load --kmi parses");
+        let kmi = Args::try_parse_from([
+            "apd",
+            "late-load",
+            "--kmi",
+            "android14-6.1",
+            "--allow-shell",
+            "--package-name",
+            "com.sproot.manager",
+        ])
+        .expect("late-load full flags parse");
         assert!(matches!(
             kmi.command,
-            Commands::LateLoad { kmi: Some(ref k) } if k == "android14-6.1"
+            Commands::LateLoad {
+                kmi: Some(ref k),
+                allow_shell: true,
+                ref package_name,
+                ..
+            } if k == "android14-6.1" && package_name.as_deref() == Some("com.sproot.manager")
         ));
+
+        let inst = Args::try_parse_from(["apd", "install", "--package-name", "x.y"]).expect("install parses");
+        assert!(matches!(inst.command, Commands::Install { .. }));
     }
 }

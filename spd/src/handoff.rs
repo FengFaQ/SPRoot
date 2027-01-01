@@ -36,10 +36,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use log::{info, warn};
 
-use crate::{daemon, defs, deploy, secret, selinux, sepolicy, sucompat, supercall, utils};
+use crate::{
+    auth_list, daemon, defs, deploy, secret, selinux, sepolicy, sucompat, supercall, utils,
+};
+
+const AID_SHELL: i32 = 2000;
 
 /// Paths tried for `su` in PATH order by typical shells/tools.
-pub fn run_manager_handoff(kmi: Option<String>) -> Result<()> {
+pub fn run_manager_handoff(kmi: Option<String>, allow_shell: bool) -> Result<()> {
     ensure!(
         supercall::is_root(),
         "handoff requires temporary root (uid 0); got uid {}",
@@ -61,6 +65,15 @@ pub fn run_manager_handoff(kmi: Option<String>) -> Result<()> {
     // so the daemon keeps working in enforcing mode.
     if let Err(e) = sepolicy::apply_sproot_policy_live() {
         warn!("[handoff] live sepolicy apply failed (continuing): {e:#}");
+    }
+    // Some handoff callers switch process domain to u:r:shell:s0 before exec.
+    // Move to `magisk` (permissive + mlstrustedsubject) before touching mount
+    // namespaces, SELinux load/enforce and module mounts so enforcing restore
+    // succeeds even for non-init callers.
+    if selinux::selinux_present() {
+        if let Err(e) = selinux::setcon(sucompat::MAGISK_CONTEXT) {
+            warn!("[handoff] setcon {} failed: {e}", sucompat::MAGISK_CONTEXT);
+        }
     }
 
     let already_deployed = is_deployed_complete();
@@ -100,6 +113,17 @@ pub fn run_manager_handoff(kmi: Option<String>) -> Result<()> {
 
     ensure_su_link();
     ensure_module_path_link();
+
+    if allow_shell {
+        // KernelSU `late-load --allow-shell` semantics: allow uid 2000 (shell /
+        // Shizuku) to obtain root via `su` so the calling tool's own `su -c`
+        // verification passes. Without this, shell's su request is denied by
+        // the whitelist and tools conclude "root not granted".
+        match auth_list::grant(AID_SHELL, "com.android.shell", 0, "") {
+            Ok(ch) => info!("[handoff] allow-shell granted uid {AID_SHELL} root (changed={})", ch.changed),
+            Err(e) => warn!("[handoff] failed to grant shell root: {e:#}"),
+        }
+    }
 
     // Ensure daemon is running the current binary & policy. If an older daemon
     // is alive, stop it first so --detach re-launches from disk.

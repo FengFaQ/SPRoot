@@ -81,6 +81,10 @@ pub const AUTH_LOG_MAX_BYTES: u64 = 256 * 1024;
 
 pub const APATCH_COMPAT_VERSION: i32 = 10762;
 pub const APATCH_COMPAT_VERSION_STR: &str = "10762";
+// Long `--version` banner compatible with KernelSU-family ksud probes (tools
+// probe `--version` for `uapi:`/`ksud` before invoking `late-load`).
+// `apd -V` stays `apd 10762` for Zygisk/APatch version parsers.
+pub const KSUD_COMPAT_LONG_VERSION: &str = "ksud spr-10762 (SPRoot bridge, uapi: 0)";
 pub const APATCH_SCRIPT_VER_CODE: &str = "11170";
 
 pub const APATCH_PACKAGE_CONFIG: &str = concatcp!(WORKING_DIR, "package_config");

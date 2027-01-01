@@ -11,7 +11,7 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -261,8 +261,15 @@ fn try_overlay_system_bin() -> Result<String> {
 }
 
 fn try_tmpfs_xbin() -> Result<String> {
-    if !Path::new("/system/xbin").is_dir() {
+    let xbin = Path::new("/system/xbin");
+    if !xbin.is_dir() {
         bail!("/system/xbin does not exist");
+    }
+    // Refuse if /system/xbin is a symlink to /system/bin (a tmpfs mount there
+    // would shadow /system/bin and break the system).
+    let resolved = fs::canonicalize(xbin).context("canonicalize /system/xbin")?;
+    if resolved != Path::new("/system/xbin") {
+        bail!("/system/xbin resolves to {resolved:?}; refusing to mount tmpfs over it");
     }
     unmount_our_overlay();
     let target = c"/system/xbin";

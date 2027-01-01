@@ -109,6 +109,23 @@ pub fn deploy_with_key(source: Option<PathBuf>, key: &secret::SecretKey) -> Resu
         Path::new(defs::DAEMON_PATH),
         Path::new(&crate::module::apd_in_path_symlink()),
     )?;
+    // KernelSU-compatible CLI alias `/data/adb/ksud` -> our apd so tools that
+    // probe `/data/adb/ksud` (KMRoot, generic ksud wrappers) reach SPRoot's
+    // `late-load` / `install` handler. Never overwrite a real KernelSU install.
+    if !Path::new("/data/adb/ksu").exists() {
+        let ksu_link = Path::new("/data/adb/ksud");
+        let target_ok = fs::read_link(ksu_link)
+            .map(|t| t == PathBuf::from(defs::DAEMON_PATH))
+            .unwrap_or(false);
+        if !target_ok {
+            if ksu_link.symlink_metadata().is_ok() {
+                let _ = fs::remove_file(ksu_link);
+            }
+            if let Err(e) = std::os::unix::fs::symlink(defs::DAEMON_PATH, ksu_link) {
+                warn!("[deploy] create /data/adb/ksud compat symlink failed: {e}");
+            }
+        }
+    }
 
     info!("[deploy] step 5/10: key file (47 chars, no NUL)");
     write_key_file(key_abi.as_str())?;
@@ -195,6 +212,13 @@ pub fn undeploy(keep_modules: bool) -> Result<()> {
     rm!(concat_path(defs::BINARY_DIR, "busybox"));
     rm!(concat_path(defs::BINARY_DIR, "resetprop"));
     rm!(concat_path(defs::BINARY_DIR, "magiskpolicy"));
+    let ksu_compat_link = Path::new("/data/adb/ksud");
+    if fs::read_link(ksu_compat_link)
+        .map(|t| t == PathBuf::from(defs::DAEMON_PATH))
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(ksu_compat_link);
+    }
     rm!(PathBuf::from(crate::module::apd_in_path_symlink()));
     if !keep_modules {
         rm!(defs::MODULE_DIR);
