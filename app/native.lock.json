@@ -1,6 +1,6 @@
 {
   "_comment": "SPRoot Manager 原生二进制锁定表（可复现构建）。CI 只按本文件精确下载并校验 sha256，不在 latest artifact 上浮动。任何升级须显式修改本文件并单独 commit。",
-  "_updated": "2026-12-31",
+  "_updated": "2027-01-01",
   "engine": {
     "description": "SKRoot 修补引擎 JNI 共享库（aarch64 ET_DYN，Android 侧 System.loadLibrary(\"skrootpatch\")）",
     "artifact": "skroot-engine-arm64",
@@ -20,16 +20,16 @@
   "apd": {
     "description": "SPRoot AP 守护（aarch64 PIE 可执行 ELF；部署时复制为 /data/adb/apd）",
     "artifact": "apd-aarch64-latest",
-    "run_id": 52975983923,
+    "run_id": 53119791820,
     "file": "libapd-arm64.so",
     "target": "libapd.so",
-    "sha256": "90222594b500ad4cb5e99c338a33b32b945632fd5f07f1a3b03ec963be9ad701",
-    "size": 2282040,
-    "commit": "1de7635120af4c9de7d391d8c7693dd6b8d79e3c",
-    "version": "1de7635",
+    "sha256": "734925e18c7f88e38bbc929bf0751af1d32c092ee09790a64bf80c81d60ee2c2",
+    "size": 2303888,
+    "commit": "92613aaa7a21c6d41886965ee934bc2cf60eec16",
+    "version": "92613aa",
     "extra_assets": {
-      "apd-version.txt": "72c53be6295f1211e59a35d1976d2352a9d61bd8843e575c2798d5cae1d0f2db",
-      "apd-capabilities.txt": "f0ad8ad9082b754e4b6315a38a087b06579f957da4b9e41b5c68d279e98ae29b"
+      "apd-version.txt": "c369d238b789c2f1ac2207d4ec57cb18a34ec793dfd0e12e4468d2e1fbfba112",
+      "apd-capabilities.txt": "3e4019255edafb9133a627a3abe77ddb8ff0f046159760fbb922b9774eef095a"
     }
   },
   "magiskboot": {
