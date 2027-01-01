@@ -43,7 +43,12 @@ use crate::{
 const AID_SHELL: i32 = 2000;
 
 /// Paths tried for `su` in PATH order by typical shells/tools.
-pub fn run_manager_handoff(kmi: Option<String>, allow_shell: bool) -> Result<()> {
+pub fn run_manager_handoff(
+    kmi: Option<String>,
+    allow_shell: bool,
+    package_name: Option<String>,
+    package_uid: Option<u32>,
+) -> Result<()> {
     ensure!(
         supercall::is_root(),
         "handoff requires temporary root (uid 0); got uid {}",
@@ -125,6 +130,12 @@ pub fn run_manager_handoff(kmi: Option<String>, allow_shell: bool) -> Result<()>
         }
     }
 
+    // Temporarily-rooted devices have no SPRoot kernel hook for the manager UID,
+    // so the manager app's own root-exec returns 125 unless the manager app is
+    // allowed to use the SPRoot `su` client that handoff just installed. Grant
+    // the manager package (and the package the calling tool named) explicitly.
+    grant_manager_access(package_name.as_deref(), package_uid);
+
     // Ensure daemon is running the current binary & policy. If an older daemon
     // is alive, stop it first so --detach re-launches from disk.
     restart_daemon_clean(&key)?;
@@ -158,6 +169,41 @@ fn is_deployed_complete() -> bool {
     Path::new(defs::DAEMON_PATH).is_file()
         && !deploy::deploy_is_incomplete()
         && deploy::read_state().is_some()
+}
+
+fn uid_for_package(pkg: &str) -> Option<i32> {
+    crate::package::read_system_packages()?
+        .into_iter()
+        .find(|(name, _)| name == pkg)
+        .map(|(_, uid)| uid)
+}
+
+/// Grant the manager app root so the manager's `root-exec` fallback over `su`
+/// works when the SPRoot kernel UID hook is absent (temporary-root handoff).
+fn grant_manager_access(package_name: Option<&str>, package_uid: Option<u32>) {
+    let mut targets: Vec<(i32, String)> = Vec::new();
+    fn add(targets: &mut Vec<(i32, String)>, uid: i32, pkg: String) {
+        if uid > 0 && !targets.iter().any(|(u, _)| *u == uid) {
+            targets.push((uid, pkg));
+        }
+    }
+    if let Some(uid) = package_uid {
+        add(&mut targets, uid as i32, package_name.unwrap_or("").to_string());
+    }
+    if let Some(name) = package_name {
+        if let Some(uid) = uid_for_package(name) {
+            add(&mut targets, uid, name.to_string());
+        }
+    }
+    if let Some(uid) = uid_for_package("com.sproot.manager") {
+        add(&mut targets, uid, "com.sproot.manager".to_string());
+    }
+    for (uid, pkg) in targets {
+        match auth_list::grant(uid, &pkg, 0, "") {
+            Ok(ch) => info!("[handoff] granted root to manager uid {uid} ({pkg}) changed={}", ch.changed),
+            Err(e) => warn!("[handoff] grant manager uid {uid} ({pkg}) failed: {e:#}"),
+        }
+    }
 }
 
 fn ensure_key(deployed: bool) -> Result<secret::SecretKey> {

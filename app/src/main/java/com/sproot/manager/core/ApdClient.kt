@@ -175,7 +175,7 @@ object ApdClient {
                 if (exit != EXIT_OK) {
                     AppLog.error(TAG, "root-exec 失败：${describeExit(exit)}")
                 }
-                Result(
+                val primary = Result(
                     exitCode = exit,
                     stdout = stdout.toString(),
                     stderr = stderr.toString(),
@@ -183,12 +183,114 @@ object ApdClient {
                     argv = argv,
                     truncated = truncated.get(),
                 )
+                if (exit == EXIT_ESCALATION && uid == null && sContext == null) {
+                    val viaSu = runSuFallback(command, timeoutSec, outputLineLimit, onOutputLine)
+                    if (viaSu != null) {
+                        AppLog.info(TAG, "root-exec 125 → su fallback: exit=${viaSu.exitCode} argv=${viaSu.argv.joinToString(" ")}")
+                        return@withLockCompat viaSu
+                    }
+                }
+                primary
             } finally {
                 if (keyFile != null && !keyFile.delete()) {
                     AppLog.warn(TAG, "兼容临时文件删除失败：${keyFile.absolutePath}（下次启动清理）")
                 }
             }
         }
+    }
+
+    private fun shellQuote(arg: String): String = "'" + arg.replace("'", "'\\''") + "'"
+
+    private fun suCandidates(): List<File> =
+        listOf(File("/system/bin/su"), File("/data/local/tmp/.sproot/su")).filter { it.isFile }
+
+    /**
+     * Fallback when `root-exec` returns 125 (kernel manager-UID hook absent,
+     * e.g. temporary-root handoff via late-load): run the same command through
+     * SPRoot's `su` client (daemon whitelist checked by SO_PEERCRED).
+     */
+    private fun runSuFallback(
+        command: List<String>,
+        timeoutSec: Int?,
+        outputLineLimit: Int,
+        onOutputLine: ((String) -> Unit)?,
+    ): Result? {
+        val shellCmd = command.joinToString(" ") { shellQuote(it) }
+        for (su in suCandidates()) {
+            val argv = listOf(su.absolutePath, "-c", shellCmd)
+            val process = runCatching {
+                ProcessBuilder(argv).redirectErrorStream(false).start()
+            }.getOrElse {
+                AppLog.warn(TAG, "su fallback 无法启动 ${su.absolutePath}：${it.message}")
+                continue
+            }
+            val stdout = StringBuffer()
+            val stderr = StringBuffer()
+            val truncated = java.util.concurrent.atomic.AtomicBoolean(false)
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().useLines { seq ->
+                        var captured = 0
+                        seq.forEach { line ->
+                            if (captured < outputLineLimit) {
+                                stdout.append(line).append('\n')
+                                AppLog.debug(TAG, "su-stdout| $line")
+                                onOutputLine?.let { cb -> runCatching { cb(line) } }
+                                captured++
+                            } else {
+                                truncated.set(true)
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val errReader = Thread {
+                runCatching {
+                    process.errorStream.bufferedReader().useLines { seq ->
+                        var captured = 0
+                        seq.forEach { line ->
+                            if (captured < outputLineLimit) {
+                                stderr.append(line).append('\n')
+                                AppLog.warn(TAG, "su-stderr| $line")
+                                onOutputLine?.let { cb -> runCatching { cb(line) } }
+                                captured++
+                            } else {
+                                truncated.set(true)
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val outerTimeout = ((timeoutSec ?: 60) + 5) * 1000L
+            val finished = runCatching { process.waitFor(outerTimeout, TimeUnit.MILLISECONDS) }
+                .getOrDefault(false)
+            if (!finished) {
+                process.destroy()
+                runCatching { process.waitFor(2, TimeUnit.SECONDS) }
+                process.destroyForcibly()
+            }
+            runCatching { reader.join(2000) }
+            runCatching { errReader.join(2000) }
+            if (reader.isAlive || errReader.isAlive) {
+                runCatching { process.inputStream.close() }
+                runCatching { process.errorStream.close() }
+                if (reader.isAlive) reader.interrupt()
+                if (errReader.isAlive) errReader.interrupt()
+                runCatching { reader.join(300) }
+                runCatching { errReader.join(300) }
+            }
+            val exit = if (finished) runCatching { process.exitValue() }.getOrDefault(EXIT_FAIL)
+            else EXIT_TIMEOUT
+            return Result(
+                exitCode = exit,
+                stdout = stdout.toString(),
+                stderr = stderr.toString(),
+                timedOut = !finished,
+                argv = argv,
+                truncated = truncated.get(),
+            )
+        }
+        return null
     }
 
     fun deployApd(context: Context, superKey: String, sourceDir: String): Result = rootExec(

@@ -456,19 +456,25 @@ pub fn run() -> Result<()> {
 
         Commands::UidListener => event::start_uid_listener(),
 
-        Commands::SprootHandoff => crate::handoff::run_manager_handoff(None, false),
+        Commands::SprootHandoff => crate::handoff::run_manager_handoff(None, false, None, None),
 
         Commands::LateLoad {
             kmi,
             allow_shell,
-            package_name: _,
-            package_uid: _,
-            package_appid: _,
-        } => crate::handoff::run_manager_handoff(kmi, allow_shell),
+            package_name,
+            package_uid,
+            package_appid,
+        } => {
+            let package_uid = package_uid
+                .or_else(|| package_appid.as_deref().and_then(|s| s.parse::<u32>().ok()));
+            let package_name = package_name
+                .or_else(|| package_appid.filter(|s| s.parse::<u32>().is_err()));
+            crate::handoff::run_manager_handoff(kmi, allow_shell, package_name, package_uid)
+        }
 
-        Commands::Install { package_name: _ } => {
+        Commands::Install { package_name } => {
             if supercall::is_root() || supercall::escalate_manager() {
-                crate::handoff::run_manager_handoff(None, true)
+                crate::handoff::run_manager_handoff(None, true, package_name, None)
             } else {
                 eprintln!("install: requires uid 0 (run from temporary root or patched kernel)");
                 std::process::exit(125);
